@@ -12,6 +12,8 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -294,7 +296,11 @@ def import_card(args, path, state):
         if card["version"] == old_card["version"]:
             require(card == old_card, "different card with the same version")
             return {"site_id": site_id, "status": "unchanged"}
+        require(previous["v3_fingerprint"] == v3_fingerprint,
+                "V3 key replacement requires approval")
         peer = {**previous, "card": card, "v3_fingerprint": v3_fingerprint}
+        if peer["status"] != "revoked":
+            peer["status"] = "imported"
     else:
         require(len(peers) < PEER_LIMIT, "site has reached its peer limit")
         require(all(peer["card"]["node_id"] != card["node_id"]
@@ -311,9 +317,152 @@ def list_peers(state):
     return {"peers": [
         {"site_id": site_id, "node_id": peer["card"]["node_id"], "name": peer["card"]["name"],
          "version": peer["card"]["version"], "fingerprint": peer["fingerprint"],
-         "v3_fingerprint": peer["v3_fingerprint"], "status": peer["status"]}
+         "v3_fingerprint": peer["v3_fingerprint"], "status": peer["status"],
+         "grants": list(peer.get("grants", {}).values())}
         for site_id, peer in sorted(state["peers"].items())
     ]}
+
+
+def active_peer(state, site_id):
+    peer = state["peers"].get(site_id)
+    require(peer is not None, "unknown peer")
+    require(peer["status"] != "revoked", "peer is revoked")
+    require(peer["card"]["expires_at"] > int(time.time()), "peer card is expired")
+    return peer
+
+
+def grant_access(args, path, state):
+    peer = active_peer(state, args.site_id)
+    require(peer["status"] == "confirmed", "peer confirmation is required")
+    require(NAME.fullmatch(args.alias), "invalid directory alias")
+    require(args.root.is_absolute(), "grant root must be absolute")
+    root = args.root.resolve(strict=True)
+    require(root.is_dir(), "grant root must be a directory")
+    require(0 < args.valid_for <= CARD_LIFETIME, "grant lifetime must be within 30 days")
+    require(args.direction == "upload" or not args.overwrite, "overwrite is upload-only")
+    grant = {
+        "direction": args.direction, "alias": args.alias, "root": str(root),
+        "overwrite": args.overwrite, "expires_at": int(time.time()) + args.valid_for,
+    }
+    grants = peer.setdefault("grants", {})
+    grants[f"{args.direction}:{args.alias}"] = grant
+    save_state(path, state)
+    return {"status": "granted", "direction": args.direction, "alias": args.alias}
+
+
+def revoke_peer(args, path, state):
+    peer = state["peers"].get(args.site_id)
+    require(peer is not None, "unknown peer")
+    peer.update(status="revoked", grants={})
+    save_state(path, state)
+    return {"status": "revoked", "site_id": args.site_id}
+
+
+def tls_context(directory, certificates, server=False):
+    purpose = ssl.Purpose.CLIENT_AUTH if server else ssl.Purpose.SERVER_AUTH
+    context = ssl.create_default_context(purpose, cadata="".join(certificates))
+    if not server:
+        context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    key = directory / "agent.key"
+    os.close(private_file(key))
+    context.load_cert_chain(directory / "agent.crt", key)
+    return context
+
+
+def confirmation_message(card):
+    return {field: card[field] for field in ("site_id", "node_id", "version")}
+
+
+def send_confirmation(connection, card):
+    connection.sendall(json_bytes(confirmation_message(card)) + b"\n")
+
+
+def receive_confirmation(connection):
+    data = bytearray()
+    deadline = time.monotonic() + 3
+    while len(data) < 512:
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "confirmation deadline exceeded")
+        connection.settimeout(remaining)
+        chunk = connection.recv(512 - len(data))
+        require(chunk, "incomplete confirmation")
+        data.extend(chunk)
+        if data.endswith(b"\n"):
+            message = parse_json(data)
+            require(isinstance(message, dict) and set(message) == {"site_id", "node_id", "version"}
+                    and isinstance(message["site_id"], str) and type(message["version"]) is int,
+                    "invalid confirmation")
+            return message
+    raise SiteError("confirmation exceeds size limit")
+
+
+def confirm_identity(path, state, message, presented_certificate):
+    site_id = message["site_id"]
+    peer = active_peer(state, site_id)
+    card = peer["card"]
+    expected = ssl.PEM_cert_to_DER_cert(card["agent"]["certificate"])
+    require(hmac.compare_digest(expected, presented_certificate), "agent certificate mismatch")
+    require(message == confirmation_message(card), "agent card version or node identity mismatch")
+    if peer["status"] != "confirmed":
+        peer["status"] = "confirmed"
+        save_state(path, state)
+    return {"status": "confirmed", "site_id": site_id}
+
+
+def confirm_peer(args):
+    directory = args.state_dir
+    with locked_state(directory) as path:
+        state = read_state(path)
+        own = state["card"]
+        validate_card(own)
+        agent = active_peer(state, args.site_id)["card"]["agent"]
+    endpoint = (agent["ip"], agent["port"])
+    context = tls_context(directory, [agent["certificate"]])
+    try:
+        with socket.create_connection(endpoint, timeout=3) as stream:
+            with context.wrap_socket(stream, server_hostname=agent["ip"]) as connection:
+                send_confirmation(connection, own)
+                message = receive_confirmation(connection)
+                require(message["site_id"] == args.site_id, "unexpected site identity")
+                certificate = connection.getpeercert(binary_form=True)
+                with locked_state(directory) as path:
+                    return confirm_identity(path, read_state(path), message, certificate)
+    except (OSError, ValueError, RecursionError) as error:
+        raise SiteError("agent TLS confirmation failed") from error
+
+
+def serve(args):
+    directory = args.state_dir
+    with locked_state(directory) as path:
+        endpoint = read_state(path)["card"]["agent"]
+    with socket.create_server((endpoint["ip"], endpoint["port"]), backlog=16) as listener:
+        while True:
+            stream, _ = listener.accept()
+            with stream:
+                stream.settimeout(3)
+                try:
+                    with locked_state(directory) as path:
+                        state = read_state(path)
+                        certificates = [
+                            peer["card"]["agent"]["certificate"] for peer in state["peers"].values()
+                            if peer["status"] != "revoked" and peer["card"]["expires_at"] > int(time.time())
+                        ]
+                    require(certificates, "no active peers")
+                    context = tls_context(directory, certificates, server=True)
+                    with context.wrap_socket(stream, server_side=True) as connection:
+                        message = receive_confirmation(connection)
+                        certificate = connection.getpeercert(binary_form=True)
+                        with locked_state(directory) as path:
+                            state = read_state(path)
+                            validate_card(state["card"])
+                            confirm_identity(path, state, message, certificate)
+                        send_confirmation(connection, state["card"])
+                except (OSError, ValueError, RecursionError):
+                    # Each socket is independent. The client receives only a closed connection.
+                    continue
 
 
 def parser():
@@ -331,12 +480,28 @@ def parser():
     load.add_argument("card", type=Path)
     load.add_argument("--fingerprint", required=True)
     commands.add_parser("list-peers")
+    commands.add_parser("serve")
+    commands.add_parser("confirm-peer").add_argument("site_id")
+    commands.add_parser("revoke-peer").add_argument("site_id")
+    grant = commands.add_parser("grant")
+    grant.add_argument("site_id")
+    grant.add_argument("--direction", choices=("upload", "download"), required=True)
+    grant.add_argument("--alias", required=True)
+    grant.add_argument("--root", type=Path, required=True)
+    grant.add_argument("--valid-for", type=int, required=True)
+    grant.add_argument("--overwrite", action="store_true")
     return command
 
 
 def main():
     args = parser().parse_args()
     try:
+        if args.action == "serve":
+            serve(args)
+            return 0
+        if args.action == "confirm-peer":
+            print(json.dumps(confirm_peer(args)))
+            return 0
         with locked_state(args.state_dir, create=args.action == "init") as path:
             if args.action == "init":
                 result = initialize(args, path)
@@ -346,6 +511,10 @@ def main():
                     result = export_card(args, path, state)
                 elif args.action == "import-card":
                     result = import_card(args, path, state)
+                elif args.action == "grant":
+                    result = grant_access(args, path, state)
+                elif args.action == "revoke-peer":
+                    result = revoke_peer(args, path, state)
                 else:
                     result = list_peers(state)
         print(json.dumps(result))
