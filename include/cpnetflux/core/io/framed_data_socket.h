@@ -39,6 +39,7 @@ class FramedDataSocket {
     [[nodiscard]] int fd() const noexcept;
     [[nodiscard]] bool valid() const noexcept;
     [[nodiscard]] bool tlsEnabled() const noexcept;
+    [[nodiscard]] common::Result<std::string> peerSpkiSha256() const;
     [[nodiscard]] DataTransport transport() const noexcept;
     [[nodiscard]] RdmaTransportStats rdmaStats() const noexcept;
     // Install the control-negotiated V3 limit once, before handing off to IO.

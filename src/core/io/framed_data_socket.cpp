@@ -50,6 +50,10 @@ bool FramedDataSocket::valid() const noexcept {
 
 bool FramedDataSocket::tlsEnabled() const noexcept { return tlsMode_; }
 
+common::Result<std::string> FramedDataSocket::peerSpkiSha256() const {
+    return tls_.peerSpkiSha256();
+}
+
 common::Status FramedDataSocket::configureDataFrameBytes(std::uint32_t logicalBytes) {
     if (dataLimitConfigured_ || (logicalBytes != 65532 && logicalBytes != 262144) ||
         (logicalBytes == 262144 && transport() != DataTransport::Tcp))

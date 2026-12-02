@@ -5,11 +5,13 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/random.h>
 #include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cerrno>
 #include <chrono>
@@ -65,12 +67,19 @@ struct PassiveListener {
     core::io::RdmaListener rdma;
     core::io::DataTransport transport = core::io::DataTransport::Tcp;
     std::uint16_t port = 0;
+    core::io::FramedDataSocket siteData;
+    std::chrono::steady_clock::time_point siteExpiry;
+
+    [[nodiscard]] bool hasSiteData() const noexcept {
+        return siteData.valid() && std::chrono::steady_clock::now() < siteExpiry;
+    }
 
     [[nodiscard]] bool valid() const noexcept {
         return transport == core::io::DataTransport::Rdma ? rdma.valid() : fd.isValid();
     }
 
     void reset() noexcept {
+        siteData.close();
         fd.reset();
         rdma.close();
         port = 0;
@@ -451,8 +460,65 @@ common::Result<PassiveListener> openPassiveListener(const ControlServerOptions& 
     return common::Status::runtimeError("no passive data port available");
 }
 
-std::string epsvReply(std::uint16_t port) {
-    return formatReply(229, "Entering Extended Passive Mode (|||" + std::to_string(port) + "|)");
+std::string epsvReply(std::uint16_t port, const std::string& proof = {}) {
+    return formatReply(229, "Entering Extended Passive Mode (|||" + std::to_string(port) + "|)" +
+                            (proof.empty() ? "" : " site_bind=" + proof));
+}
+
+common::Status acceptSiteData(core::io::TlsConnection* control, PassiveListener* passive,
+                             const ControlServerOptions& options, const std::string& peerPin) {
+    std::array<std::uint8_t, 32> entropy{};
+    ssize_t count;
+    do {
+        count = ::getrandom(entropy.data(), entropy.size(), 0);
+    } while (count < 0 && errno == EINTR);
+    if (count != static_cast<ssize_t>(entropy.size()))
+        return common::Status::runtimeError("cannot generate V3 site data proof");
+    constexpr std::string_view hex = "0123456789abcdef";
+    std::string proof;
+    proof.reserve(entropy.size() * 2);
+    for (const auto byte : entropy) {
+        proof += hex[byte >> 4];
+        proof += hex[byte & 0x0f];
+    }
+    auto status = sendLine(control, epsvReply(passive->port, proof));
+    if (!status.isOk()) return status;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    pollfd descriptors[]{{passive->fd.get(), POLLIN, 0}, {control->fd(), 0, 0}};
+    int ready;
+    do {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) return common::Status::runtimeError("V3 site data accept timed out");
+        ready = ::poll(descriptors, 2, static_cast<int>(left));
+    } while (ready < 0 && errno == EINTR);
+    if (ready <= 0 || descriptors[1].revents || !(descriptors[0].revents & POLLIN))
+        return common::Status::runtimeError("V3 site data accept interrupted");
+
+    core::io::UniqueFd fd(::accept4(passive->fd.get(), nullptr, nullptr, SOCK_CLOEXEC));
+    passive->fd.reset();
+    if (!fd.isValid()) return common::Status::runtimeError("cannot accept V3 site data socket");
+    const timeval timeout{5, 0};
+    if (::setsockopt(fd.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
+        ::setsockopt(fd.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
+        return common::Status::runtimeError("cannot set V3 site data admission timeout");
+    auto data = core::io::acceptFramedDataSocket(std::move(fd), options.dataTlsMode, options.tls);
+    if (!data.isOk()) return data.status();
+    auto dataPin = data.value().peerSpkiSha256();
+    if (!dataPin.isOk() || dataPin.value() != peerPin)
+        return common::Status::runtimeError("V3 site data identity mismatch");
+    std::array<std::uint8_t, 64> provided{};
+    status = data.value().readAll(provided.data(), provided.size());
+    if (!status.isOk() || std::chrono::steady_clock::now() >= deadline ||
+        !std::equal(provided.begin(), provided.end(), proof.begin()))
+        return common::Status::runtimeError("V3 site data proof rejected");
+    const timeval noTimeout{};
+    if (::setsockopt(data.value().fd(), SOL_SOCKET, SO_RCVTIMEO, &noTimeout, sizeof(noTimeout)) != 0 ||
+        ::setsockopt(data.value().fd(), SOL_SOCKET, SO_SNDTIMEO, &noTimeout, sizeof(noTimeout)) != 0)
+        return common::Status::runtimeError("cannot restore V3 site data socket");
+    passive->siteExpiry = deadline;
+    passive->siteData = std::move(data.value());
+    return common::Status::ok();
 }
 
 std::string pasvHostForReply(int controlFd, const std::string& configuredHost) {
@@ -1109,6 +1175,12 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     if (!root.isOk() || !logical.isOk() || requested.find(char(0)) != std::string::npos) {
         return sendLine(control, formatReply(550, "Invalid XDIR path"));
     }
+    const bool siteManaged = !options.sitePeerSpkiSha256.empty();
+    if (siteManaged && (!passive->hasSiteData() || !session->passiveReady())) {
+        passive->reset();
+        session->clearPassiveReady();
+        return sendLine(control, formatReply(425, "Use bound EPSV before XDIR"));
+    }
     fs::path destination(root.value().fullPath);
     std::error_code error;
     if (logical.value() != "/") {
@@ -1125,7 +1197,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
             if (error) return sendLine(control, formatReply(550, "Cannot prepare XDIR directory"));
         }
     }
-    if (!passive->valid() || !session->passiveReady())
+    if (!siteManaged && (!passive->valid() || !session->passiveReady()))
         return sendLine(control, formatReply(425, "Use EPSV before XDIR"));
     core::io::FramedDataSocket data;
     DynamicDirectoryGuard guard;
@@ -1174,7 +1246,9 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     if (!status.isOk()) return status;
     common::Result<core::io::FramedDataSocket> acceptedData =
         common::Status::runtimeError("persistent data accept was not attempted");
-    if (passive->transport == core::io::DataTransport::Rdma) {
+    if (siteManaged) {
+        acceptedData = std::move(passive->siteData);
+    } else if (passive->transport == core::io::DataTransport::Rdma) {
         acceptedData = [&]() -> common::Result<core::io::FramedDataSocket> {
             auto accepted = passive->rdma.accept(std::chrono::steady_clock::now() +
                                                  std::chrono::seconds(30));
@@ -1326,6 +1400,18 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
         control = core::io::TlsConnection::plain(std::move(controlFd));
     }
 
+    const bool siteManaged = !options.sitePeerSpkiSha256.empty();
+    if (siteManaged) {
+        const auto pin = control.peerSpkiSha256();
+        if (!pin.isOk() || pin.value() != options.sitePeerSpkiSha256) {
+            (void)sendLine(&control, formatReply(530, "V3 site identity is not approved"));
+            return;
+        }
+        const timeval timeout{30, 0};
+        if (::setsockopt(control.fd(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
+            ::setsockopt(control.fd(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
+            return;
+    }
     ControlSession session(options.auth, options.connections, options.accessPolicy);
     PassiveListener passive;
     std::string inputBuffer;
@@ -1389,9 +1475,9 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             }
             if (persistentTreeCommand) {
                 const bool persistentUpload = line.value().starts_with("XDIR PUT ") ||
-                    line.value().starts_with("XDIRP PUT ");
+                    line.value().starts_with("XDIRP PUT ") || line.value().starts_with("XDIRD PUT ");
                 const bool persistentDownload = line.value().starts_with("XDIR GET ") ||
-                    line.value().starts_with("XDIRP GET ");
+                    line.value().starts_with("XDIRP GET ") || line.value().starts_with("XDIRD GET ");
                 if (persistentUpload && !accessPolicyAllowsWrite(options.accessPolicy)) {
                     (void)sendLine(&control, formatReply(550, "write access denied"));
                     continue;
@@ -1420,6 +1506,11 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                 std::uint32_t requestedDataBytes = 65532;
                 bool hasDataBytes = false;
                 bool requestedDirectories = false;
+                bool requestedSiteBinding = false;
+                if (siteManaged) {
+                    passive.reset();
+                    session.clearPassiveReady();
+                }
                 std::istringstream request(line.value().substr(std::string("XCPNETFLUX V3").size()));
                 std::string token;
                 bool valid = true;
@@ -1473,6 +1564,9 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                         auto parsed = core::io::parseDataTlsMode(value);
                         valid = parsed.isOk();
                         if (valid) requestedDataTls = parsed.value();
+                    } else if (key == "SITE_BIND") {
+                        valid = !requestedSiteBinding && value == "1";
+                        requestedSiteBinding = valid;
                     } else if (key == "DIRECTORIES") {
                         valid = !requestedDirectories && value == "1";
                         requestedDirectories = valid;
@@ -1494,7 +1588,8 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                     }
                     if (!valid) break;
                 }
-                persistentNegotiated = valid && checksumAlgorithm == options.checksumAlgorithm &&
+                persistentNegotiated = valid && requestedSiteBinding == siteManaged &&
+                    checksumAlgorithm == options.checksumAlgorithm &&
                     (!hasDataBytes || (requestedDataTransport == core::io::DataTransport::Tcp &&
                         checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
                         options.chunkSize == 1048576 &&
@@ -1525,6 +1620,7 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                     " data_tls=" + core::io::dataTlsModeName(requestedDataTls) +
                     " data_transport=" + core::io::dataTransportName(requestedDataTransport) +
                     (requestedDirectories ? " directories=1" : "") +
+                    (requestedSiteBinding ? " site_bind=1" : "") +
                     (hasDataBytes ? " data_bytes=262144 max_data_bytes=262144" : "") +
                     (linkSetRequested ? " links=" + std::to_string(requestedLinks) +
                         " link_caps=" + std::to_string(requestedLinkCaps) : "") +
@@ -1589,6 +1685,28 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             continue;
         }
 
+        if (siteManaged) {
+            switch (command.value().type) {
+                case ControlCommandType::User:
+                case ControlCommandType::Pass:
+                case ControlCommandType::Type:
+                case ControlCommandType::Pwd:
+                case ControlCommandType::Noop:
+                case ControlCommandType::Quit:
+                    break;
+                case ControlCommandType::Opts:
+                    if (!command.value().hasPipelineOption) break;
+                    (void)sendLine(&control, formatReply(502, "Only V3 is available on a site listener"));
+                    continue;
+                case ControlCommandType::Epsv:
+                    if (persistentNegotiated) break;
+                    (void)sendLine(&control, formatReply(503, "Negotiate V3 before EPSV"));
+                    continue;
+                default:
+                    (void)sendLine(&control, formatReply(502, "Only V3 is available on a site listener"));
+                    continue;
+            }
+        }
         if (asyncTransfers.activeCount() > 0) {
             const auto type = command.value().type;
             const bool allowed = type == ControlCommandType::Epsv ||
@@ -1640,7 +1758,16 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             passive = std::move(passiveResult.value());
             session.markPassiveReady();
             if (response.action == ControlAction::OpenPassiveEpsv) {
-                (void)sendLine(&control, epsvReply(passive.port));
+                if (siteManaged) {
+                    auto bound = acceptSiteData(&control, &passive, options, options.sitePeerSpkiSha256);
+                    if (!bound.isOk()) {
+                        passive.reset();
+                        session.clearPassiveReady();
+                        (void)sendLine(&control, formatReply(425, "V3 site data admission failed"));
+                    }
+                } else {
+                    (void)sendLine(&control, epsvReply(passive.port));
+                }
             } else {
                 auto reply = pasvReply(control.fd(), options.host, passive.port);
                 if (!reply.isOk()) {

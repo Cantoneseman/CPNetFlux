@@ -116,6 +116,7 @@ struct TreeTransferOptions {
     CompressionMode compressionMode = CompressionMode::Off;
     core::io::HotPathCompressionOptions hotPathCompression;
     core::io::TlsConfig tls;
+    bool siteManaged = false;
     core::io::DataTlsMode dataTlsMode = core::io::DataTlsMode::Off;
     core::io::DataTransport dataTransport = core::io::DataTransport::Tcp;
 };

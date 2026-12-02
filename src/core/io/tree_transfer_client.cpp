@@ -121,6 +121,7 @@ constexpr auto kPipelineControlResponseTimeout = std::chrono::seconds(30);
 
 class ControlClient {
    public:
+    void requireSiteBinding() noexcept { siteManaged_ = true; }
     [[nodiscard]] int socketFd() const noexcept { return control_.fd(); }
     [[nodiscard]] common::Status connectTo(const std::string& host, std::uint16_t port,
                                            const TlsConfig& tls,
@@ -250,10 +251,27 @@ class ControlClient {
 
     [[nodiscard]] common::Result<std::uint16_t> epsv() {
         auto reply = command("EPSV");
-        if (!reply.isOk()) {
-            return reply.status();
-        }
-        return parsePassivePort(reply.value());
+        if (!reply.isOk()) return reply.status();
+        auto port = parsePassivePort(reply.value());
+        if (!port.isOk() || !siteManaged_) return port;
+        const std::string text = joined(reply.value());
+        constexpr std::string_view tag = " site_bind=";
+        const auto start = text.find(tag);
+        if (start == std::string::npos || text.size() - start != tag.size() + 65 ||
+            text.back() != '\n')
+            return common::Status::runtimeError("missing V3 site data proof");
+        const auto proof = std::string_view(text).substr(start + tag.size(), 64);
+        if (proof.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+            return common::Status::runtimeError("invalid V3 site data proof");
+        siteProof_.assign(proof);
+        return port;
+    }
+
+    [[nodiscard]] common::Status bindSiteData(FramedDataSocket& data) {
+        const auto proof = std::exchange(siteProof_, {});
+        if (!data.tlsEnabled() || proof.size() != 64)
+            return common::Status::runtimeError("V3 site data proof unavailable");
+        return data.writeAll(reinterpret_cast<const std::uint8_t*>(proof.data()), proof.size());
     }
 
     // Send EPSV and the transfer command in one control write window. The
@@ -342,6 +360,7 @@ class ControlClient {
             ::setsockopt(control_.fd(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
             return common::Status::runtimeError("persistent control timeout configuration failed");
         std::string request = "XCPNETFLUX V3 DIRECTORIES=1";
+        if (siteManaged_) request += " SITE_BIND=1";
         if (requestedWindow != 1 || requestedChannels != 1 || dynamic || resume ||
             checksumAlgorithm != checksum::ChecksumAlgorithm::None || dataTlsMode != DataTlsMode::Off ||
             dataTransport != DataTransport::Tcp) {
@@ -366,9 +385,15 @@ class ControlClient {
         if (!reply.isOk()) return reply.status();
         if (reply.value().code == 200) {
             const std::string replyText = joined(reply.value());
-            { std::istringstream fields(replyText); std::string field; bool directories = false;
-              while (fields >> field) if (field == "directories=1") directories = true;
-              if (!directories) return false; }
+            std::istringstream features(replyText);
+            std::string feature;
+            bool directories = false;
+            bool siteBinding = false;
+            while (features >> feature) {
+                directories |= feature == "directories=1";
+                siteBinding |= feature == "site_bind=1";
+            }
+            if (!directories || siteBinding != siteManaged_) return false;
             std::uint32_t peerCodecs = 0;
             { std::istringstream fields(replyText); std::string field;
               while (fields >> field)
@@ -761,6 +786,8 @@ class ControlClient {
 
     UniqueFd fd_;
     TlsConnection control_;
+    bool siteManaged_ = false;
+    std::string siteProof_;
     SocketDeadline deadline_;
     std::string host_;
     std::string buffer_;
@@ -801,6 +828,7 @@ common::Status saveManifest(core::tree::TreeManifest* manifest, const std::strin
 common::Status ensureControlReady(ControlClient* client,
                                     const config::TreeTransferOptions& options,
                                     std::uint32_t lane = 0) {
+    if (options.siteManaged) client->requireSiteBinding();
     const common::Status connectStatus =
         client->connectTo(peerAddressFor(options, lane), options.port, options.tls, tlsIdentityFor(options),
                           options.transferDeadline, localBindAddressFor(options, lane));
@@ -820,6 +848,7 @@ common::Status ensureControlReady(ControlClient* client,
 TreeAuthProbeResult runTreeAuthProbeInternal(const config::TreeTransferOptions& options) {
     TreeAuthProbeResult result;
     ControlClient control;
+    if (options.siteManaged) control.requireSiteBinding();
     const common::Status connectStatus =
         control.connectTo(peerAddressFor(options, 0), options.port, options.tls, tlsIdentityFor(options),
                           options.transferDeadline, localBindAddressFor(options, 0));
@@ -2543,29 +2572,41 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         channels[channelIndex]->files.push_back(file);
     }
 
+    auto prepareData = [&](auto& channel, std::uint32_t index)
+        -> common::Result<FramedDataSocket> {
+        const auto preparing = std::chrono::steady_clock::now();
+        auto port = channel.control->epsv();
+        if (!port.isOk()) return port.status();
+        auto connect = [&]() -> common::Result<FramedDataSocket> {
+            const auto started = std::chrono::steady_clock::now();
+            auto data = connectData(index, port.value(), channel.endpoint);
+            channel.connectSeconds += std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - started).count();
+            return data;
+        };
+        FramedDataSocket prepared;
+        if (options.siteManaged) {
+            auto data = connect();
+            if (!data.isOk()) return data.status();
+            prepared = std::move(data.value());
+            auto bound = channel.control->bindSiteData(prepared);
+            if (!bound.isOk()) return bound;
+        }
+        auto started = channel.control->startDirectory(upload,
+            upload ? options.destDir : options.sourceDir, index, channelCount, upload ? logicalFileCount : 0U,
+            &channel.totalFiles, &channel.expectedFileCount, batchId);
+        if (!started.isOk()) return started;
+        channel.prepareSeconds += std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - preparing).count();
+        if (options.siteManaged) return prepared;
+        return connect();
+    };
+
     workers.clear();
     for (std::uint32_t index = 0; index < channelCount; ++index) {
         workers.emplace_back([&, index]() {
             auto& channel = *channels[index];
-            const auto preparing = std::chrono::steady_clock::now();
-            auto port = channel.control->epsv();
-            if (!port.isOk()) {
-                channel.status = port.status();
-                recordFailure(channel.status);
-                return;
-            }
-            const auto totalFiles = upload ? logicalFileCount : 0U;
-            channel.status = channel.control->startDirectory(upload,
-                upload ? options.destDir : options.sourceDir, index, channelCount, totalFiles,
-                &channel.totalFiles, &channel.expectedFileCount, batchId);
-            if (!channel.status.isOk()) {
-                recordFailure(channel.status);
-                return;
-            }
-            channel.prepareSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now()-preparing).count();
-            const auto connecting = std::chrono::steady_clock::now();
-            auto data = connectData(index,port.value(),channel.endpoint);
-            channel.connectSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-connecting).count();
+            auto data = prepareData(channel, index);
             if (!data.isOk()) {
                 channel.status = data.status();
                 recordFailure(channel.status);
@@ -2929,17 +2970,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
                     channel.reconnectControlPrepareSeconds += std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - controlPreparing).count();
                 }
-                auto port = channel.control->epsv();
-                if (!port.isOk()) return port.status();
-                const auto totalFiles = upload ? logicalFileCount : 0U;
-                auto started = channel.control->startDirectory(upload,
-                    upload ? options.destDir : options.sourceDir, index, channelCount, totalFiles,
-                    &channel.totalFiles, &channel.expectedFileCount, batchId);
-                if (!started.isOk()) return started;
-                const auto connecting = std::chrono::steady_clock::now();
-                auto data = connectData(index,port.value(),channel.endpoint);
-                channel.connectSeconds += std::chrono::duration<double>(
-                    std::chrono::steady_clock::now() - connecting).count();
+                auto data = prepareData(channel, index);
                 if (!data.isOk()) return data.status();
                 const auto configured = data.value().configureDataFrameBytes(options.dataFrameBytes);
                 if (!configured.isOk()) return configured;

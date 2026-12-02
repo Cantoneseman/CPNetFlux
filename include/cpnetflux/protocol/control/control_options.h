@@ -28,6 +28,7 @@ struct ControlServerOptions {
     std::string host = "127.0.0.1";
     std::uint16_t port = 2121;
     std::string root;
+    std::string sitePeerSpkiSha256;
     std::uint16_t dataPortBase = 20200;
     std::uint32_t connections = 1;
     std::uint32_t linkSetMaxLinks = 1;

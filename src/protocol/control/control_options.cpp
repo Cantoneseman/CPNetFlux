@@ -357,6 +357,10 @@ common::Result<ControlServerOptions> parseControlServerOptions(int argc, const c
                 return parsed.status();
             }
             options.tls.clientAuth = parsed.value();
+        } else if (option == "--site-peer-spki-sha256") {
+            if (value.size() != 64 || value.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+                return common::Status::invalidArgument("invalid --site-peer-spki-sha256");
+            options.sitePeerSpkiSha256 = value;
         } else if (option == "--data-tls-mode") {
             auto parsed = core::io::parseDataTlsMode(value);
             if (!parsed.isOk()) {
@@ -413,6 +417,13 @@ common::Result<ControlServerOptions> parseControlServerOptions(int argc, const c
     if (!eventLogStatus.isOk()) {
         return eventLogStatus;
     }
+    if (!options.sitePeerSpkiSha256.empty() &&
+        (options.tls.mode != core::io::TlsMode::Required ||
+         options.tls.clientAuth != core::io::TlsClientAuth::Required ||
+         options.dataTlsMode != core::io::DataTlsMode::Required ||
+         options.dataTransport != core::io::DataTransport::Tcp ||
+         options.connections != 1))
+        return common::Status::invalidArgument("V3 site binding requires control/data mTLS, TCP and one connection per lane");
     const common::Status tlsStatus = core::io::validateTlsServerConfig(options.tls);
     if (!tlsStatus.isOk()) {
         return tlsStatus;
@@ -450,7 +461,7 @@ std::string controlServerUsage(const char* programName) {
               "[--user <name>] [--password <password>] [--event-log <path>] [--link-set-capabilities <bits>] "
               "[--tls-mode off|explicit|required] [--tls-cert-file <path>] "
               "[--tls-key-file <path>] [--tls-ca-file <path>] "
-              "[--tls-client-auth none|required] [--data-tls-mode off|required] "
+              "[--tls-client-auth none|required] [--data-tls-mode off|required] [--site-peer-spki-sha256 <hex>] "
               "[--data-transport tcp|rdma]";
     return output.str();
 }

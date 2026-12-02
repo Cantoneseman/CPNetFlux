@@ -626,6 +626,10 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
                 return common::Status::invalidArgument("--tls-key-file must not be empty");
             }
             options.tls.keyFile = std::string(value);
+        } else if (option == "--site-managed") {
+            if (value != "on" && value != "off")
+                return common::Status::invalidArgument("--site-managed expects on|off");
+            options.siteManaged = value == "on";
         } else if (option == "--data-tls-mode") {
             auto parsed = core::io::parseDataTlsMode(value);
             if (!parsed.isOk()) {
@@ -745,6 +749,15 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
     if (!eventLogStatus.isOk()) {
         return eventLogStatus;
     }
+    if (options.siteManaged &&
+        (options.tls.mode != core::io::TlsMode::Required ||
+         options.tls.certFile.empty() || options.tls.keyFile.empty() ||
+         options.tls.expectedPeerSpkiSha256.empty() ||
+         options.dataTlsMode != core::io::DataTlsMode::Required ||
+         options.dataTransport != core::io::DataTransport::Tcp ||
+         options.connections != 1 || options.linkSetLinks != 1 ||
+         options.localBindAddresses.size() != 1))
+        return common::Status::invalidArgument("V3 site binding requires pinned control/data mTLS, TCP and explicit local bind");
     const common::Status tlsStatus = core::io::validateTlsClientConfig(options.tls);
     if (!tlsStatus.isOk()) {
         return tlsStatus;
