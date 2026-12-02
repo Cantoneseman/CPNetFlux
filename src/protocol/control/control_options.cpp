@@ -1,5 +1,7 @@
 #include "cpnetflux/protocol/control/control_options.h"
 
+#include <arpa/inet.h>
+
 #include <charconv>
 #include <ctime>
 #include <filesystem>
@@ -357,10 +359,10 @@ common::Result<ControlServerOptions> parseControlServerOptions(int argc, const c
                 return parsed.status();
             }
             options.tls.clientAuth = parsed.value();
-        } else if (option == "--site-peer-spki-sha256") {
-            if (value.size() != 64 || value.find_first_not_of("0123456789abcdef") != std::string_view::npos)
-                return common::Status::invalidArgument("invalid --site-peer-spki-sha256");
-            options.sitePeerSpkiSha256 = value;
+        } else if (option == "--site-policy") {
+            if (!std::filesystem::path(value).is_absolute())
+                return common::Status::invalidArgument("--site-policy requires an absolute path");
+            options.sitePolicyPath = value;
         } else if (option == "--data-tls-mode") {
             auto parsed = core::io::parseDataTlsMode(value);
             if (!parsed.isOk()) {
@@ -417,13 +419,21 @@ common::Result<ControlServerOptions> parseControlServerOptions(int argc, const c
     if (!eventLogStatus.isOk()) {
         return eventLogStatus;
     }
-    if (!options.sitePeerSpkiSha256.empty() &&
+    if (!options.sitePolicyPath.empty() &&
         (options.tls.mode != core::io::TlsMode::Required ||
          options.tls.clientAuth != core::io::TlsClientAuth::Required ||
          options.dataTlsMode != core::io::DataTlsMode::Required ||
          options.dataTransport != core::io::DataTransport::Tcp ||
          options.connections != 1))
         return common::Status::invalidArgument("V3 site binding requires control/data mTLS, TCP and one connection per lane");
+    options.tls.trustSiteLeaves = !options.sitePolicyPath.empty();
+    if (options.tls.trustSiteLeaves) {
+        in_addr ip{};
+        if (::inet_pton(AF_INET, options.host.c_str(), &ip) != 1 || ip.s_addr == INADDR_ANY ||
+            (options.port >= options.dataPortBase &&
+             options.port < static_cast<std::uint32_t>(options.dataPortBase) + kPassiveDataPortWindowSize))
+            return common::Status::invalidArgument("V3 site listener requires explicit IPv4 and separate control/data ports");
+    }
     const common::Status tlsStatus = core::io::validateTlsServerConfig(options.tls);
     if (!tlsStatus.isOk()) {
         return tlsStatus;
@@ -461,7 +471,7 @@ std::string controlServerUsage(const char* programName) {
               "[--user <name>] [--password <password>] [--event-log <path>] [--link-set-capabilities <bits>] "
               "[--tls-mode off|explicit|required] [--tls-cert-file <path>] "
               "[--tls-key-file <path>] [--tls-ca-file <path>] "
-              "[--tls-client-auth none|required] [--data-tls-mode off|required] [--site-peer-spki-sha256 <hex>] "
+              "[--tls-client-auth none|required] [--data-tls-mode off|required] [--site-policy <absolute-path>] "
               "[--data-transport tcp|rdma]";
     return output.str();
 }

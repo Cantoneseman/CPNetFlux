@@ -117,10 +117,37 @@ def read_state(path):
         return parse_json(bounded_read(file, MAX_STATE_BYTES))
 
 
+def policy_bytes(state):
+    header = "CPNETFLUX_SITE_POLICY 1"
+    records = [header]
+    for peer in state["peers"].values():
+        if peer["status"] != "confirmed":
+            continue
+        pin = peer["v3_fingerprint"]
+        expires = min(state["card"]["expires_at"], peer["card"]["expires_at"])
+        records.append(f"peer {pin} {expires}")
+        for grant in peer.get("grants", {}).values():
+            # Reissue pre-existing grants explicitly before allowing them onto the wire.
+            if "revision" not in grant:
+                continue
+            root = grant["root"].replace("\\", "\\\\").replace('"', '\\"')
+            records.append(f'grant {pin} {min(expires, grant["expires_at"])} {grant["direction"]} '
+                           f'{grant["alias"]} {grant["revision"]} {int(grant["overwrite"])} "{root}"')
+    raw = ("\n".join(records) + "\n").encode()
+    require(len(raw) <= 1024 * 1024, "V3 policy exceeds size limit")
+    return raw
+
+
 def save_state(path, state):
     raw = json_bytes(state) + b"\n"
     require(len(raw) <= MAX_STATE_BYTES, "state exceeds size limit")
+    projection = path.parent / "v3-policy"
+    policy = policy_bytes(state)
+    # Invalidate the old projection before persisting state. An interrupted update fails closed.
+    # Publish the new projection only after the state containing its grants is durable.
+    atomic_write(projection, b"CPNETFLUX_SITE_POLICY 1\n")
     atomic_write(path, raw)
+    atomic_write(projection, policy)
 
 
 def openssl(*args, data=None, error="OpenSSL operation failed"):
@@ -285,6 +312,8 @@ def import_card(args, path, state):
     own = state["card"]
     require(card["site_id"] != own["site_id"] and card["node_id"] != own["node_id"]
             and args.fingerprint.lower() != state["fingerprint"], "cannot import own identity")
+    own_v3_pin = fingerprint(public_key(own["v3"]["certificate"]))
+    require(v3_fingerprint != own_v3_pin, "cannot import own V3 identity")
     peers = state["peers"]
     site_id = card["site_id"]
     previous = peers.get(site_id)
@@ -304,7 +333,8 @@ def import_card(args, path, state):
     else:
         require(len(peers) < PEER_LIMIT, "site has reached its peer limit")
         require(all(peer["card"]["node_id"] != card["node_id"]
-                    and peer["fingerprint"] != args.fingerprint.lower() for peer in peers.values()),
+                    and peer["fingerprint"] != args.fingerprint.lower()
+                    and peer["v3_fingerprint"] != v3_fingerprint for peer in peers.values()),
                 "node or agent key is already bound to a site")
         peer = {"card": card, "fingerprint": args.fingerprint.lower(),
                 "v3_fingerprint": v3_fingerprint, "status": "imported"}
@@ -339,10 +369,13 @@ def grant_access(args, path, state):
     root = args.root.resolve(strict=True)
     require(root.is_dir(), "grant root must be a directory")
     require(0 < args.valid_for <= CARD_LIFETIME, "grant lifetime must be within 30 days")
+    require(all(ord(char) >= 32 and ord(char) != 127 for char in str(root)),
+            "grant root contains a control character")
     require(args.direction == "upload" or not args.overwrite, "overwrite is upload-only")
     grant = {
         "direction": args.direction, "alias": args.alias, "root": str(root),
         "overwrite": args.overwrite, "expires_at": int(time.time()) + args.valid_for,
+        "revision": uuid.uuid4().hex,
     }
     grants = peer.setdefault("grants", {})
     grants[f"{args.direction}:{args.alias}"] = grant
@@ -356,6 +389,81 @@ def revoke_peer(args, path, state):
     peer.update(status="revoked", grants={})
     save_state(path, state)
     return {"status": "revoked", "site_id": args.site_id}
+
+
+def renew_card(args, path, state):
+    card = state["card"]
+    now = int(time.time())
+    require(card["version"] < 2**31 - 1, "card version exhausted")
+    card["version"] += 1
+    card["issued_at"], card["expires_at"] = now, now + CARD_LIFETIME
+    agent, v3 = card["agent"], card["v3"]
+    if args.agent_port is not None:
+        agent["port"] = args.agent_port
+    for attr, field in (("v3_ip", "ip"), ("v3_port", "port"), ("data_port_base", "data_port_base")):
+        if getattr(args, attr) is not None:
+            v3[field] = getattr(args, attr)
+    validate_card(card)
+    verify_certificate(agent["certificate"], "sslserver", agent["ip"])
+    verify_certificate(v3["certificate"], "sslserver", v3["tls_name"])
+    save_state(path, state)
+    return {"site_id": card["site_id"], "version": card["version"]}
+
+
+def peer_profile(state, site_id):
+    validate_card(state["card"])
+    peer = active_peer(state, site_id)
+    require(peer["status"] == "confirmed", "peer confirmation is required")
+    v3 = peer["card"]["v3"]
+    return {"site_id": site_id, "node_id": peer["card"]["node_id"], "card_version": peer["card"]["version"],
+            "local_bind": state["card"]["v3"]["ip"], "peer_ip": v3["ip"], "control_port": v3["port"],
+            "tls_name": v3["tls_name"], "peer_spki_sha256": peer["v3_fingerprint"],
+            "data_port_base": v3["data_port_base"], "data_port_last": v3["data_port_base"] + PASSIVE_WINDOW - 1}
+
+
+def runtime_command(args, path, state):
+    card = state["card"]
+    validate_card(card)
+    local = card["v3"]
+    key = args.v3_key.resolve(strict=True)
+    os.close(private_file(key))
+    actual_key = openssl("pkey", "-in", key, "-pubout", error="cannot read V3 private key")
+    require(fingerprint(actual_key) == fingerprint(public_key(local["certificate"])),
+            "local V3 key does not match the site card")
+    leaf = path.parent / "local-v3.pem"
+    atomic_write(leaf, local["certificate"].encode())
+    if args.action == "start-v3":
+        peers = [peer["card"]["v3"]["certificate"] for peer in state["peers"].values()
+                 if peer["status"] == "confirmed" and peer["card"]["expires_at"] > int(time.time())]
+        require(peers, "confirm at least one peer before starting V3")
+        trust = path.parent / "trusted-v3-peers.pem"
+        atomic_write(trust, ("\n".join(peers) + "\n").encode())
+        save_state(path, state)
+        root = args.root.resolve(strict=True)
+        require(root.is_dir(), "V3 root must be a directory")
+        command = [str(args.bin_dir / "cpnetflux-gridftp-server"), "--host", local["ip"],
+                   "--port", str(local["port"]), "--data-port-base", str(local["data_port_base"]),
+                   "--root", str(root), "--tls-client-auth", "required",
+                   "--site-policy", str(path.parent / "v3-policy")]
+    else:
+        profile = peer_profile(state, args.site_id)
+        require(NAME.fullmatch(args.alias), "invalid directory alias")
+        peer = state["peers"][args.site_id]
+        trust = path.parent / f'peer-{args.site_id}-v{profile["card_version"]}.pem'
+        atomic_write(trust, peer["card"]["v3"]["certificate"].encode())
+        upload = args.direction == "upload"
+        binary = "cpnetflux-tree-upload-client" if upload else "cpnetflux-tree-download-client"
+        local_dir = str(args.local_dir.absolute())
+        command = [str(args.bin_dir / binary), "--host", profile["peer_ip"],
+                   "--local-bind-address", profile["local_bind"], "--port", str(profile["control_port"]),
+                   "--tls-server-name", profile["tls_name"], "--tls-peer-spki-sha256", profile["peer_spki_sha256"],
+                   "--site-managed", "on", "--site-data-port-base", str(profile["data_port_base"]),
+                   "--source-dir", local_dir if upload else args.alias, "--dest-dir", args.alias if upload else local_dir,
+                   "--transfer-timeout-ms", str(args.timeout_ms)]
+        if args.resume:
+            command.append("--resume")
+    return command + ["--tls-mode", "required", "--data-tls-mode", "required", "--data-transport", "tcp",
+                      "--tls-ca-file", str(trust), "--tls-cert-file", str(leaf), "--tls-key-file", str(key)]
 
 
 def tls_context(directory, certificates, server=False):
@@ -481,6 +589,24 @@ def parser():
     load.add_argument("--fingerprint", required=True)
     commands.add_parser("list-peers")
     commands.add_parser("serve")
+    renew = commands.add_parser("renew-card")
+    renew.add_argument("--agent-port", type=int)
+    renew.add_argument("--v3-ip")
+    renew.add_argument("--v3-port", type=int)
+    renew.add_argument("--data-port-base", type=int)
+    commands.add_parser("resolve-peer").add_argument("site_id")
+    start = commands.add_parser("start-v3")
+    start.add_argument("--root", type=Path, required=True)
+    transfer = commands.add_parser("transfer")
+    transfer.add_argument("site_id")
+    transfer.add_argument("--direction", choices=("upload", "download"), required=True)
+    transfer.add_argument("--alias", required=True)
+    transfer.add_argument("--local-dir", type=Path, required=True)
+    transfer.add_argument("--timeout-ms", type=int, default=300000)
+    transfer.add_argument("--resume", action="store_true")
+    for operation in (start, transfer):
+        operation.add_argument("--bin-dir", type=Path, required=True)
+        operation.add_argument("--v3-key", type=Path, required=True)
     commands.add_parser("confirm-peer").add_argument("site_id")
     commands.add_parser("revoke-peer").add_argument("site_id")
     grant = commands.add_parser("grant")
@@ -495,7 +621,9 @@ def parser():
 
 def main():
     args = parser().parse_args()
+    command = None
     try:
+        args.state_dir = args.state_dir.absolute()
         if args.action == "serve":
             serve(args)
             return 0
@@ -511,12 +639,20 @@ def main():
                     result = export_card(args, path, state)
                 elif args.action == "import-card":
                     result = import_card(args, path, state)
+                elif args.action == "renew-card":
+                    result = renew_card(args, path, state)
+                elif args.action == "resolve-peer":
+                    result = peer_profile(state, args.site_id)
+                elif args.action in {"start-v3", "transfer"}:
+                    command = runtime_command(args, path, state)
                 elif args.action == "grant":
                     result = grant_access(args, path, state)
                 elif args.action == "revoke-peer":
                     result = revoke_peer(args, path, state)
                 else:
                     result = list_peers(state)
+        if command:
+            os.execv(command[0], command)
         print(json.dumps(result))
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
         print(f"cpnetflux-site: {error}", file=sys.stderr)

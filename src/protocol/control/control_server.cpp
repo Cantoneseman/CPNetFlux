@@ -15,6 +15,7 @@
 #include <charconv>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -52,6 +53,7 @@
 #include "cpnetflux/core/io/tls_socket.h"
 #include "cpnetflux/core/scheduler/link_set.h"
 #include "cpnetflux/protocol/control/control_command.h"
+#include "cpnetflux/protocol/control/site_policy.h"
 #include "cpnetflux/storage/posix_file.h"
 
 namespace cpnetflux::protocol::control {
@@ -981,6 +983,8 @@ core::io::PersistentTransferPolicy persistentPolicy(const ControlServerOptions& 
     p.options.finalVerifyPolicy=options.finalVerifyPolicy;p.options.commitSyncPolicy=options.commitSyncPolicy;
     p.options.preallocateMode=options.preallocateMode;p.options.resume=resume;
     p.options.hotPathCompression.codecMask=compressionCodecs;
+    p.options.overwrite = options.siteOverwrite;
+    p.authorizePublication = options.siteAuthorizePublication;
     return p;
 }
 struct DirectoryLifetime {
@@ -1010,6 +1014,7 @@ struct DynamicDirectory {
         lifetime->released.store(true, std::memory_order_release);
     }
     std::string destination;
+    std::string siteGrantRevision;
     bool upload;
     std::uint32_t compressionCodecs = 0;
     std::uint32_t channels, window, total;
@@ -1090,6 +1095,8 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
     const auto found = directoryRegistry.find(key);
     if (found != directoryRegistry.end() && found->second.directory) {
         auto existing = found->second.directory;
+        if (existing->siteGrantRevision != policyOptions.siteGrantRevision)
+            return common::Status::invalidArgument("V3 site authorization changed");
         if (existing->destination != destination || existing->upload != upload ||
             existing->compressionCodecs != compressionCodecs ||
             existing->channels != channels || existing->window != window ||
@@ -1107,11 +1114,12 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
     created->transactions=core::io::makePersistentTransferContext(
         persistentPolicy(policyOptions,false,compressionCodecs));
     created->destination = destination; created->upload = upload;
+    created->siteGrantRevision = policyOptions.siteGrantRevision;
     created->compressionCodecs = compressionCodecs;
     created->channels = channels; created->window = window; created->total = requestedTotal;
     if (!upload) {
         const auto scanStarted = std::chrono::steady_clock::now();
-        auto scanned = core::io::scanPersistentTree(destination);
+        auto scanned = core::io::scanPersistentTree(destination, !policyOptions.sitePolicyPath.empty());
         created->scanSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-scanStarted).count();
         if (!scanned.isOk()) return scanned.status();
         if (scanned.value().size() >= UINT32_MAX)
@@ -1165,7 +1173,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     const std::string& requested, std::uint32_t pendingWindow, std::uint32_t channelIndex,
     std::uint32_t channelCount, std::uint32_t requestedTotalFiles, const std::string& batchId = {},
     bool resume = false, std::uint32_t dataBytes = 65532, bool directoryMetadata = false,
-    std::uint32_t compressionCodecs = 0) {
+    std::uint32_t compressionCodecs = 0, const std::string& managedBatchPrefix = {}) {
     namespace fs = std::filesystem;
     if (channelCount == 0 || channelCount > core::io::kPersistentTreeMaxChannels ||
         channelIndex >= channelCount)
@@ -1175,7 +1183,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     if (!root.isOk() || !logical.isOk() || requested.find(char(0)) != std::string::npos) {
         return sendLine(control, formatReply(550, "Invalid XDIR path"));
     }
-    const bool siteManaged = !options.sitePeerSpkiSha256.empty();
+    const bool siteManaged = !options.sitePolicyPath.empty();
     if (siteManaged && (!passive->hasSiteData() || !session->passiveReady())) {
         passive->reset();
         session->clearPassiveReady();
@@ -1203,8 +1211,9 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     DynamicDirectoryGuard guard;
     guard.channel = channelIndex;
     if (!batchId.empty()) {
-        guard.key = options.host + ":" + std::to_string(options.port) + ":" +
-            root.value().fullPath + "/" + batchId;
+        guard.key = managedBatchPrefix.empty()
+            ? options.host + ":" + std::to_string(options.port) + ":" + root.value().fullPath + "/" + batchId
+            : managedBatchPrefix + batchId;
         auto group = acquireDynamicDirectory(guard.key, destination.string(),
             upload, channelCount, pendingWindow, requestedTotalFiles, channelIndex, options.chunkSize,
             options.checksumAlgorithm, options, compressionCodecs);
@@ -1218,7 +1227,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     std::vector<core::io::PersistentFileIdentity> files;
     std::uint32_t totalFiles = guard.directory ? guard.directory->total : requestedTotalFiles;
     if (!upload && !guard.directory) {
-        auto scanned = core::io::scanPersistentTree(destination.string());
+        auto scanned = core::io::scanPersistentTree(destination.string(), siteManaged);
         if (!scanned.isOk()) return sendLine(control, formatReply(550, scanned.status().message()));
         if (scanned.value().size() > UINT32_MAX)
             return sendLine(control, formatReply(550, "Too many files for XDIR"));
@@ -1277,6 +1286,23 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     session->clearPassiveReady();
     if (!acceptedData.isOk()) return acceptedData.status();
     data = std::move(acceptedData.value());
+    std::jthread siteMonitor;
+    if (options.siteAuthorizePublication) {
+        siteMonitor = std::jthread([&](std::stop_token stop) {
+            std::mutex mutex;
+            std::unique_lock lock(mutex);
+            std::condition_variable_any pause;
+            while (!stop.stop_requested()) {
+                if (!options.siteAuthorizePublication().isOk()) {
+                    data.shutdown();
+                    if (guard.directory)
+                        guard.directory->batch->cancel(common::Status::invalidArgument("V3 site grant ended"));
+                    break;
+                }
+                pause.wait_for(lock, stop, std::chrono::seconds(1), [] { return false; });
+            }
+        });
+    }
     status = data.configureDataFrameBytes(dataBytes);
     if (!status.isOk()) return status;
     if (guard.directory) {
@@ -1326,6 +1352,10 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
                      pendingWindow, channelIndex, channelCount, expectedChannelFiles, guard.directory != nullptr, resume, transactions, nullptr, 3, directoryMetadata ? &directoryTransfer : nullptr)
                     : core::io::sendPersistentTree(&data, destination.string(), files, &stats, callback,
                      pendingWindow, channelIndex, channelCount, guard.directory ? guard.directory->queue.get() : nullptr, &policy.options, false, 3, {}, directoryMetadata ? &directoryTransfer : nullptr);
+    if (siteMonitor.joinable()) {
+        siteMonitor.request_stop();
+        siteMonitor.join();
+    }
     std::string details;
     if (guard.directory) {
         if (!upload) guard.directory->publishSenderProfile(channelIndex, std::move(stats.senderWorkProfile), batchId,
@@ -1379,9 +1409,22 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
         status.isOk() ? "Persistent directory complete" + details : status.message()));
 }
 
+std::string siteBatchPrefix(const ControlServerOptions& options, const std::string& pin,
+                            bool upload, const std::string& alias) {
+    return options.host + ":" + std::to_string(options.port) + ":site:" + pin +
+        (upload ? ":put:" : ":get:") + alias + ":";
+}
+
 void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions options,
                              EventLoggerPtr logger,
                              std::shared_ptr<core::io::TlsServerContext> tlsContext) {
+    const bool siteManaged = !options.sitePolicyPath.empty();
+    if (siteManaged) {
+        const timeval timeout{30, 0};
+        if (::setsockopt(controlFd.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
+            ::setsockopt(controlFd.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
+            return;
+    }
     core::io::TlsConnection control;
     if (options.tls.mode == core::io::TlsMode::Required) {
         if (!tlsContext) {
@@ -1400,17 +1443,14 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
         control = core::io::TlsConnection::plain(std::move(controlFd));
     }
 
-    const bool siteManaged = !options.sitePeerSpkiSha256.empty();
+    std::string peerPin;
     if (siteManaged) {
-        const auto pin = control.peerSpkiSha256();
-        if (!pin.isOk() || pin.value() != options.sitePeerSpkiSha256) {
+        auto pin = control.peerSpkiSha256();
+        if (!pin.isOk() || !checkSitePeer(options.sitePolicyPath, pin.value()).isOk()) {
             (void)sendLine(&control, formatReply(530, "V3 site identity is not approved"));
             return;
         }
-        const timeval timeout{30, 0};
-        if (::setsockopt(control.fd(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
-            ::setsockopt(control.fd(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0)
-            return;
+        peerPin = std::move(pin.value());
     }
     ControlSession session(options.auth, options.connections, options.accessPolicy);
     PassiveListener passive;
@@ -1438,19 +1478,38 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             return;
         }
 
+        if (siteManaged && !checkSitePeer(options.sitePolicyPath, peerPin).isOk()) {
+            (void)sendLine(&control, formatReply(530, "V3 site authorization ended"));
+            return;
+        }
+
         if (line.value().starts_with("XCPNETFLUX DRAIN ")) {
             if (!session.authenticated()) {
                 (void)sendLine(&control, formatReply(530, "Authenticate before batch status"));
                 continue;
             }
-            const auto id = line.value().substr(17);
+            std::string id = line.value().substr(17);
+            std::string managedPrefix;
+            if (siteManaged) {
+                std::istringstream fields(id);
+                std::string operation, alias, extra;
+                if (!(fields >> id >> operation >> alias) || (fields >> extra) ||
+                    (operation != "PUT" && operation != "GET") ||
+                    !findSiteGrant(options.sitePolicyPath, peerPin, operation == "PUT", alias, options.root).isOk()) {
+                    (void)sendLine(&control, formatReply(550, "V3 site batch authorization denied"));
+                    continue;
+                }
+                managedPrefix = siteBatchPrefix(options, peerPin, operation == "PUT", alias);
+            }
             if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string::npos) {
                 (void)sendLine(&control, formatReply(504, "Invalid batch identity"));
                 continue;
             }
             auto root = resolveControlPath(options.root, "/", "", ControlPathKind::ExistingDirectory, "XDIR");
             if (!root.isOk()) { (void)sendLine(&control, formatReply(550, "Invalid batch root")); continue; }
-            const auto key = options.host + ":" + std::to_string(options.port) + ":" + root.value().fullPath + "/" + id;
+            const auto key = managedPrefix.empty()
+                ? options.host + ":" + std::to_string(options.port) + ":" + root.value().fullPath + "/" + id
+                : managedPrefix + id;
             const auto drain = drainDynamicDirectory(key);
             const bool drained = drain.drained;
             const bool terminal = drained && !drain.terminalStatus.isOk();
@@ -1672,9 +1731,33 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                 (void)sendLine(&control, formatReply(504, "Persistent channel request does not match negotiation"));
                 continue;
             }
-            auto status = runPersistentDirectory(&control, &session, &passive, options,
+            auto transferOptions = options;
+            std::string managedPrefix;
+            if (siteManaged) {
+                auto grant = findSiteGrant(options.sitePolicyPath, peerPin, upload, requested, options.root);
+                if (!grant.isOk()) {
+                    passive.reset();
+                    session.clearPassiveReady();
+                    (void)sendLine(&control, formatReply(550, "V3 site directory authorization denied"));
+                    continue;
+                }
+                const auto revision = grant.value().revision;
+                managedPrefix = siteBatchPrefix(options, peerPin, upload, requested);
+                transferOptions.root = grant.value().root;
+                transferOptions.siteOverwrite = grant.value().overwrite;
+                transferOptions.siteGrantRevision = revision;
+                transferOptions.siteAuthorizePublication = [path = options.sitePolicyPath, peerPin,
+                    upload, alias = requested, boundary = options.root, revision] {
+                    auto current = findSiteGrant(path, peerPin, upload, alias, boundary);
+                    if (!current.isOk() || current.value().revision != revision)
+                        return common::Status::invalidArgument("V3 site grant ended");
+                    return common::Status::ok();
+                };
+                requested = ".";
+            }
+            auto status = runPersistentDirectory(&control, &session, &passive, transferOptions,
                 upload, requested, persistentWindow, channelIndex, channelCount, totalFiles, batchId,
-                persistentResume, persistentDataBytes, persistentDirectories, persistentCodecs);
+                persistentResume, persistentDataBytes, persistentDirectories, persistentCodecs, managedPrefix);
             if (!status.isOk()) return;
             continue;
         }
@@ -1685,6 +1768,35 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             continue;
         }
 
+        if (siteManaged && (command.value().type == ControlCommandType::Size ||
+                            command.value().type == ControlCommandType::Mdtm)) {
+            const auto& path = command.value().argument;
+            const auto slash = path.find('/');
+            if (!session.authenticated() || !accessPolicyAllowsRead(options.accessPolicy) ||
+                slash == std::string::npos || slash + 1 == path.size()) {
+                (void)sendLine(&control, formatReply(550, "V3 site metadata authorization denied"));
+                continue;
+            }
+            auto grant = findSiteGrant(options.sitePolicyPath, peerPin, false, path.substr(0, slash), options.root);
+            const std::filesystem::path relative(path.substr(slash + 1));
+            if (!grant.isOk() || relative.is_absolute() ||
+                std::find(relative.begin(), relative.end(), "..") != relative.end() ||
+                !core::tree::validateTreeRelativePath(relative.string()).isOk() ||
+                relative.filename().string().ends_with(".manifest") ||
+                relative.filename().string().find(".part.") != std::string::npos) {
+                (void)sendLine(&control, formatReply(550, "V3 site metadata authorization denied"));
+                continue;
+            }
+            auto metadataOptions = options;
+            metadataOptions.root = grant.value().root;
+            ControlResponse response;
+            response.path = relative.string();
+            if (command.value().type == ControlCommandType::Size)
+                (void)runSize(&control, metadataOptions, session, response, logger);
+            else
+                (void)runMdtm(&control, metadataOptions, session, response, logger);
+            continue;
+        }
         if (siteManaged) {
             switch (command.value().type) {
                 case ControlCommandType::User:
@@ -1759,11 +1871,11 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             session.markPassiveReady();
             if (response.action == ControlAction::OpenPassiveEpsv) {
                 if (siteManaged) {
-                    auto bound = acceptSiteData(&control, &passive, options, options.sitePeerSpkiSha256);
+                    auto bound = acceptSiteData(&control, &passive, options, peerPin);
                     if (!bound.isOk()) {
                         passive.reset();
-                        session.clearPassiveReady();
                         (void)sendLine(&control, formatReply(425, "V3 site data admission failed"));
+                        return;
                     }
                 } else {
                     (void)sendLine(&control, epsvReply(passive.port));
@@ -1880,6 +1992,7 @@ common::Status runControlServer(const ControlServerOptions& inputOptions) {
               << std::flush;
     emitControlEvent(eventLogger, "server_start", "", options.root, "", common::Status::ok());
 
+    const auto siteConnections = std::make_shared<std::atomic<unsigned>>(0);
     while (true) {
         pollfd pollFd{};
         pollFd.fd = listener.get();
@@ -1904,9 +2017,20 @@ common::Status runControlServer(const ControlServerOptions& inputOptions) {
                 return systemStatus("accept control", errno);
             }
 
-            std::thread(handleControlConnection, core::io::UniqueFd(acceptedFd), options,
-                        eventLogger, tlsContext)
-                .detach();
+            core::io::UniqueFd accepted(acceptedFd);
+            if (options.sitePolicyPath.empty()) {
+                std::thread(handleControlConnection, std::move(accepted), options, eventLogger, tlsContext).detach();
+                continue;
+            }
+            constexpr unsigned kMaxSiteConnections = 64;
+            if (siteConnections->fetch_add(1) >= kMaxSiteConnections) {
+                siteConnections->fetch_sub(1);
+                continue;
+            }
+            std::thread([options, eventLogger, tlsContext, siteConnections, socket = std::move(accepted)]() mutable {
+                handleControlConnection(std::move(socket), options, eventLogger, tlsContext);
+                siteConnections->fetch_sub(1);
+            }).detach();
         }
     }
 }

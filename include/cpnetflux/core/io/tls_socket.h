@@ -34,6 +34,7 @@ struct TlsConfig {
     std::string caFile;
     TlsClientAuth clientAuth = TlsClientAuth::None;
     std::string expectedPeerSpkiSha256;
+    bool trustSiteLeaves = false;
 };
 
 [[nodiscard]] common::Result<TlsMode> parseTlsMode(std::string_view value);

@@ -630,6 +630,13 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
             if (value != "on" && value != "off")
                 return common::Status::invalidArgument("--site-managed expects on|off");
             options.siteManaged = value == "on";
+        } else if (option == "--site-data-port-base") {
+            unsigned int base = 0;
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), base);
+            if (result.ec != std::errc() || result.ptr != value.data() + value.size() ||
+                base == 0 || base > 65536U - 512)
+                return common::Status::invalidArgument("invalid --site-data-port-base");
+            options.siteDataPortBase = static_cast<std::uint16_t>(base);
         } else if (option == "--data-tls-mode") {
             auto parsed = core::io::parseDataTlsMode(value);
             if (!parsed.isOk()) {
@@ -756,8 +763,15 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
          options.dataTlsMode != core::io::DataTlsMode::Required ||
          options.dataTransport != core::io::DataTransport::Tcp ||
          options.connections != 1 || options.linkSetLinks != 1 ||
-         options.localBindAddresses.size() != 1))
+         options.localBindAddresses.size() != 1 || options.siteDataPortBase == 0))
         return common::Status::invalidArgument("V3 site binding requires pinned control/data mTLS, TCP and explicit local bind");
+    if (options.siteManaged) {
+        in_addr ip{};
+        const auto& peer = options.peerAddresses.empty() ? options.host : options.peerAddresses.front();
+        if (::inet_pton(AF_INET, peer.c_str(), &ip) != 1 || ip.s_addr == INADDR_ANY ||
+            ::inet_pton(AF_INET, options.localBindAddresses.front().c_str(), &ip) != 1 || ip.s_addr == INADDR_ANY)
+            return common::Status::invalidArgument("V3 site binding requires explicit source and destination IPv4");
+    }
     const common::Status tlsStatus = core::io::validateTlsClientConfig(options.tls);
     if (!tlsStatus.isOk()) {
         return tlsStatus;
@@ -799,7 +813,7 @@ std::string treeTransferUsage(const char* programName, TreeTransferRole role) {
            " [--connections <N>] [--file-parallelism <N>] [--chunk-size <bytes>] "
            "[--buffer-size <bytes>] [--data-frame-bytes 65532|262144] [--checksum <crc32c|none>] "
            "[--checksum-backend <auto|software|hardware>] [--reconnect-attempts 0..10] [--transfer-timeout-ms N] [--resume] "
-           "[--auth-probe] [--local-bind-address <numeric-ip>] [--local-bind-addresses <ip,ip,...>] [--peer-addresses <ip,ip,...>] "
+           "[--site-managed on|off] [--site-data-port-base <port>] [--auth-probe] [--local-bind-address <numeric-ip>] [--local-bind-addresses <ip,ip,...>] [--peer-addresses <ip,ip,...>] "
            "[--control-reuse off|worker] [--data-session-reuse off|tree] [--file-scheduling dynamic|static] [--data-pending-window auto|1..16] [--link-set-links 1..10] [--link-set-capabilities <bits>] [--compression off|auto] "
            "[--compression-codec zlib|zstd|lz4|auto] [--compression-level 1..19] "
            "[--compression-policy fixed|adaptive] [--compression-link-mbps <float>] "

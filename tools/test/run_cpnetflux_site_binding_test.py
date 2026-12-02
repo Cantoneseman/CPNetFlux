@@ -25,6 +25,21 @@ def run(build, work):
     payload = bytes(range(256)) * 4096
     (root / "inbox").mkdir()
     (root / "inbox" / "data.bin").write_bytes(payload)
+    site_dir = work / "site"
+    site_dir.mkdir(mode=0o700)
+    (site_dir / ".lock").touch(mode=0o600)
+    policy = site_dir / "v3-policy"
+    pin = fingerprint(client_cert)
+    revision = "1" * 32
+    expiry = int(time.time()) + 180
+    records = (f"peer {pin} {expiry}\n"
+               f'grant {pin} {expiry} download inbox {revision} 0 "{root / "inbox"}"\n')
+    def set_policy(contents):
+        pending = site_dir / "pending-policy"
+        pending.touch(mode=0o600)
+        pending.write_text("CPNETFLUX_SITE_POLICY 1\n" + contents)
+        pending.replace(policy)
+    set_policy(records)
     port = free_port()
     with (work / "server.log").open("w") as log:
         with subprocess.Popen([
@@ -32,7 +47,7 @@ def run(build, work):
             "--root", str(root), "--tls-mode", "required", "--tls-cert-file", str(server_cert),
             "--tls-key-file", str(server_key), "--tls-ca-file", str(ca),
             "--tls-client-auth", "required", "--data-tls-mode", "required",
-            "--site-peer-spki-sha256", fingerprint(client_cert),
+            "--site-policy", str(policy),
         ], stdout=log, stderr=subprocess.STDOUT) as server:
             try:
                 for _ in range(100):
@@ -57,6 +72,8 @@ def run(build, work):
                         assert command(control, "XCPNETFLUX V3 CHECKSUM=crc32c "
                                        "DATA_TLS=required SITE_BIND=1") == 200
                         assert command(control, "STOR unrelated") == 502
+                        assert command(control, "SIZE inbox/data.bin") == 213
+                        assert command(control, "SIZE inbox/../data.bin") == 550
                         control.sendall(b"EPSV\r\n")
                         reply = read_line(control)
                         match = re.fullmatch(r"229 .*\(\|\|\|([0-9]+)\|\) site_bind=([a-f0-9]{64})", reply)
@@ -80,6 +97,11 @@ def run(build, work):
                         reply = read_line(b)
                         assert reply.startswith("150 "), reply
 
+                c, c_port, c_proof = start()
+                with c, connect(c_port, ca, client_cert, client_key) as data:
+                    data.sendall(c_proof)
+                    assert command(c, "XDIR PUT inbox") == 550
+
                 dest = work / "received"
                 result = subprocess.run([
                     str(build / "cpnetflux-tree-download-client"), "--host", "127.0.0.1",
@@ -87,10 +109,31 @@ def run(build, work):
                     "--dest-dir", str(dest), "--tls-mode", "required", "--tls-ca-file", str(ca),
                     "--tls-server-name", "localhost", "--tls-peer-spki-sha256", fingerprint(server_cert),
                     "--tls-cert-file", str(client_cert), "--tls-key-file", str(client_key),
-                    "--data-tls-mode", "required", "--site-managed", "on", "--transfer-timeout-ms", "5000",
+                    "--data-tls-mode", "required", "--site-managed", "on", "--site-data-port-base", "20200",
+                    "--transfer-timeout-ms", "5000",
                 ], capture_output=True, text=True, timeout=12)
                 assert result.returncode == 0, result.stderr + result.stdout
                 assert (dest / "data.bin").read_bytes() == payload
+                old, old_port, consumed = start()
+                with old, connect(old_port, ca, client_cert, client_key) as data:
+                    data.sendall(consumed)
+                    assert command(old, "XDIR PUT inbox") == 550
+                replay, replay_port, new_proof = start()
+                with replay, connect(replay_port, ca, client_cert, client_key) as data:
+                    assert new_proof != consumed
+                    data.sendall(consumed)
+                    assert data.recv(1) == b""
+                    assert read_line(replay).startswith("425 ")
+                set_policy(records + f'grant {pin} {expiry} upload inbox {revision} 0 "{root / "inbox"}"\n')
+                active, active_port, active_proof = start()
+                with active, connect(active_port, ca, client_cert, client_key) as data:
+                    data.sendall(active_proof)
+                    assert command(active, "XDIR PUT inbox") == 150
+                    set_policy("")
+                    assert data.recv(1) == b""
+                    assert read_line(active).startswith("550 ")
+                with connect(port, ca, client_cert, client_key) as control:
+                    assert read_line(control).startswith("530 ")
             finally:
                 if server.poll() is None:
                     server.terminate()

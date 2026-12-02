@@ -453,6 +453,9 @@ common::Result<TlsServerContext> TlsServerContext::create(const TlsConfig& confi
         SSL_CTX_load_verify_locations(context, config.caFile.c_str(), nullptr) != 1) {
         return opensslStatus("TLS CA load");
     }
+    if (config.trustSiteLeaves &&
+        X509_VERIFY_PARAM_set_flags(SSL_CTX_get0_param(context), X509_V_FLAG_PARTIAL_CHAIN) != 1)
+        return opensslStatus("TLS site trust configuration");
     if (config.clientAuth == TlsClientAuth::Required) {
         SSL_CTX_set_verify(context, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
     }
@@ -526,6 +529,9 @@ common::Result<TlsClientContext> TlsClientContext::create(const TlsConfig& confi
         if (SSL_CTX_load_verify_locations(context, config.caFile.c_str(), nullptr) != 1) {
             return opensslStatus("TLS CA load");
         }
+        if (!config.expectedPeerSpkiSha256.empty() &&
+            X509_VERIFY_PARAM_set_flags(SSL_CTX_get0_param(context), X509_V_FLAG_PARTIAL_CHAIN) != 1)
+            return opensslStatus("TLS site trust configuration");
         SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nullptr);
     } else {
         SSL_CTX_set_verify(context, SSL_VERIFY_NONE, nullptr);

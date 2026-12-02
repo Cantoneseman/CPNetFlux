@@ -330,6 +330,10 @@ class ScopedManifestObservation {
  private:
     Session& session_;
 };
+// Managed uploads across batches must serialize checkpoint ownership per output path.
+std::mutex managedOutputMutex;
+std::unordered_set<std::string> managedOutputs;
+
 class FileTransaction {
  public:
     explicit FileTransaction(PersistentFileTiming* timing, const PersistentTransferPolicy& policy = {},
@@ -359,6 +363,17 @@ class FileTransaction {
             if (error) return Status::runtimeError("create persistent destination directory failed");
         }
         output_ = policy_.outputPath.empty() ? (parent / relative.filename()).string() : policy_.outputPath;
+        if (policy_.authorizePublication) {
+            auto authorized = policy_.authorizePublication();
+            if (!authorized.isOk()) return authorized;
+            const auto name = relative.filename().string();
+            if (name.find(".part.") != std::string::npos || name.ends_with(".manifest"))
+                return Status::invalidArgument("managed upload uses a reserved file name");
+            std::lock_guard managedLock(managedOutputMutex);
+            if (!managedOutputs.insert(output_).second)
+                return Status::invalidArgument("managed upload output is busy");
+            ownsManagedOutput_ = true;
+        }
         auto available = ioContext_.validateAvailable();
         if (!available.isOk()) return available;
         const auto existing = fs::symlink_status(output_, error);
@@ -540,8 +555,18 @@ class FileTransaction {
         ScopedManifestObservation observing(session_, observation, wholeObservation());
         temp_ = std::visit([](auto& s) { return s.manifest().tempPath; }, session_);
         const auto manifest = std::visit([](auto& s) { return s.manifestPath(); }, session_);
-        if (!resume && fs::symlink_status(manifest, error).type() != fs::file_type::not_found)
-            return Status::invalidArgument("persistent manifest already exists; use resume");
+        if (!resume) {
+            const auto type = fs::symlink_status(manifest, error);
+            if (type.type() != fs::file_type::not_found) {
+                if (!policy_.authorizePublication || !policy_.options.overwrite || download ||
+                    error || !fs::is_regular_file(type) || !fs::is_regular_file(existing))
+                    return Status::invalidArgument("persistent manifest already exists; use resume");
+                auto previous = checkpoint::ManifestStore::load(manifest);
+                if (!previous.isOk() || previous.value().state != checkpoint::ManifestState::Committed ||
+                    previous.value().outputPath != output_)
+                    return Status::invalidArgument("managed replace requires a committed checkpoint");
+            }
+        }
         auto file = storage::PosixFile::openReadWriteExclusive(temp_);
         if (resume) file = storage::PosixFile::openReadWrite(temp_);
         if (!file.isOk()) return file.status();
@@ -680,6 +705,10 @@ class FileTransaction {
         if (!status.isOk()) return status;
         if (policy_.options.commitSyncPolicy != session::CommitSyncPolicy::None) {
             status = file_.sync();
+            if (!status.isOk()) return status;
+        }
+        if (policy_.authorizePublication) {
+            status = policy_.authorizePublication();
             if (!status.isOk()) return status;
         }
         if (policy_.options.overwrite) {
@@ -887,9 +916,14 @@ class FileTransaction {
     ~FileTransaction() {
         // Partial files/checkpoints remain readable by the V3 persistent resume path.
         if (active_ && !published_ && !skipped_) (void)std::visit([](auto& s) { return s.markFailed(); }, session_);
+        if (ownsManagedOutput_) {
+            std::lock_guard managedLock(managedOutputMutex);
+            managedOutputs.erase(output_);
+        }
     }
  private:
     mutable std::mutex publicationMutex_;
+    bool ownsManagedOutput_ = false;
     PersistentFileTiming* timing_;
     PersistentTransferPolicy policy_;
     storage::FileIoContext ioContext_;
@@ -1451,7 +1485,7 @@ common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
     return expanded;
 }
 
-common::Result<std::vector<tree::TreeFileInfo>> scanPersistentTree(const std::string& root) {
+common::Result<std::vector<tree::TreeFileInfo>> scanPersistentTree(const std::string& root, bool managedSite) {
     auto scanned = tree::scanLocalTree(root, true);
     if (!scanned.isOk()) return scanned.status();
     std::unordered_set<std::string> artifacts;
@@ -1481,7 +1515,9 @@ common::Result<std::vector<tree::TreeFileInfo>> scanPersistentTree(const std::st
     }
     auto& files = scanned.value();
     files.erase(std::remove_if(files.begin(), files.end(), [&](const auto& file) {
-        return artifacts.contains(fs::absolute(file.fullPath).lexically_normal().string());
+        const auto name = fs::path(file.relativePath).filename().string();
+        return artifacts.contains(fs::absolute(file.fullPath).lexically_normal().string()) ||
+            (managedSite && (name.ends_with(".manifest") || name.find(".part.") != std::string::npos));
     }), files.end());
     return std::move(files);
 }

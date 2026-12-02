@@ -165,8 +165,10 @@ class ControlClient {
         return common::Status::ok();
     }
 
-    [[nodiscard]] common::Result<bool> batchDrained(const std::string& id) {
-        auto reply = command("XCPNETFLUX DRAIN " + id);
+    [[nodiscard]] common::Result<bool> batchDrained(const std::string& id, bool upload,
+                                                   const std::string& alias) {
+        auto reply = command("XCPNETFLUX DRAIN " + id +
+            (siteManaged_ ? std::string(upload ? " PUT " : " GET ") + alias : ""));
         if (!reply.isOk()) return reply.status();
         if (reply.value().code == 200) return true;
         if (reply.value().code == 450) return false;
@@ -2577,6 +2579,10 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         const auto preparing = std::chrono::steady_clock::now();
         auto port = channel.control->epsv();
         if (!port.isOk()) return port.status();
+        if (options.siteManaged &&
+            (port.value() < options.siteDataPortBase || port.value() >=
+                static_cast<std::uint32_t>(options.siteDataPortBase) + 512))
+            return common::Status::invalidArgument("V3 passive port is outside the paired site range");
         auto connect = [&]() -> common::Result<FramedDataSocket> {
             const auto started = std::chrono::steady_clock::now();
             auto data = connectData(index, port.value(), channel.endpoint);
@@ -3308,7 +3314,8 @@ common::Status tryRecoveringPersistentDirectory(const config::TreeTransferOption
             status = ensureControlReadyWithStats(&reconciliation, attemptOptions, stats);
             if (status.isOk() && !previousBatch.empty()) {
                 for (;;) {
-                    auto drained = reconciliation.batchDrained(previousBatch);
+                    auto drained = reconciliation.batchDrained(previousBatch, upload,
+                        upload ? options.destDir : options.sourceDir);
                     if (!drained.isOk()) { status = drained.status(); break; }
                     if (drained.value()) break;
                     if (options.transferDeadline && std::chrono::steady_clock::now() >= *options.transferDeadline) {

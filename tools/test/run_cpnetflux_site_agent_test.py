@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise station management using two independently initialized TLS agents."""
 
+import os
 import socket
 import ssl
 import subprocess
@@ -55,17 +56,98 @@ class AgentTest(SitePairingTest):
                  "--root", str(root), "--valid-for", "3600")
         grant, = self.cli("guangzhou", "list-peers")["peers"][0]["grants"]
         self.assertEqual((grant["direction"], grant["alias"], grant["overwrite"]), ("upload", "inbox", False))
+        policy = self.root / "guangzhou" / "v3-policy"
+        self.assertIn(f'upload inbox {grant["revision"]} 0', policy.read_text())
+        self.assertEqual(policy.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.cli("shenzhen", "list-peers")["peers"][0]["grants"], [])
         self.stop(server)
         self.start("guangzhou", "127.0.0.3")
         self.assertEqual(self.cli("shenzhen", "confirm-peer", gz_peer)["status"], "confirmed")
         self.assertEqual(len(self.cli("guangzhou", "list-peers")["peers"][0]["grants"]), 1)
         self.cli("guangzhou", "revoke-peer", sz_peer)
+        self.assertEqual(policy.read_text(), "CPNETFLUX_SITE_POLICY 1\n")
+        self.cli("guangzhou", "resolve-peer", sz_peer, error="peer is revoked")
         self.cli("guangzhou", "grant", sz_peer, "--direction", "upload", "--alias", "inbox",
                  "--root", str(root), "--valid-for", "3600", error="peer is revoked")
         self.cli("shenzhen", "confirm-peer", gz_peer, error="agent TLS confirmation failed")
         peer, = self.cli("guangzhou", "list-peers")["peers"]
         self.assertEqual((peer["status"], peer["grants"]), ("revoked", []))
+
+    def test_site_transfer_workflow(self):
+        build = os.environ.get("CPNETFLUX_SITE_TEST_BUILD")
+        if not build:
+            self.skipTest("requires built V3 binaries")
+        for name in ("shenzhen", "guangzhou"):
+            (self.root / f"{name}-v3.key").chmod(0o600)
+        sz, gz = self.sz["site_id"], self.gz["site_id"]
+        self.start("guangzhou", "127.0.0.3")
+        self.cli("shenzhen", "confirm-peer", gz)
+        root = self.root / "export"
+        root.mkdir()
+        directory = root / "project with space"
+        directory.mkdir()
+        self.cli("guangzhou", "grant", sz, "--direction", "upload", "--alias", "inbox",
+                 "--root", str(directory), "--valid-for", "3600")
+        self.cli("guangzhou", "grant", sz, "--direction", "download", "--alias", "results",
+                 "--root", str(directory), "--valid-for", "3600")
+        profile = self.cli("shenzhen", "resolve-peer", gz)
+        self.assertEqual((profile["local_bind"], profile["peer_ip"]), ("127.0.0.2", "127.0.0.3"))
+
+        def command(name, action, *args):
+            return [sys.executable, str(CLI), "--state-dir", str(self.root / name), action,
+                    "--bin-dir", build, "--v3-key", str(self.root / f"{name}-v3.key"), *args]
+
+        with (self.root / "v3.log").open("w") as log:
+            server = subprocess.Popen(command("guangzhou", "start-v3", "--root", str(root)),
+                                      stdout=log, stderr=subprocess.STDOUT)
+            try:
+                for _ in range(100):
+                    self.assertIsNone(server.poll(), (self.root / "v3.log").read_text())
+                    try:
+                        with socket.create_connection(("127.0.0.3", 49192), timeout=0.1):
+                            break
+                    except OSError:
+                        time.sleep(0.025)
+                else:
+                    self.fail("managed V3 did not listen")
+                source = self.root / "source"
+                source.mkdir()
+                payload = bytes(range(256)) * 4096
+                (source / "file").write_bytes(payload)
+
+                def transfer(direction, alias, local, *extras):
+                    proc = subprocess.run(command("shenzhen", "transfer", gz, "--direction", direction,
+                                                  "--alias", alias, "--local-dir", str(local),
+                                                  "--timeout-ms", "8000", *extras),
+                                          capture_output=True, text=True, timeout=12)
+                    return proc.returncode, proc.stdout + proc.stderr
+
+                code, output = transfer("upload", "inbox", source)
+                self.assertEqual(code, 0, output)
+                self.assertEqual((directory / "file").read_bytes(), payload)
+                destination = self.root / "download"
+                code, output = transfer("download", "results", destination)
+                self.assertEqual(code, 0, output)
+                self.assertEqual((destination / "file").read_bytes(), payload)
+                code, output = transfer("download", "results", destination, "--resume")
+                self.assertEqual(code, 0, output)
+                replacement = b"overwrite"
+                (source / "file").write_bytes(replacement)
+                code, output = transfer("upload", "inbox", source)
+                self.assertNotEqual(code, 0, output)
+                self.assertEqual((directory / "file").read_bytes(), payload)
+                self.cli("guangzhou", "grant", sz, "--direction", "upload", "--alias", "inbox",
+                         "--root", str(directory), "--valid-for", "3600", "--overwrite")
+                code, output = transfer("upload", "inbox", source)
+                self.assertEqual(code, 0, output + (self.root / "v3.log").read_text()[-6000:])
+                self.assertEqual((directory / "file").read_bytes(), replacement)
+                self.cli("guangzhou", "revoke-peer", sz)
+                code, output = transfer("download", "results", self.root / "revoked")
+                self.assertNotEqual(code, 0, output)
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                    server.wait(timeout=5)
 
     def test_unimported_certificate_cannot_confirm(self):
         self.start("guangzhou", "127.0.0.3")

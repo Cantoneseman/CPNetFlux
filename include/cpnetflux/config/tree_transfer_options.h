@@ -117,6 +117,7 @@ struct TreeTransferOptions {
     core::io::HotPathCompressionOptions hotPathCompression;
     core::io::TlsConfig tls;
     bool siteManaged = false;
+    std::uint16_t siteDataPortBase = 0;
     core::io::DataTlsMode dataTlsMode = core::io::DataTlsMode::Off;
     core::io::DataTransport dataTransport = core::io::DataTransport::Tcp;
 };

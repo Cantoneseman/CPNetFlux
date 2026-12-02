@@ -26,6 +26,7 @@ struct PersistentTransferLimits {
 struct PersistentTransferPolicy {
     config::FileTransferOptions options;
     std::string outputPath;
+    std::function<common::Status()> authorizePublication;
     // Internal policy override; 0 selects the tested default/environment setting.
     std::uint32_t rangeCheckpointBatchChunks = 0;
     // Internal S2 experiment; 0 keeps the existing direct/explicit file-IO policy.
@@ -193,7 +194,7 @@ struct PersistentTreeStats {
 using PersistentFileCallback = std::function<common::Status(
     const PersistentFileIdentity&, const common::Status&, bool complete)>;
 
-[[nodiscard]] common::Result<std::vector<tree::TreeFileInfo>> scanPersistentTree(const std::string& root);
+[[nodiscard]] common::Result<std::vector<tree::TreeFileInfo>> scanPersistentTree(const std::string& root, bool managedSite = false);
 [[nodiscard]] common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
     const std::vector<PersistentFileIdentity>& files, std::uint32_t channelCount);
 
