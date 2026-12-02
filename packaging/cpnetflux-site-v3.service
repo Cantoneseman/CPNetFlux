@@ -1,0 +1,25 @@
+[Unit]
+Description=CPNetFlux managed site V3 transfer listener
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/var/lib/cpnetflux-site/state.json
+
+[Service]
+Type=simple
+User=cpnetflux
+Group=cpnetflux
+ExecStart=/usr/bin/python3 /opt/cpnetflux/tools/site/cpnetflux_site.py --state-dir /var/lib/cpnetflux-site start-v3 --bin-dir /opt/cpnetflux/bin --v3-key /var/lib/cpnetflux-site/v3.key --root /srv/cpnetflux
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/cpnetflux-site /srv/cpnetflux
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target
