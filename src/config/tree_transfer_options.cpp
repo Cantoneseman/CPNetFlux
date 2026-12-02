@@ -608,6 +608,9 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
                 return common::Status::invalidArgument("--tls-ca-file must not be empty");
             }
             options.tls.caFile = std::string(value);
+        } else if (option == "--tls-peer-spki-sha256") {
+            if (value.empty()) return common::Status::invalidArgument("--tls-peer-spki-sha256 must not be empty");
+            options.tls.expectedPeerSpkiSha256 = std::string(value);
         } else if (option == "--tls-server-name") {
             if (value.empty()) {
                 return common::Status::invalidArgument("--tls-server-name must not be empty");
@@ -797,7 +800,7 @@ std::string treeTransferUsage(const char* programName, TreeTransferRole role) {
            "[--scheduler-link-id <id>] [--scheduler-capacity-gbps <float>] "
            "[--scheduler-workitem-min-bytes <N>] [--scheduler-workitem-max-bytes <N>] "
            "[--scheduler-default-rtt-ms <N>] [--scheduler-min-compress-gbps <float>] "
-           "[--tls-mode off|required] [--tls-server-name <name>] [--tls-ca-file <path>] "
+           "[--tls-mode off|required] [--tls-server-name <name>] [--tls-ca-file <path>] [--tls-peer-spki-sha256 <hex>] "
            "[--tls-cert-file <path>] [--tls-key-file <path>] "
            "[--data-tls-mode off|required] [--data-transport tcp|rdma]" + receiverUsage;
 }

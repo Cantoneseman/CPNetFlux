@@ -33,6 +33,7 @@ struct TlsConfig {
     std::string keyFile;
     std::string caFile;
     TlsClientAuth clientAuth = TlsClientAuth::None;
+    std::string expectedPeerSpkiSha256;
 };
 
 [[nodiscard]] common::Result<TlsMode> parseTlsMode(std::string_view value);
@@ -66,6 +67,7 @@ class TlsConnection {
     [[nodiscard]] int fd() const noexcept;
     [[nodiscard]] bool valid() const noexcept;
     [[nodiscard]] bool tlsEnabled() const noexcept;
+    [[nodiscard]] common::Result<std::string> peerSpkiSha256() const;
     [[nodiscard]] bool hasPendingRead() const noexcept;
 
     [[nodiscard]] common::Status writeAll(const char* data, std::size_t size);

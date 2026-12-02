@@ -107,6 +107,9 @@ common::Status validateTlsServerConfig(const TlsConfig& config) {
 
 common::Status validateTlsClientConfig(const TlsConfig& config) {
     if (config.mode == TlsMode::Off) {
+        if (!config.expectedPeerSpkiSha256.empty()) {
+            return common::Status::invalidArgument("TLS peer public key pin requires TLS");
+        }
         return common::Status::ok();
     }
     if (config.mode == TlsMode::Explicit) {
@@ -152,6 +155,10 @@ TlsConnection TlsConnection::plain(UniqueFd fd) { return TlsConnection(std::move
 int TlsConnection::fd() const noexcept { return fd_.get(); }
 bool TlsConnection::valid() const noexcept { return fd_.isValid(); }
 bool TlsConnection::tlsEnabled() const noexcept { return impl_ != nullptr; }
+
+common::Result<std::string> TlsConnection::peerSpkiSha256() const {
+    return common::Status::runtimeError("TLS support unavailable");
+}
 
 bool TlsConnection::hasPendingRead() const noexcept { return false; }
 

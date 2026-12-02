@@ -204,6 +204,13 @@ common::Status validateTlsServerConfig(const TlsConfig& config) {
 }
 
 common::Status validateTlsClientConfig(const TlsConfig& config) {
+    if (!config.expectedPeerSpkiSha256.empty() &&
+        (config.mode != TlsMode::Required || config.caFile.empty() ||
+         config.expectedPeerSpkiSha256.size() != 64 ||
+         config.expectedPeerSpkiSha256.find_first_not_of("0123456789abcdef") != std::string::npos)) {
+        return common::Status::invalidArgument(
+            "TLS peer pin requires verified TLS and a lowercase SHA-256 public key fingerprint");
+    }
     if (config.mode == TlsMode::Off) {
         if (!config.certFile.empty() || !config.keyFile.empty() ||
             !config.caFile.empty()) {
@@ -287,6 +294,33 @@ TlsConnection TlsConnection::plain(UniqueFd fd) { return TlsConnection(std::move
 int TlsConnection::fd() const noexcept { return fd_.get(); }
 bool TlsConnection::valid() const noexcept { return fd_.isValid(); }
 bool TlsConnection::tlsEnabled() const noexcept { return impl_ != nullptr; }
+
+common::Result<std::string> TlsConnection::peerSpkiSha256() const {
+    if (!impl_ || !(SSL_get_verify_mode(impl_->ssl) & SSL_VERIFY_PEER) ||
+        SSL_get_verify_result(impl_->ssl) != X509_V_OK) {
+        return common::Status::runtimeError("TLS peer certificate has not been verified");
+    }
+    X509* certificate = SSL_get0_peer_certificate(impl_->ssl);
+    if (!certificate) return common::Status::runtimeError("TLS peer certificate is missing");
+    unsigned char digest[EVP_MAX_MD_SIZE]{};
+    unsigned int size = 0;
+    unsigned char* encoded = nullptr;
+    const int encodedSize = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(certificate), &encoded);
+    if (encodedSize <= 0)
+        return opensslStatus("TLS peer public key encoding");
+    const int hashed = EVP_Digest(encoded, encodedSize, digest, &size, EVP_sha256(), nullptr);
+    OPENSSL_free(encoded);
+    if (hashed != 1 || size != 32)
+        return opensslStatus("TLS peer public key digest");
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(2 * size);
+    for (unsigned int index = 0; index < size; ++index) {
+        result.push_back(hex[digest[index] >> 4]);
+        result.push_back(hex[digest[index] & 15]);
+    }
+    return result;
+}
 
 bool TlsConnection::hasPendingRead() const noexcept {
     return impl_ != nullptr && SSL_pending(impl_->ssl) > 0;
@@ -446,13 +480,15 @@ common::Result<TlsConnection> TlsServerContext::accept(UniqueFd fd) const {
 }
 
 struct TlsClientContext::Impl {
-    explicit Impl(SSL_CTX* contextValue) : context(contextValue) {}
+    Impl(SSL_CTX* contextValue, std::string pin)
+        : context(contextValue), expectedPeerSpkiSha256(std::move(pin)) {}
     ~Impl() {
         if (context != nullptr) {
             SSL_CTX_free(context);
         }
     }
     SSL_CTX* context = nullptr;
+    std::string expectedPeerSpkiSha256;
 };
 
 TlsClientContext::TlsClientContext() = default;
@@ -474,7 +510,7 @@ common::Result<TlsClientContext> TlsClientContext::create(const TlsConfig& confi
     if (context == nullptr) {
         return opensslStatus("TLS client context");
     }
-    std::unique_ptr<Impl> impl = std::make_unique<Impl>(context);
+    std::unique_ptr<Impl> impl = std::make_unique<Impl>(context, config.expectedPeerSpkiSha256);
     if (!config.certFile.empty()) {
         if (SSL_CTX_use_certificate_file(context, config.certFile.c_str(), SSL_FILETYPE_PEM) != 1) {
             return opensslStatus("TLS client certificate load");
@@ -548,7 +584,14 @@ common::Result<TlsConnection> TlsClientContext::connect(UniqueFd fd,
     }
     if (deadline && ::fcntl(fd.get(), F_SETFL, flags) < 0)
         return systemStatus("TLS restore blocking", errno);
-    return TlsConnection(std::move(fd), std::move(connectionImpl));
+    TlsConnection connection(std::move(fd), std::move(connectionImpl));
+    if (!impl_->expectedPeerSpkiSha256.empty()) {
+        auto fingerprint = connection.peerSpkiSha256();
+        if (!fingerprint.isOk()) return fingerprint.status();
+        if (fingerprint.value() != impl_->expectedPeerSpkiSha256)
+            return common::Status::runtimeError("TLS peer public key mismatch");
+    }
+    return connection;
 }
 
 }  // namespace cpnetflux::core::io
