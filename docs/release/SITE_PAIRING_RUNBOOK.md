@@ -107,6 +107,27 @@ site transfer "$PEER_SITE_ID" --direction download --alias results \
 
 ## 5. 更新与撤销
 
-- 名片有效期为 30 天。用 renew-card 增加版本再导出，双方重新导入并确认。当前可更新 V3 专网地址、控制端口、被动端口起点和 agent 端口。
-- 使用 site revoke-peer 加站点 ID 撤销信任及目录授权。新会话和重连按当前策略检查。进行中的数据流定期复核，上传发布前再检查授权。
-- 首版由专用账号控制导出目录和父目录。密钥与证书轮换、agent IPv4 变更及撤销后重批，需要另行完成运维切换方案。
+名片从签发日起有效 30 天。续期前协调两站维护窗口，保留当前名片和证书，等待在途任务结束。新证书沿用当前公钥。agent 证书由 CPNetFlux 用现有 agent 密钥重签。V3 续签证书需匹配现有 TLS 服务名，并能同时用于服务端和客户端认证。
+
+~~~sh
+# 只续名片
+site renew-card
+
+# 重签 agent 证书，可同时迁移到已准备好的本站地址
+site renew-card --agent-ip "$NEW_AGENT_IP" --agent-port "$NEW_AGENT_PORT"
+# 地址和端口都不变时可显式重签
+site renew-card --refresh-agent-cert
+
+# 更新本站 V3 证书，证书对应原 v3.key
+site renew-card --v3-certificate /path/to/renewed-v3.crt
+
+# 按本次需要选择上面的命令，也可将所需选项合并到一次调用。
+site export-card /path/to/site-card-new.json
+~~~
+
+1. 将新版名片交给所有已配对站点，并用原 agent 指纹导入。对端导入后处于待确认，涉及该站点的既有授权在重确认后按原有效期恢复。
+2. agent 地址或端口有变化时重启该站 agent。仅更新证书时，已运行的新版 agent 在下一次握手读取新证书。两端各查看 `site list-peers`，通过与每个对端的 `site confirm-peer` 完成确认。
+3. V3 证书或 V3 监听地址、端口有变化时，重启受影响的 V3 服务。本站服务加载本地证书和端点，对端服务加载新的受信 V3 证书。检查 `site resolve-peer`，用 1 MiB 文件和独立 SHA-256 复验。
+4. 需要恢复旧端点时，在本站生成**更高版本**的名片并重新交换。可在旧 V3 证书仍有效时将它重新作为 `--v3-certificate` 传入。导入端仍会拒绝旧版本。
+
+`site revoke-peer` 持久化撤销及清空目录授权。新会话和重连按当前策略检查。进行中的数据流定期复核，上传发布前再检查授权。公钥更换、泄露后的重新配对、撤销后重批仍需独立的运维切换流程。

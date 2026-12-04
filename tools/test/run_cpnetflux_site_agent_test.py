@@ -73,6 +73,56 @@ class AgentTest(SitePairingTest):
         peer, = self.cli("guangzhou", "list-peers")["peers"]
         self.assertEqual((peer["status"], peer["grants"]), ("revoked", []))
 
+    def reissue_v3(self, name):
+        certificate = self.root / f"{name}-renewed.crt"
+        self.openssl(
+            "req", "-x509", "-new", "-key", str(self.root / f"{name}-v3.key"),
+            "-subj", f"/CN={name}.example.org",
+            "-addext", f"subjectAltName=DNS:{name}.example.org",
+            "-addext", "extendedKeyUsage=serverAuth,clientAuth",
+            "-out", str(certificate), "-days", "4",
+        )
+        return certificate
+
+    def test_renew_agent_address_preserves_identity_and_grants(self):
+        sz, gz = self.sz["site_id"], self.gz["site_id"]
+        old_agent = self.start("guangzhou", "127.0.0.3")
+        self.cli("shenzhen", "confirm-peer", gz)
+        self.cli("shenzhen", "grant", gz, "--direction", "download", "--alias", "results",
+                 "--root", str(self.root), "--valid-for", "3600")
+        original, = self.cli("shenzhen", "list-peers")["peers"]
+        old_card = self.root / "guangzhou.json"
+
+        state_path = self.root / "guangzhou" / "state.json"
+        original_state = state_path.read_bytes()
+        self.init_site("unrelated", "127.0.0.5")
+        self.cli("guangzhou", "renew-card", "--agent-ip", "127.0.0.4",
+                 "--v3-certificate", str(self.root / "unrelated-v3.crt"), error="same V3 public key")
+        self.assertEqual(state_path.read_bytes(), original_state)
+
+        self.cli("guangzhou", "renew-card", "--agent-ip", "127.0.0.4",
+                 "--v3-certificate", str(self.reissue_v3("guangzhou")))
+        renewed = self.root / "guangzhou-renewed.json"
+        card = self.cli("guangzhou", "export-card", str(renewed))
+        self.assertEqual((card["site_id"], card["fingerprint"], card["version"]),
+                         (gz, self.gz["fingerprint"], 2))
+        self.import_card("shenzhen", renewed, self.gz)
+        self.import_card("shenzhen", old_card, self.gz, error="older version")
+        self.cli("shenzhen", "resolve-peer", gz, error="peer confirmation is required")
+        self.stop(old_agent)
+        self.start("guangzhou", "127.0.0.4")
+        self.cli("shenzhen", "confirm-peer", gz)
+        current, = self.cli("shenzhen", "list-peers")["peers"]
+        for field in ("node_id", "fingerprint", "v3_fingerprint", "grants"):
+            self.assertEqual(current[field], original[field])
+        self.assertEqual(self.cli("guangzhou", "resolve-peer", sz)["site_id"], sz)
+        self.assertEqual(self.cli("shenzhen", "resolve-peer", gz)["peer_ip"], "127.0.0.3")
+
+        self.cli("guangzhou", "renew-card", "--refresh-agent-cert")
+        self.cli("guangzhou", "export-card", str(self.root / "guangzhou-v3-card.json"))
+        self.import_card("shenzhen", self.root / "guangzhou-v3-card.json", self.gz)
+        self.cli("shenzhen", "confirm-peer", gz)
+
     def test_site_transfer_workflow(self):
         build = os.environ.get("CPNETFLUX_SITE_TEST_BUILD")
         if not build:
@@ -90,6 +140,14 @@ class AgentTest(SitePairingTest):
                  "--root", str(directory), "--valid-for", "3600")
         self.cli("guangzhou", "grant", sz, "--direction", "download", "--alias", "results",
                  "--root", str(directory), "--valid-for", "3600")
+        for name, peer_name, identity in (
+                ("shenzhen", "guangzhou", self.sz), ("guangzhou", "shenzhen", self.gz)):
+            certificate = self.reissue_v3(name)
+            self.cli(name, "renew-card", "--v3-certificate", str(certificate))
+            card = self.root / f"{name}-renewed.json"
+            self.cli(name, "export-card", str(card))
+            self.import_card(peer_name, card, identity)
+        self.cli("shenzhen", "confirm-peer", gz)
         profile = self.cli("shenzhen", "resolve-peer", gz)
         self.assertEqual((profile["local_bind"], profile["peer_ip"]), ("127.0.0.2", "127.0.0.3"))
 

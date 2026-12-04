@@ -260,6 +260,16 @@ def verify_card(path, expected):
     return card, v3_fingerprint
 
 
+def issue_agent_certificate(site_id, address, key_args):
+    return openssl(
+        "req", "-x509", *key_args, "-days", "365", "-subj", f"/CN={site_id}",
+        "-addext", f"subjectAltName=IP:{address}", "-addext", "basicConstraints=critical,CA:FALSE",
+        "-addext", "keyUsage=critical,digitalSignature",
+        "-addext", "extendedKeyUsage=serverAuth,clientAuth",
+        error="cannot issue site agent certificate",
+    ).decode()
+
+
 def initialize(args, path):
     require(not path.exists(), "site is already initialized")
     issued = int(time.time())
@@ -271,14 +281,11 @@ def initialize(args, path):
     verify_certificate(v3_certificate, "sslclient")
     # Prepare the whole identity before publishing state.json. An interrupted init can retry.
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
-        key_path, cert_path = Path(temp) / "agent.key", Path(temp) / "agent.crt"
-        openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                "-noenc", "-days", "365", "-subj", f"/CN={site_id}",
-                "-addext", f"subjectAltName=IP:{agent_ip}", "-addext", "basicConstraints=critical,CA:FALSE",
-                "-addext", "keyUsage=critical,digitalSignature",
-                "-addext", "extendedKeyUsage=serverAuth,clientAuth",
-                "-keyout", key_path, "-out", cert_path)
-        certificate = cert_path.read_text()
+        key_path = Path(temp) / "agent.key"
+        certificate = issue_agent_certificate(
+            site_id, agent_ip, ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                                "-noenc", "-keyout", key_path),
+        )
         card = {
             "schema": "cpnetflux.site-card.v1", "site_id": site_id, "node_id": node_id,
             "name": args.name, "version": 1, "issued_at": issued, "expires_at": issued + CARD_LIFETIME,
@@ -289,7 +296,6 @@ def initialize(args, path):
         validate_card(card)
         identity = fingerprint(public_key(certificate), agent=True)
         atomic_write(path.parent / "agent.key", read_path(key_path, 8192))
-        atomic_write(path.parent / "agent.crt", certificate.encode())
         save_state(path, {"card": card, "fingerprint": identity, "peers": {}})
     return {"site_id": site_id, "node_id": node_id, "fingerprint": identity}
 
@@ -400,12 +406,29 @@ def renew_card(args, path, state):
     agent, v3 = card["agent"], card["v3"]
     if args.agent_port is not None:
         agent["port"] = args.agent_port
+    if args.agent_ip is not None:
+        agent["ip"] = str(ipaddress.IPv4Address(args.agent_ip))
     for attr, field in (("v3_ip", "ip"), ("v3_port", "port"), ("data_port_base", "data_port_base")):
         if getattr(args, attr) is not None:
             v3[field] = getattr(args, attr)
     validate_card(card)
+    if args.refresh_agent_cert or args.agent_ip is not None:
+        key = path.parent / "agent.key"
+        os.close(private_file(key))
+        certificate = issue_agent_certificate(card["site_id"], agent["ip"], ("-new", "-key", key))
+        require(hmac.compare_digest(fingerprint(public_key(certificate), agent=True), state["fingerprint"]),
+                "agent key does not match the site identity")
+        agent["certificate"] = certificate
+    if args.v3_certificate is not None:
+        certificate = read_path(args.v3_certificate, 8192).decode()
+        require(hmac.compare_digest(fingerprint(public_key(certificate)),
+                                    fingerprint(public_key(v3["certificate"]))),
+                "renewal requires the same V3 public key")
+        v3["certificate"] = certificate
     verify_certificate(agent["certificate"], "sslserver", agent["ip"])
+    verify_certificate(agent["certificate"], "sslclient")
     verify_certificate(v3["certificate"], "sslserver", v3["tls_name"])
+    verify_certificate(v3["certificate"], "sslclient")
     save_state(path, state)
     return {"site_id": card["site_id"], "version": card["version"]}
 
@@ -466,9 +489,9 @@ def runtime_command(args, path, state):
                       "--tls-ca-file", str(trust), "--tls-cert-file", str(leaf), "--tls-key-file", str(key)]
 
 
-def tls_context(directory, certificates, server=False):
+def tls_context(directory, own_certificate, trusted_peers, server=False):
     purpose = ssl.Purpose.CLIENT_AUTH if server else ssl.Purpose.SERVER_AUTH
-    context = ssl.create_default_context(purpose, cadata="".join(certificates))
+    context = ssl.create_default_context(purpose, cadata="".join(trusted_peers))
     if not server:
         context.check_hostname = True
     context.verify_mode = ssl.CERT_REQUIRED
@@ -476,7 +499,11 @@ def tls_context(directory, certificates, server=False):
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     key = directory / "agent.key"
     os.close(private_file(key))
-    context.load_cert_chain(directory / "agent.crt", key)
+    # Load the leaf from the same state snapshot as the announced card version.
+    with tempfile.NamedTemporaryFile() as leaf:
+        leaf.write(own_certificate.encode())
+        leaf.flush()
+        context.load_cert_chain(leaf.name, key)
     return context
 
 
@@ -528,7 +555,7 @@ def confirm_peer(args):
         validate_card(own)
         agent = active_peer(state, args.site_id)["card"]["agent"]
     endpoint = (agent["ip"], agent["port"])
-    context = tls_context(directory, [agent["certificate"]])
+    context = tls_context(directory, own["agent"]["certificate"], [agent["certificate"]])
     try:
         with socket.create_connection(endpoint, timeout=3) as stream:
             with context.wrap_socket(stream, server_hostname=agent["ip"]) as connection:
@@ -537,7 +564,9 @@ def confirm_peer(args):
                 require(message["site_id"] == args.site_id, "unexpected site identity")
                 certificate = connection.getpeercert(binary_form=True)
                 with locked_state(directory) as path:
-                    return confirm_identity(path, read_state(path), message, certificate)
+                    state = read_state(path)
+                    require(state["card"] == own, "local card changed during confirmation")
+                    return confirm_identity(path, state, message, certificate)
     except (OSError, ValueError, RecursionError) as error:
         raise SiteError("agent TLS confirmation failed") from error
 
@@ -554,20 +583,25 @@ def serve(args):
                 try:
                     with locked_state(directory) as path:
                         state = read_state(path)
+                        own = state["card"]
+                        validate_card(own)
+                        agent = own["agent"]
+                        require((agent["ip"], agent["port"]) == listener.getsockname(),
+                                "restart agent after a listener address change")
                         certificates = [
                             peer["card"]["agent"]["certificate"] for peer in state["peers"].values()
                             if peer["status"] != "revoked" and peer["card"]["expires_at"] > int(time.time())
                         ]
                     require(certificates, "no active peers")
-                    context = tls_context(directory, certificates, server=True)
+                    context = tls_context(directory, agent["certificate"], certificates, server=True)
                     with context.wrap_socket(stream, server_side=True) as connection:
                         message = receive_confirmation(connection)
                         certificate = connection.getpeercert(binary_form=True)
                         with locked_state(directory) as path:
                             state = read_state(path)
-                            validate_card(state["card"])
+                            require(state["card"] == own, "local card changed during confirmation")
                             confirm_identity(path, state, message, certificate)
-                        send_confirmation(connection, state["card"])
+                        send_confirmation(connection, own)
                 except (OSError, ValueError, RecursionError):
                     # Each socket is independent. The client receives only a closed connection.
                     continue
@@ -590,7 +624,10 @@ def parser():
     commands.add_parser("list-peers")
     commands.add_parser("serve")
     renew = commands.add_parser("renew-card")
+    renew.add_argument("--agent-ip")
     renew.add_argument("--agent-port", type=int)
+    renew.add_argument("--refresh-agent-cert", action="store_true")
+    renew.add_argument("--v3-certificate", type=Path)
     renew.add_argument("--v3-ip")
     renew.add_argument("--v3-port", type=int)
     renew.add_argument("--data-port-base", type=int)
