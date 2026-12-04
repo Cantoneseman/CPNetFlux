@@ -1,4 +1,4 @@
-import {HttpApi,ApiError,validateDraft,progress,canCancel} from "./api.js";
+import {HttpApi,ApiError,allowsRelative,validateDraft,progress,canCancel} from "./api.js";
 import {MockApi} from "./mock.js";
 import {styles} from "./styles.js";
 const labels={queued:"排队中",running:"传输中",cancelling:"正在取消",succeeded:"已完成",failed:"失败",cancelled:"已取消"};
@@ -14,6 +14,12 @@ export class CPNetFluxTransfer extends HTMLElement {
     this.shadowRoot.addEventListener("input",e=>{if(e.target.name){this.draft[e.target.name]=e.target.value;this.confirm=false;this.error=null;}});
     this.shadowRoot.addEventListener("change",e=>{
       if(e.target.name){this.draft[e.target.name]=e.target.value;this.confirm=false;this.error=null;}
+      const role={source_id:"source",destination_id:"destination"}[e.target.name];
+      if(role){
+        const locations=role==="source"?this.optionsData.sources:this.optionsData.destinations;
+        if(!allowsRelative(locations,e.target.value))this.draft[role+"_path"]="";
+        this.render();
+      }
       if(e.target.id==="filter"){this.filter=e.target.value;this.render();}
     });
     this.load();
@@ -45,7 +51,7 @@ export class CPNetFluxTransfer extends HTMLElement {
     if(a==="refresh"){if(!this.ready)return this.load();return this.refresh();}
     if(a==="details"){this.detail=this.tasks.find(t=>t.id===id);this.tab="detail";this.render();try{this.detail=await this.api.get(id);}catch(e){this.error=e;}this.render();this.shadowRoot.querySelector("h2")?.focus();return;}
     if(a==="review"){
-      const message=validateDraft(this.draft);
+      const message=validateDraft(this.draft,this.optionsData);
       if(message){this.error=new ApiError("invalid_path",message);this.render();return;}
       this.confirm=true;this.error=null;this.render();this.shadowRoot.querySelector("#confirm-heading")?.focus();return;
     }
@@ -83,10 +89,17 @@ export class CPNetFluxTransfer extends HTMLElement {
     if(!this.ready)return '<div class="empty">'+icon+'<h2>暂时无法创建传输</h2><p>服务连接与授权位置就绪后，才可提交任务。</p><button data-action="refresh">重新连接</button></div>';
     if(!this.optionsData.sources.length||!this.optionsData.destinations.length)return '<div class="empty">'+icon+'<h2>暂无可用位置</h2><p>当前账号尚未获得来源或目标的传输权限，请联系管理员。</p></div>';
     const locked=this.busy||!!this.pending;
+    const pathField=(role,locations,label,example)=>{
+      const allowed=allowsRelative(locations,this.draft[role+"_id"]);
+      const name=role+"_path";
+      return '<label>'+label+'<input name="'+name+'" value="'+esc(allowed?this.draft[name]:"")+
+        '" placeholder="'+(allowed?example:"授权根目录")+'" '+(locked||!allowed?"disabled":"")+
+        '><span class="field-hint">'+(allowed?"相对于授权位置，留空表示根目录":"受管站点使用完整授权目录")+'</span></label>';
+    };
     return '<div class="form-layout"><div><div class="form-card">'+
-      '<div class="form-block"><div class="section-title"><span class="number">1</span><h2>从哪里传输</h2></div><div class="fields"><label>来源位置<select name="source_id" '+(locked?"disabled":"")+'>'+opts(this.optionsData.sources,this.draft.source_id)+'</select></label><label>来源目录<input name="source_path" value="'+esc(this.draft.source_path)+'" placeholder="例如 projects/climate/input" '+(locked?"disabled":"")+'><span class="field-hint">相对于授权位置，留空表示根目录</span></label></div></div>'+
+      '<div class="form-block"><div class="section-title"><span class="number">1</span><h2>从哪里传输</h2></div><div class="fields"><label>来源位置<select name="source_id" '+(locked?"disabled":"")+'>'+opts(this.optionsData.sources,this.draft.source_id)+'</select></label>'+pathField('source',this.optionsData.sources,'来源目录','例如 projects/climate/input')+'</div></div>'+
       '<div class="route-line"><span>↓</span><span>由受管端点直接传输，数据不经过浏览器</span></div>'+
-      '<div class="form-block"><div class="section-title"><span class="number">2</span><h2>传输到哪里</h2></div><div class="fields"><label>目标位置<select name="destination_id" '+(locked?"disabled":"")+'>'+opts(this.optionsData.destinations,this.draft.destination_id)+'</select></label><label>目标目录<input name="destination_path" value="'+esc(this.draft.destination_path)+'" placeholder="例如 datasets/climate" '+(locked?"disabled":"")+'><span class="field-hint">最终目录与写入权限由服务端校验</span></label></div></div></div>'+
+      '<div class="form-block"><div class="section-title"><span class="number">2</span><h2>传输到哪里</h2></div><div class="fields"><label>目标位置<select name="destination_id" '+(locked?"disabled":"")+'>'+opts(this.optionsData.destinations,this.draft.destination_id)+'</select></label>'+pathField('destination',this.optionsData.destinations,'目标目录','例如 datasets/climate')+'</div></div></div>'+
       (!this.confirm&&!this.pending?'<div class="form-actions"><span class="muted">本轮仅支持目录传输</span><button class="primary" data-action="review">下一步：核对传输</button></div>':this.confirmPanel())+
       '</div><aside class="help"><div><h3>只选择已授权位置</h3><p>列表由当前身份的权限决定。站点配对和密钥由管理员在服务端管理。</p></div><div><h3>可随时回来查看</h3><p>提交后由后端执行。关闭页面不会取消任务，重新打开可继续查询。</p></div><div><h3>完成，还要看核验</h3><p>任务状态与校验结果分别展示。缺少后端数据时显示<strong>未知 / 未提供</strong>。</p></div></aside></div>';
   }

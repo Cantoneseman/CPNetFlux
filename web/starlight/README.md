@@ -1,6 +1,6 @@
-# 星光数据管理 · CPNetFlux Web 组件（第一阶段）
+# 星光数据管理 · CPNetFlux Web 组件
 
-第一阶段交付，临时联调 API v1。仅用于服务器之间的目录传输；不是星光官方前端/身份系统实现。外层侧栏只是嵌入布局示意，不能当作已复刻星光生产页面。
+组件使用临时联调 API v1 发起服务器之间的目录传输。外层侧栏用于展示嵌入布局。真实同源服务由适配器提供，部署见 ../../docs/release/STARLIGHT_RUNBOOK.md。
 
 ## 启动预览
 
@@ -50,10 +50,10 @@ api.js 的 HttpApi 是唯一 HTTP 适配入口。contract.json 汇总临时 v1 �
 
 默认 credentials=same-origin，无 localStorage token、站点密钥或浏览器自建身份。官方身份/CSRF/网关配置仍由后端与广州落实，不从 URL 接受跨域 API 或凭据。真实列表按 2 秒轮询；页面隐藏暂停轮询，移除组件清理 timer。关闭页面不发取消。
 
-- 相对目录留空表示授权 root。UI 拒绝绝对路径、..、反斜线、控制字符等，但最终授权/符号链接/路径检查必须由服务端执行。
-- queued/running 可按 capabilities.cancel 启用取消；先请求，再显示 cancelling，只有后端返回 cancelled 才标记取消完成。
+- 本地相对目录留空表示授权根。受管位置返回 allows_relative_path=false 时锁定为空，由对端按完整别名授权。服务端负责最终路径校验。
+- capabilities.cancel 和任务级 can_cancel 共同控制按钮。真实适配器支持排队取消。后端返回 cancelled 后页面确认完成。
 - bytes_done/bytes_total=null 时显示“未知 / 未提供”，不显示 0% 或推算速度。百分比仅是后端两个字节数的展示比例，不是测量或完成判据；100% 不等于 succeeded/verification pass。
-- verification=null 保持未知。校验算法和结果由响应提供，真实适配器不生成。
+- verification=null 保持未知。校验算法和结果由后端根据 V3 结构化摘要确认。
 - 错误稳定 code/message 原样转义显示；403/401 刷新清除已有任务详情与列表，避免保留越权快照。
 - 创建只有确认后才提交，忙时阻止重复点击。网络/超时或无效成功回执导致结果不明时，当前组件保留相同请求与 Idempotency-Key，用户“核对并继续”重放同一请求。不要在结果未核对时重载页面或换组件；此轮未持久化真实未确认草稿。
 - resume/retry 没有约定，不提供假按钮；失败后核对原因并新建。速度、实时 phase、文件/range 不在 v1 快照内，未知或不展示。
@@ -76,6 +76,6 @@ $env:ARTIFACT_DIR='C:\path\outside\repo\starlight-evidence'
 node browser-test.mjs
 ```
 
-browser-test.mjs 从权威目录读取后仅复制到 Windows artifact 目录运行；不要在 Windows 副本开发。门禁使用明确模拟模式和拦截 HTTP fixture，覆盖真实 HttpApi 调用代码，**不证明真实 V3 任务或星光权限接通**。第二阶段后端需在 mode=real 下再验实际两节点目录传输、哈希与取消。
+browser-test.mjs 从权威目录读取后仅复制到 Windows artifact 目录运行；不要在 Windows 副本开发。门禁使用明确模拟模式和拦截 HTTP fixture，覆盖真实 HttpApi 调用代码，**不证明真实 V3 任务或星光权限接通**。真实双机浏览器验收另见 tests/browser-live-test.mjs。
 
-Native Qt、agent、V3 核心、站点配对与权限实现本轮未修改。没有本地文件上传、目录树浏览、单文件传输、自动恢复或自动重试。没有性能/跨机/RDMA 实验。
+支持受管 V3 TCP 的目录级上传与下载。

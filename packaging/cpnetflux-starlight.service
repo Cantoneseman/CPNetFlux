@@ -1,0 +1,21 @@
+[Unit]
+Description=CPNetFlux Starlight transfer API
+After=network.target
+
+[Service]
+Type=simple
+User=cpnetflux
+Group=cpnetflux-starlight
+RuntimeDirectory=cpnetflux-starlight
+RuntimeDirectoryMode=0750
+StateDirectory=cpnetflux-starlight
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/libexec/cpnetflux/cpnetflux_starlight.py --config /etc/cpnetflux/starlight.json --unix-socket /run/cpnetflux-starlight/api.sock
+NoNewPrivileges=yes
+Restart=on-failure
+KillMode=mixed
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

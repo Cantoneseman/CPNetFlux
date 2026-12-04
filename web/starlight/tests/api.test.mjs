@@ -20,3 +20,12 @@ test("malformed success response is explicit protocol error",async()=>{const a=n
 test("timeout preserves ambiguous write outcome",async()=>{const a=new HttpApi("/api",(_,init)=>new Promise((_,reject)=>init.signal.addEventListener("abort",()=>reject(Object.assign(Error(),{name:"AbortError"})))),5);await assert.rejects(a.create({},"k"),e=>e.code==="timeout"&&e.uncertain);});
 
 test("malformed creation success keeps original request uncertain",async()=>{const a=new HttpApi("/api",async()=>({ok:true,status:202,json:async()=>({id:"incomplete"})}));await assert.rejects(a.create({},"key"),e=>e.code==="invalid_response"&&e.uncertain);});
+
+test("managed locations require an empty relative path and running tasks may disable cancel",()=>{
+  const options={sources:[{id:"s",allows_relative_path:false}],destinations:[{id:"d"}]};
+  const d={source_id:"s",source_path:"data",destination_id:"d",destination_path:"new"};
+  assert.match(validateDraft(d,options),/完整授权目录/);
+  assert.equal(validateDraft({...d,source_path:""},options),"");
+  assert.equal(canCancel({...t,can_cancel:false},{cancel:true}),false);
+  assert.throws(()=>snapshot({...t,can_cancel:"false"}),ApiError);
+});

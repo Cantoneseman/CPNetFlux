@@ -568,6 +568,8 @@ def runtime_command(args, path, state):
                    "--site-managed", "on", "--site-data-port-base", str(profile["data_port_base"]),
                    "--source-dir", local_dir if upload else args.alias, "--dest-dir", args.alias if upload else local_dir,
                    "--transfer-timeout-ms", str(args.timeout_ms)]
+        if args.json_summary is not None:
+            command.extend(("--json-summary", str(args.json_summary.absolute())))
         if args.resume:
             command.append("--resume")
     return command + ["--tls-mode", "required", "--data-tls-mode", "required", "--data-transport", "tcp",
@@ -735,6 +737,7 @@ def parser():
     transfer.add_argument("--local-dir", type=Path, required=True)
     transfer.add_argument("--timeout-ms", type=int, default=300000)
     transfer.add_argument("--resume", action="store_true")
+    transfer.add_argument("--json-summary", type=Path)
     for operation in (start, transfer):
         operation.add_argument("--bin-dir", type=Path, required=True)
         operation.add_argument("--v3-key", type=Path, required=True)

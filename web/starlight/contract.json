@@ -13,13 +13,15 @@
     "sources": [
       {
         "id": "logical-id",
-        "label": "授权位置"
+        "label": "授权位置",
+        "allows_relative_path": true
       }
     ],
     "destinations": [
       {
         "id": "managed-id",
-        "label": "受管端点"
+        "label": "受管端点",
+        "allows_relative_path": false
       }
     ],
     "capabilities": {
@@ -48,7 +50,8 @@
     "bytes_done": null,
     "bytes_total": null,
     "verification": null,
-    "error": null
+    "error": null,
+    "can_cancel": false
   },
   "errors": {
     "error": {

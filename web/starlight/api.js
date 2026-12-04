@@ -3,13 +3,19 @@ export class ApiError extends Error {
 }
 export function validPath(value){
   return typeof value==="string" && !value.startsWith("/") && !value.includes("\\") &&
-    !/[\u0000-\u001f\u007f]/.test(value) && !value.split("/").some(p=>p===".."||p===".") && !value.includes("//");
+    !/[\u0000-\u001f\u007f]/.test(value) && !value.split("/").some(p=>p===".."||p===".") && !value.includes("//") && !value.endsWith("/");
 }
-export function validateDraft(d){
+export function validateDraft(d, options){
   if(!d.source_id||!d.destination_id)return "请选择来源和目标位置";
   if(!validPath(d.source_path)||!validPath(d.destination_path))return "请输入相对目录；不能含 / 开头、..、反斜线或控制字符";
   if(d.source_id===d.destination_id)return "来源与目标必须是不同位置";
+  if (options && (d.source_path && !allowsRelative(options.sources,d.source_id) ||
+      d.destination_path && !allowsRelative(options.destinations,d.destination_id)))
+    return "受管站点位置使用完整授权目录，请将相对目录留空";
   return "";
+}
+export function allowsRelative(locations,id){
+  return locations.find(p=>p.id===id)?.allows_relative_path!==false;
 }
 const states=new Set(["queued","running","cancelling","succeeded","failed","cancelled"]);
 export function snapshot(t){
@@ -19,6 +25,8 @@ export function snapshot(t){
     if(t[key]!==null && (typeof t[key]!=="number"||!Number.isFinite(t[key])||t[key]<0))throw new ApiError("invalid_response","服务返回了无效的进度");
   }
   if(t.verification!==null && (typeof t.verification!=="object"||typeof t.verification.status!=="string"))throw new ApiError("invalid_response","服务返回了无效的校验结果");
+  if(t.can_cancel!==undefined && typeof t.can_cancel!=="boolean")
+    throw new ApiError("invalid_response","服务返回了无效的取消状态");
   return t;
 }
 export function progress(t){
@@ -26,7 +34,7 @@ export function progress(t){
   if(t.bytes_total===0)return t.state==="succeeded"?100:null;
   return Math.min(100,Math.max(0,t.bytes_done/t.bytes_total*100));
 }
-export function canCancel(t,cap){return cap.cancel===true && ["queued","running"].includes(t.state);}
+export function canCancel(t,cap){return cap.cancel===true && t.can_cancel!==false && ["queued","running"].includes(t.state);}
 export class HttpApi {
   constructor(prefix="/api/cpnetflux/v1",fetcher=globalThis.fetch,timeout=15000){
     if(!prefix.startsWith("/")||prefix.startsWith("//")||prefix.includes("?")||prefix.includes("#")||prefix.includes("\\"))
@@ -50,7 +58,8 @@ export class HttpApi {
   async options(){
     const o=await this.request("/options");
     if(!Array.isArray(o.sources)||!Array.isArray(o.destinations)||typeof o.capabilities?.cancel!=="boolean" ||
-      [...o.sources,...o.destinations].some(p=>typeof p.id!=="string"||typeof p.label!=="string"))
+      [...o.sources,...o.destinations].some(p=>typeof p.id!=="string"||typeof p.label!=="string" ||
+        p.allows_relative_path!==undefined && typeof p.allows_relative_path!=="boolean"))
       throw new ApiError("invalid_response","授权位置格式不完整");
     return o;
   }

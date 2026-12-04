@@ -677,6 +677,10 @@ if(CPNETFLUX_BUILD_TESTS)
         COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/test/run_gridftp_control_stor_smoke.py --build-dir ${CMAKE_BINARY_DIR}
     )
     if(CPNETFLUX_HAS_TLS)
+        add_test(NAME cpnetflux_starlight_adapter
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tools/starlight/test_adapter.py)
+        set_tests_properties(cpnetflux_starlight_adapter PROPERTIES TIMEOUT 60)
+
         add_test(NAME cpnetflux_site_v3_pin
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/test/run_cpnetflux_site_v3_pin_test.py
                 --build-dir ${CMAKE_BINARY_DIR})

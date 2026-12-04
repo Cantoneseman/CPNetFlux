@@ -1,0 +1,19 @@
+{
+  "state_dir": "/var/lib/cpnetflux-starlight",
+  "site_cli": "/usr/libexec/cpnetflux/cpnetflux_site.py",
+  "site_state_dir": "/var/lib/cpnetflux-site",
+  "bin_dir": "/usr/bin",
+  "v3_key": "/var/lib/cpnetflux-site/v3.key",
+  "web_dir": "/usr/share/cpnetflux/starlight",
+  "public_origin": "https://starlight.example.org",
+  "timeout_seconds": 300,
+  "locations": {
+    "project": {"label": "平台项目目录", "root": "/srv/starlight/project"},
+    "peer-inbox": {"label": "对端接收目录", "site_id": "replace-with-peer-id", "alias": "inbox"},
+    "peer-results": {"label": "对端结果目录", "site_id": "replace-with-peer-id", "alias": "results"}
+  },
+  "principals": [
+    {"tenant": "example-center", "subject": "example-user",
+     "sources": ["project", "peer-results"], "destinations": ["peer-inbox", "project"]}
+  ]
+}
