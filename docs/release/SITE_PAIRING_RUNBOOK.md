@@ -130,4 +130,31 @@ site export-card /path/to/site-card-new.json
 3. V3 证书或 V3 监听地址、端口有变化时，重启受影响的 V3 服务。本站服务加载本地证书和端点，对端服务加载新的受信 V3 证书。检查 `site resolve-peer`，用 1 MiB 文件和独立 SHA-256 复验。
 4. 需要恢复旧端点时，在本站生成**更高版本**的名片并重新交换。可在旧 V3 证书仍有效时将它重新作为 `--v3-certificate` 传入。导入端仍会拒绝旧版本。
 
-`site revoke-peer` 持久化撤销及清空目录授权。新会话和重连按当前策略检查。进行中的数据流定期复核，上传发布前再检查授权。公钥更换、泄露后的重新配对、撤销后重批仍需独立的运维切换流程。
+`site revoke-peer` 持久化撤销及清空目录授权。新会话和重连按当前策略检查。进行中的数据流定期复核，上传发布前再检查授权。
+
+## 6. 密钥更换与撤销后重配
+
+证书到期且公钥仍可信时，按第 5 节续签。需要更换公钥时，安排双方维护窗口，停止受影响的 V3 服务并检查在途任务。怀疑密钥泄露时，先通知对端撤销该站点，在可信主机上准备新密钥。
+
+更换方准备匹配本站 TLS 服务名的新 V3 证书和私钥，私钥文件由服务账号持有，权限为 0600。以下示例一次更换两套密钥。
+
+~~~sh
+site rotate-keys --agent --v3-certificate "$NEW_V3_CERT" --v3-key "$NEW_V3_KEY"
+site export-card /path/to/site-card-rotated.json
+~~~
+
+`--agent` 可单独更换 agent 密钥。也可只传 V3 证书与私钥更换 V3 密钥。命令输出新版本和两套 SHA-256 公钥指纹。本站对仍在使用的对端重新确认并审批目录权限。
+
+对端管理员通过独立可信渠道核对两套新指纹，再执行以下命令。
+
+~~~sh
+site revoke-peer "$PEER_SITE_ID"
+site repair-peer "$PEER_SITE_ID" /path/to/peer-card-rotated.json \
+  --fingerprint "$PEER_AGENT_FINGERPRINT" --v3-fingerprint "$PEER_V3_FINGERPRINT"
+site confirm-peer "$PEER_SITE_ID"
+site list-peers
+~~~
+
+重配要求原站点 ID、原节点 ID 和高于本地已接受版本的名片。仅恢复误撤销且密钥仍可信时，由对端先用 `renew-card` 生成新版本，随后走相同的核对和重配流程。双方均撤销时，先分别完成重配导入，再由一端发起确认。确认完成后，两站分别按方向和目录重新授权。
+
+重启 V3 加载新信任。V3 密钥变更时更新启动配置与传输命令中的 `--v3-key` 路径。用新测试目录做双向小文件和 SHA-256 验证。验收后，按本站凭据保管流程处置旧 V3 私钥及命令输出的 `previous_agent_key`。该字段是旧文件名，处置前核对当前密钥引用。

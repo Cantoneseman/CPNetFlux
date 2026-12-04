@@ -300,10 +300,16 @@ def initialize(args, path):
     return {"site_id": site_id, "node_id": node_id, "fingerprint": identity}
 
 
+def agent_key_path(directory, state):
+    name = state.get("agent_key", "agent.key")
+    require(name in ("agent.key", f'agent-{state["fingerprint"]}.key'), "invalid agent key reference")
+    return directory / name
+
+
 def export_card(args, path, state):
     card = state["card"]
     validate_card(card)
-    key = path.parent / "agent.key"
+    key = agent_key_path(path.parent, state)
     os.close(private_file(key))
     signature = openssl("dgst", "-sha256", "-sign", key, data=json_bytes(card))
     envelope = {"card": card, "signature": base64.b64encode(signature).decode()}
@@ -324,6 +330,7 @@ def import_card(args, path, state):
     site_id = card["site_id"]
     previous = peers.get(site_id)
     if previous:
+        require(previous["status"] != "revoked", "peer is revoked; use repair-peer after verification")
         old_card = previous["card"]
         require(old_card["node_id"] == card["node_id"]
                 and previous["fingerprint"] == args.fingerprint.lower(), "peer identity replacement requires approval")
@@ -333,9 +340,7 @@ def import_card(args, path, state):
             return {"site_id": site_id, "status": "unchanged"}
         require(previous["v3_fingerprint"] == v3_fingerprint,
                 "V3 key replacement requires approval")
-        peer = {**previous, "card": card, "v3_fingerprint": v3_fingerprint}
-        if peer["status"] != "revoked":
-            peer["status"] = "imported"
+        peer = {**previous, "card": card, "v3_fingerprint": v3_fingerprint, "status": "imported"}
     else:
         require(len(peers) < PEER_LIMIT, "site has reached its peer limit")
         require(all(peer["card"]["node_id"] != card["node_id"]
@@ -347,6 +352,30 @@ def import_card(args, path, state):
     peers[site_id] = peer
     save_state(path, state)
     return {"site_id": site_id, "status": "imported"}
+
+
+def repair_peer(args, path, state):
+    peers = state["peers"]
+    previous = peers.get(args.site_id)
+    require(previous is not None, "unknown peer")
+    require(previous["status"] == "revoked", "revoke the peer first")
+    agent_pin = args.fingerprint.lower()
+    card, v3_pin = verify_card(args.card, agent_pin)
+    expected_v3_pin = args.v3_fingerprint.lower()
+    require(FINGERPRINT.fullmatch(expected_v3_pin), "expected a 64-digit V3 SHA-256 fingerprint")
+    require(hmac.compare_digest(v3_pin, expected_v3_pin), "V3 fingerprint mismatch")
+    require(card["site_id"] == args.site_id, "site identity mismatch")
+    require(card["node_id"] == previous["card"]["node_id"], "node identity mismatch")
+    require(card["version"] > previous["card"]["version"], "repair requires a newer card version")
+    pins = {agent_pin, v3_pin}
+    own_v3_pin = fingerprint(public_key(state["card"]["v3"]["certificate"]))
+    require(pins.isdisjoint({state["fingerprint"], own_v3_pin}), "cannot import own identity")
+    require(all(pins.isdisjoint({peer["fingerprint"], peer["v3_fingerprint"]})
+                for site, peer in peers.items() if site != args.site_id), "key is already bound to a site")
+    peers[args.site_id] = {"card": card, "fingerprint": agent_pin, "v3_fingerprint": v3_pin,
+                          "status": "imported", "grants": {}}
+    save_state(path, state)
+    return {"site_id": args.site_id, "status": "imported", "version": card["version"]}
 
 
 def list_peers(state):
@@ -397,12 +426,16 @@ def revoke_peer(args, path, state):
     return {"status": "revoked", "site_id": args.site_id}
 
 
-def renew_card(args, path, state):
-    card = state["card"]
+def advance_card_version(card):
     now = int(time.time())
     require(card["version"] < 2**31 - 1, "card version exhausted")
     card["version"] += 1
     card["issued_at"], card["expires_at"] = now, now + CARD_LIFETIME
+
+
+def renew_card(args, path, state):
+    card = state["card"]
+    advance_card_version(card)
     agent, v3 = card["agent"], card["v3"]
     if args.agent_port is not None:
         agent["port"] = args.agent_port
@@ -413,7 +446,7 @@ def renew_card(args, path, state):
             v3[field] = getattr(args, attr)
     validate_card(card)
     if args.refresh_agent_cert or args.agent_ip is not None:
-        key = path.parent / "agent.key"
+        key = agent_key_path(path.parent, state)
         os.close(private_file(key))
         certificate = issue_agent_certificate(card["site_id"], agent["ip"], ("-new", "-key", key))
         require(hmac.compare_digest(fingerprint(public_key(certificate), agent=True), state["fingerprint"]),
@@ -433,6 +466,54 @@ def renew_card(args, path, state):
     return {"site_id": card["site_id"], "version": card["version"]}
 
 
+def rotate_keys(args, path, state):
+    require((args.v3_certificate is None) == (args.v3_key is None),
+            "provide both the new V3 certificate and key")
+    require(args.agent or args.v3_key is not None, "select at least one key to rotate")
+    card = state["card"]
+    advance_card_version(card)
+    agent, v3 = card["agent"], card["v3"]
+    v3_pin = fingerprint(public_key(v3["certificate"]))
+    if args.v3_key is not None:
+        certificate = read_path(args.v3_certificate, 8192).decode()
+        new_pin = fingerprint(public_key(certificate))
+        require(new_pin == private_key_fingerprint(args.v3_key), "V3 key does not match the certificate")
+        require(new_pin != v3_pin, "V3 public key is unchanged; use renew-card")
+        v3["certificate"], v3_pin = certificate, new_pin
+    verify_certificate(v3["certificate"], "sslserver", v3["tls_name"])
+    verify_certificate(v3["certificate"], "sslclient")
+    previous_agent_key = None
+    with tempfile.TemporaryDirectory(dir=path.parent) as temporary:
+        agent_pin = state["fingerprint"]
+        key_path = Path(temporary) / "agent.key"
+        if args.agent:
+            agent["certificate"] = issue_agent_certificate(
+                card["site_id"], agent["ip"], ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                                               "-noenc", "-keyout", key_path),
+            )
+            agent_pin = fingerprint(public_key(agent["certificate"]), agent=True)
+        verify_certificate(agent["certificate"], "sslserver", agent["ip"])
+        verify_certificate(agent["certificate"], "sslclient")
+        validate_card(card)
+        require(agent_pin != v3_pin, "agent and V3 identities must use independent keys")
+        require(all({agent_pin, v3_pin}.isdisjoint({peer["fingerprint"], peer["v3_fingerprint"]})
+                    for peer in state["peers"].values()), "key is already bound to a site")
+        if args.agent:
+            previous_agent_key = agent_key_path(path.parent, state).name
+            key_name = f"agent-{agent_pin}.key"
+            atomic_write(path.parent / key_name, read_path(key_path, 8192))
+            state.update(fingerprint=agent_pin, agent_key=key_name)
+        for peer in state["peers"].values():
+            if peer["status"] != "revoked":
+                peer.update(status="imported", grants={})
+        save_state(path, state)
+    result = {"site_id": card["site_id"], "version": card["version"],
+              "fingerprint": agent_pin, "v3_fingerprint": v3_pin}
+    if previous_agent_key is not None:
+        result["previous_agent_key"] = previous_agent_key
+    return result
+
+
 def peer_profile(state, site_id):
     validate_card(state["card"])
     peer = active_peer(state, site_id)
@@ -444,14 +525,18 @@ def peer_profile(state, site_id):
             "data_port_base": v3["data_port_base"], "data_port_last": v3["data_port_base"] + PASSIVE_WINDOW - 1}
 
 
+def private_key_fingerprint(key):
+    os.close(private_file(key))
+    return fingerprint(openssl("pkey", "-in", key, "-passin", "pass:", "-pubout",
+                               error="cannot read V3 private key"))
+
+
 def runtime_command(args, path, state):
     card = state["card"]
     validate_card(card)
     local = card["v3"]
     key = args.v3_key.resolve(strict=True)
-    os.close(private_file(key))
-    actual_key = openssl("pkey", "-in", key, "-pubout", error="cannot read V3 private key")
-    require(fingerprint(actual_key) == fingerprint(public_key(local["certificate"])),
+    require(private_key_fingerprint(key) == fingerprint(public_key(local["certificate"])),
             "local V3 key does not match the site card")
     leaf = path.parent / "local-v3.pem"
     atomic_write(leaf, local["certificate"].encode())
@@ -489,7 +574,7 @@ def runtime_command(args, path, state):
                       "--tls-ca-file", str(trust), "--tls-cert-file", str(leaf), "--tls-key-file", str(key)]
 
 
-def tls_context(directory, own_certificate, trusted_peers, server=False):
+def tls_context(key, own_certificate, trusted_peers, server=False):
     purpose = ssl.Purpose.CLIENT_AUTH if server else ssl.Purpose.SERVER_AUTH
     context = ssl.create_default_context(purpose, cadata="".join(trusted_peers))
     if not server:
@@ -497,7 +582,6 @@ def tls_context(directory, own_certificate, trusted_peers, server=False):
     context.verify_mode = ssl.CERT_REQUIRED
     context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
     context.minimum_version = ssl.TLSVersion.TLSv1_3
-    key = directory / "agent.key"
     os.close(private_file(key))
     # Load the leaf from the same state snapshot as the announced card version.
     with tempfile.NamedTemporaryFile() as leaf:
@@ -555,7 +639,7 @@ def confirm_peer(args):
         validate_card(own)
         agent = active_peer(state, args.site_id)["card"]["agent"]
     endpoint = (agent["ip"], agent["port"])
-    context = tls_context(directory, own["agent"]["certificate"], [agent["certificate"]])
+    context = tls_context(agent_key_path(directory, state), own["agent"]["certificate"], [agent["certificate"]])
     try:
         with socket.create_connection(endpoint, timeout=3) as stream:
             with context.wrap_socket(stream, server_hostname=agent["ip"]) as connection:
@@ -593,7 +677,8 @@ def serve(args):
                             if peer["status"] != "revoked" and peer["card"]["expires_at"] > int(time.time())
                         ]
                     require(certificates, "no active peers")
-                    context = tls_context(directory, agent["certificate"], certificates, server=True)
+                    context = tls_context(agent_key_path(directory, state), agent["certificate"],
+                                          certificates, server=True)
                     with context.wrap_socket(stream, server_side=True) as connection:
                         message = receive_confirmation(connection)
                         certificate = connection.getpeercert(binary_form=True)
@@ -621,6 +706,15 @@ def parser():
     load = commands.add_parser("import-card")
     load.add_argument("card", type=Path)
     load.add_argument("--fingerprint", required=True)
+    repair = commands.add_parser("repair-peer")
+    repair.add_argument("site_id")
+    repair.add_argument("card", type=Path)
+    repair.add_argument("--fingerprint", required=True)
+    repair.add_argument("--v3-fingerprint", required=True)
+    rotate = commands.add_parser("rotate-keys")
+    rotate.add_argument("--agent", action="store_true")
+    rotate.add_argument("--v3-certificate", type=Path)
+    rotate.add_argument("--v3-key", type=Path)
     commands.add_parser("list-peers")
     commands.add_parser("serve")
     renew = commands.add_parser("renew-card")
@@ -676,6 +770,10 @@ def main():
                     result = export_card(args, path, state)
                 elif args.action == "import-card":
                     result = import_card(args, path, state)
+                elif args.action == "repair-peer":
+                    result = repair_peer(args, path, state)
+                elif args.action == "rotate-keys":
+                    result = rotate_keys(args, path, state)
                 elif args.action == "renew-card":
                     result = renew_card(args, path, state)
                 elif args.action == "resolve-peer":

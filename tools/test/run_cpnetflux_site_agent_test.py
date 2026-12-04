@@ -123,6 +123,30 @@ class AgentTest(SitePairingTest):
         self.import_card("shenzhen", self.root / "guangzhou-v3-card.json", self.gz)
         self.cli("shenzhen", "confirm-peer", gz)
 
+    def test_revoked_peer_requires_explicit_repair(self):
+        site = self.sz["site_id"]
+        old = self.root / "shenzhen.json"
+        self.start("guangzhou", "127.0.0.3")
+        self.cli("shenzhen", "confirm-peer", self.gz["site_id"])
+        peer, = self.cli("guangzhou", "list-peers")["peers"]
+        pins = ("--fingerprint", peer["fingerprint"], "--v3-fingerprint", peer["v3_fingerprint"])
+        self.cli("shenzhen", "renew-card")
+        fresh = self.root / "fresh.json"
+        self.cli("shenzhen", "export-card", str(fresh))
+        self.cli("guangzhou", "repair-peer", site, str(fresh), *pins, error="revoke the peer first")
+        self.cli("guangzhou", "grant", site, "--direction", "upload", "--alias", "inbox",
+                 "--root", str(self.root), "--valid-for", "3600")
+        self.cli("guangzhou", "revoke-peer", site)
+        self.import_card("guangzhou", fresh, error="peer is revoked")
+        self.cli("guangzhou", "repair-peer", site, str(old), *pins, error="newer card version")
+        wrong_node = self.changed_card(old, version=2, node_id="1" * 32)
+        self.cli("guangzhou", "repair-peer", site, str(wrong_node), *pins, error="node identity mismatch")
+        self.cli("guangzhou", "repair-peer", site, str(fresh), *pins)
+        self.cli("guangzhou", "resolve-peer", site, error="confirmation is required")
+        self.assertEqual(self.cli("shenzhen", "confirm-peer", self.gz["site_id"])["status"], "confirmed")
+        repaired, = self.cli("guangzhou", "list-peers")["peers"]
+        self.assertEqual((repaired["status"], repaired["grants"]), ("confirmed", []))
+
     def test_site_transfer_workflow(self):
         build = os.environ.get("CPNETFLUX_SITE_TEST_BUILD")
         if not build:
@@ -202,6 +226,70 @@ class AgentTest(SitePairingTest):
                 self.cli("guangzhou", "revoke-peer", sz)
                 code, output = transfer("download", "results", self.root / "revoked")
                 self.assertNotEqual(code, 0, output)
+                server.terminate()
+                server.wait(timeout=5)
+
+                new_key = self.root / "shenzhen-rotated.key"
+                new_cert = new_key.with_suffix(".crt")
+                self.openssl(
+                    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                    "-noenc", "-days", "2", "-subj", "/CN=shenzhen.example.org",
+                    "-addext", "subjectAltName=DNS:shenzhen.example.org",
+                    "-addext", "extendedKeyUsage=serverAuth,clientAuth",
+                    "-keyout", str(new_key), "-out", str(new_cert),
+                )
+                new_key.chmod(0o600)
+                self.cli("shenzhen", "grant", gz, "--direction", "download", "--alias", "old-grant",
+                         "--root", str(root), "--valid-for", "3600")
+                self.cli("shenzhen", "rotate-keys", "--agent", "--v3-certificate", str(new_cert),
+                         "--v3-key", str(self.root / "shenzhen-v3.key"), error="V3 key does not match")
+                current, = self.cli("shenzhen", "list-peers")["peers"]
+                self.assertEqual(len(current["grants"]), 1)
+                rotated = self.cli("shenzhen", "rotate-keys", "--agent", "--v3-certificate", str(new_cert),
+                                   "--v3-key", str(new_key))
+                self.assertEqual((rotated["site_id"], rotated["version"]), (sz, 3))
+                self.assertNotEqual(rotated["fingerprint"], self.sz["fingerprint"])
+                rotated_card = self.root / "shenzhen-rotated.json"
+                self.cli("shenzhen", "export-card", str(rotated_card))
+                self.cli("shenzhen", "confirm-peer", gz, error="agent TLS confirmation failed")
+                self.import_card("guangzhou", rotated_card, rotated, error="peer is revoked")
+                self.cli("guangzhou", "repair-peer", sz, str(rotated_card),
+                         "--fingerprint", rotated["fingerprint"], "--v3-fingerprint", "0" * 64,
+                         error="V3 fingerprint mismatch")
+                self.cli("guangzhou", "repair-peer", sz, str(rotated_card),
+                         "--fingerprint", self.sz["fingerprint"], "--v3-fingerprint", rotated["v3_fingerprint"],
+                         error="agent fingerprint mismatch")
+                self.cli("guangzhou", "repair-peer", sz, str(rotated_card),
+                         "--fingerprint", rotated["fingerprint"], "--v3-fingerprint", rotated["v3_fingerprint"])
+                self.cli("shenzhen", "confirm-peer", gz)
+                self.assertEqual(self.cli("shenzhen", "list-peers")["peers"][0]["grants"], [])
+                self.assertEqual(self.cli("guangzhou", "list-peers")["peers"][0]["grants"], [])
+
+                server = subprocess.Popen(command("guangzhou", "start-v3", "--root", str(root)),
+                                          stdout=log, stderr=subprocess.STDOUT)
+                for _ in range(100):
+                    self.assertIsNone(server.poll(), (self.root / "v3.log").read_text())
+                    try:
+                        with socket.create_connection(("127.0.0.3", 49192), timeout=0.1):
+                            break
+                    except OSError:
+                        time.sleep(0.025)
+                else:
+                    self.fail("repaired V3 did not listen")
+                cmd = command("shenzhen", "transfer", gz, "--direction", "download", "--alias", "results",
+                              "--local-dir", str(self.root / "repaired"))
+                key_index = cmd.index("--v3-key") + 1
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("V3 key does not match", proc.stderr)
+                cmd[key_index] = str(new_key)
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.cli("guangzhou", "grant", sz, "--direction", "download", "--alias", "results",
+                         "--root", str(directory), "--valid-for", "3600")
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual((self.root / "repaired" / "file").read_bytes(), replacement)
             finally:
                 if server.poll() is None:
                     server.terminate()
