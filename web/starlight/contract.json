@@ -1,0 +1,59 @@
+{
+  "version": "v1-temporary",
+  "basePath": "/api/cpnetflux/v1",
+  "states": [
+    "queued",
+    "running",
+    "cancelling",
+    "succeeded",
+    "failed",
+    "cancelled"
+  ],
+  "options": {
+    "sources": [
+      {
+        "id": "logical-id",
+        "label": "授权位置"
+      }
+    ],
+    "destinations": [
+      {
+        "id": "managed-id",
+        "label": "受管端点"
+      }
+    ],
+    "capabilities": {
+      "cancel": true
+    }
+  },
+  "create": {
+    "method": "POST",
+    "path": "/transfers",
+    "headers": {
+      "Idempotency-Key": "uuid"
+    },
+    "body": {
+      "source_id": "string",
+      "source_path": "relative directory or empty",
+      "destination_id": "string",
+      "destination_path": "relative directory or empty"
+    },
+    "successStatus": 202
+  },
+  "snapshot": {
+    "id": "string",
+    "state": "queued|running|cancelling|succeeded|failed|cancelled",
+    "source_label": "string",
+    "destination_label": "string",
+    "bytes_done": null,
+    "bytes_total": null,
+    "verification": null,
+    "error": null
+  },
+  "errors": {
+    "error": {
+      "code": "stable_code",
+      "message": "用户可读原因"
+    }
+  }
+}

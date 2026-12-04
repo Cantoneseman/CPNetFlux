@@ -1,0 +1,5 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CPNetFlux · 星光数据管理联调预览</title><link rel="stylesheet" href="./preview.css"><script type="module" src="./preview.js"></script></head>
+<body><div class="preview-bar"><span>星光 / 数据管理 <b>CPNetFlux 接入预览</b></span><label>运行模式 <select id="mode"><option value="real">真实 API</option><option value="mock">模拟预览</option></select></label><label id="scenario-label">模拟场景 <select id="scenario"><option value="default">正常传输</option><option value="failure">目标冲突</option><option value="unknown">未知进度</option><option value="denied">无权限</option><option value="no-locations">无授权位置</option><option value="no-cancel">不支持取消</option></select></label></div>
+<div class="platform"><aside><div class="brand">星光 <small>数据服务</small></div><div class="section">数据管理</div><div class="navitem">存储空间</div><div class="navitem active">CPNetFlux 传输</div><div class="aside-note">嵌入布局示意<br>尚未接入星光官方身份与权限</div></aside><div class="content"><div id="mount"></div></div></div></body></html>
