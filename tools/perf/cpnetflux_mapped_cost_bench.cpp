@@ -6,6 +6,9 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <cstdio>
+#include <fstream>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <iostream>
@@ -43,11 +46,16 @@ void jsonWork(const Work& w) {
       << ",\"minor_faults\":" << w.minor << ",\"major_faults\":" << w.major
       << ",\"worker_wall_seconds_sum\":" << w.wall << ",\"worker_cpu_seconds_sum\":" << w.cpu << "}";
 }
+struct MappingObservation {
+    std::uint64_t offset, address, pmdBytes;
+};
 struct Worker {
     MappedWriteProfile cold, warm, total;
     Work coldWork, warmWork;
     std::uint64_t maps = 0, unmaps = 0, peak = 0;
     std::string error;
+    std::vector<MappingObservation> mappings;
+    std::chrono::system_clock::time_point coldFinished;
 };
 void addDelta(MappedWriteProfile& out, const MappedWriteProfile& a, const MappedWriteProfile& b) {
 #define DELTA(field) out.field += b.field - a.field
@@ -59,6 +67,34 @@ void addDelta(MappedWriteProfile& out, const MappedWriteProfile& a, const Mapped
 #undef DELTA
 }
 void require(bool condition, const char* message) { if (!condition) throw std::runtime_error(message); }
+
+MappingObservation observeMapping(MappedFileWindow& writer, std::uint64_t offset, std::uint64_t inode) {
+    auto span = writer.writableSpan(offset, windowBytes);
+    require(span.isOk() && span.value().size() == windowBytes, "cold mapping observation span");
+    const auto address = reinterpret_cast<std::uintptr_t>(span.value().data());
+    std::ifstream smaps("/proc/self/smaps");
+    require(smaps.good(), "read smaps");
+    std::string line;
+    bool found = false;
+    std::uint64_t outsideBytes = 0;
+    while (std::getline(smaps, line)) {
+        unsigned long start, end, fileOffset, fileInode;
+        if (std::sscanf(line.c_str(), "%lx-%lx %*s %lx %*s %lu", &start, &end, &fileOffset, &fileInode) == 4) {
+            if (found) break;
+            if (start <= address && address < end) {
+                require(fileInode == inode && fileOffset + address - start == offset &&
+                        end - address >= windowBytes, "smaps mapping identity");
+                outsideBytes = end - start - windowBytes;
+                found = true;
+            }
+        } else if (found && line.starts_with("ShmemPmdMapped:")) {
+            const auto mapped = std::stoull(line.substr(std::strlen("ShmemPmdMapped:"))) * 1024;
+            // Conservative contribution when two adjacent windows coalesce in smaps.
+            return {offset, address, mapped > outsideBytes ? mapped - outsideBytes : 0};
+        }
+    }
+    throw std::runtime_error("smaps ShmemPmdMapped missing");
+}
 void verify(int fd, std::uint64_t offset, std::uint64_t length,
             const std::vector<std::uint8_t>& expected, std::vector<std::uint8_t>& actual) {
     for (std::uint64_t done = 0; done < length; done += expected.size()) {
@@ -91,7 +127,7 @@ int main(int argc, char** argv) {
         unsigned workers = 2;
         std::uint64_t frameBytes = 65532;
         bool profile = true;
-        bool remap = false;
+        bool remap = false, coldOnly = false, inspectPmd = false, alignPmd = false;
         std::string lifecycleMode, initialState = "fresh";
         std::uint64_t cancelAfter = 0;
         for (int i = 1; i < argc; ++i) {
@@ -122,6 +158,11 @@ int main(int argc, char** argv) {
             } else if (arg == "--window-revisit") {
                 require(value == "keep" || value == "remap", "window-revisit must be keep or remap");
                 remap = value == "remap";
+            } else if (arg == "--cold-only" || arg == "--inspect-pmd" || arg == "--align-pmd") {
+                require(value == "on" || value == "off", "cold diagnostic flag must be on or off");
+                if (arg == "--cold-only") coldOnly = value == "on";
+                else if (arg == "--inspect-pmd") inspectPmd = value == "on";
+                else alignPmd = value == "on";
             } else if (arg == "--profile") {
                 require(value == "on" || value == "off", "profile must be on or off");
                 profile = value == "on";
@@ -136,6 +177,8 @@ int main(int argc, char** argv) {
                 "bytes must be <=8GiB and divisible by workers*64MiB");
         rlimit limit{0, 0};
         require(::setrlimit(RLIMIT_CORE, &limit) == 0, "disable payload core dumps");
+        require(coldOnly ? !remap && lifecycleMode.empty() : !inspectPmd && !alignPmd,
+                "cold diagnostic modes are incompatible with lifecycle or revisit");
         if (!lifecycleMode.empty()) {
             require(bytes <= GiB && !profile && !remap,
                     "lifecycle requires <=1GiB, --profile off and no window remap");
@@ -146,6 +189,8 @@ int main(int argc, char** argv) {
         require(initialState=="fresh" && !cancelAfter,"lifecycle options require explicit lifecycle-page-mode");
         File file(directory);
         require(::ftruncate(file.fd, bytes) == 0, "ftruncate");
+        struct stat backing{};
+        if (inspectPmd) require(::fstat(file.fd, &backing) == 0, "inspect file inode");
         std::vector<Worker> results(workers);
         std::vector<std::thread> threads;
         rusage before{}, after{};
@@ -156,10 +201,12 @@ int main(int argc, char** argv) {
                 auto& row = results[id];
                 try {
                     std::vector<std::uint8_t> buffer(MiB), actual(MiB);
-                    MappedFileWindow writer(file.fd, bytes, profile);
+                    const auto alignment = alignPmd ? cpnetflux::storage::MappedWindowAlignment::HugePage2MiB
+                                                    : cpnetflux::storage::MappedWindowAlignment::Default;
+                    MappedFileWindow writer(file.fd, bytes, profile, alignment);
                     const auto first = id * (bytes / workers), end = first + bytes / workers;
                     for (auto offset = first; offset < end; offset += windowBytes) {
-                        for (unsigned warm = 0; warm < 2; ++warm) {
+                        for (unsigned warm = 0; warm < (coldOnly ? 1U : 2U); ++warm) {
                             // Different patterns reveal failed rewrites; pread checks each phase.
                             const auto value = static_cast<std::uint8_t>(17 + id * 31 +
                                                 (offset / windowBytes) % 97 + warm * 101);
@@ -191,7 +238,12 @@ int main(int argc, char** argv) {
                             work.minor += afterUsage.ru_minflt - priorUsage.ru_minflt;
                             work.major += afterUsage.ru_majflt - priorUsage.ru_majflt;
                             addDelta(warm ? row.warm : row.cold, prior, writer.stats().profile);
-                            verify(file.fd, offset, windowBytes, buffer, actual);
+                            if (coldOnly) {
+                                row.coldFinished = std::chrono::system_clock::now();
+                                if (inspectPmd) row.mappings.push_back(observeMapping(writer, offset, backing.st_ino));
+                            } else {
+                                verify(file.fd, offset, windowBytes, buffer, actual);
+                            }
                             if (!warm && remap) require(writer.close().isOk(), "close before revisit");
                         }
                         // Final unmap is accounted separately, after both measured writes.
@@ -221,10 +273,48 @@ int main(int argc, char** argv) {
             merge(coldWork, row.coldWork); merge(warmWork, row.warmWork);
             maps += row.maps; unmaps += row.unmaps; peak += row.peak;
         }
+        if (coldOnly) {
+            // Re-read independently after the timed write phase and before unlink.
+            std::vector<std::uint8_t> expected(MiB), actual(MiB);
+            for (unsigned id = 0; id < workers; ++id) {
+                const auto first = id * (bytes / workers), end = first + bytes / workers;
+                for (auto offset = first; offset < end; offset += windowBytes) {
+                    std::fill(expected.begin(), expected.end(),
+                              static_cast<std::uint8_t>(17 + id * 31 + (offset / windowBytes) % 97));
+                    verify(file.fd, offset, windowBytes, expected, actual);
+                }
+            }
+        }
         // Remove only the mkstemp-owned file before reporting successful cleanup.
         require(::unlink(file.path.c_str()) == 0, "unlink owned payload");
         file.path.clear();
         std::cout.precision(12);
+        if (coldOnly) {
+            auto completed = std::chrono::system_clock::time_point{};
+            for (const auto& row : results) completed = std::max(completed, row.coldFinished);
+            std::cout << "{\"result\":\"pass\",\"bytes\":" << bytes
+                      << ",\"last_cold_finish_ns\":"
+                      << std::chrono::duration_cast<std::chrono::nanoseconds>(completed.time_since_epoch()).count()
+                      << ",\"write_process_cpu_seconds\":"
+                      << seconds(after.ru_utime) + seconds(after.ru_stime) - seconds(before.ru_utime) - seconds(before.ru_stime)
+                      << ",\"worker_phase_wall_seconds\":" << elapsed
+                      << ",\"map_calls\":" << maps << ",\"unmap_calls\":" << unmaps
+                      << ",\"inode\":" << backing.st_ino
+                      << ",\"verified_phases\":1,\"payload_removed\":true,\"cold_work\":";
+            jsonWork(coldWork);
+            std::cout << ",\"mappings\":[";
+            bool first = true;
+            for (const auto& row : results) {
+                for (const auto& mapping : row.mappings) {
+                    if (!first) std::cout << ',';
+                    first = false;
+                    std::cout << "{\"offset\":" << mapping.offset << ",\"address\":" << mapping.address
+                              << ",\"shmem_pmd_bytes_lower_bound\":" << mapping.pmdBytes << "}";
+                }
+            }
+            std::cout << "]}\n";
+            return 0;
+        }
         std::cout << "{\"result\":\"pass\",\"schema\":\"cpnetflux_mapped_cost_bench_v1\","
           "\"scope\":\"local actual MappedFileWindow; cold sparse write then resident-window overwrite;"
           " pread verifies both phases outside copy brackets; lifecycle unmap separately; profile overhead and verification charged to whole process\","
