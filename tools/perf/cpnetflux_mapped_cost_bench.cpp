@@ -1,5 +1,6 @@
 // Local cold and warm diagnostics of the production writer.
 #include "cpnetflux/storage/mapped_file_window.h"
+#include "cpnetflux/storage/file_io.h"
 #include "mapped_window_collapse.h"
 #include <algorithm>
 #include <chrono>
@@ -15,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -128,6 +130,7 @@ int main(int argc, char** argv) {
         std::uint64_t frameBytes = 65532;
         bool profile = true;
         bool remap = false, coldOnly = false, inspectPmd = false, alignPmd = false;
+        bool positionedWrite = false, externalSha = false;
         std::string lifecycleMode, initialState = "fresh";
         std::uint64_t cancelAfter = 0;
         for (int i = 1; i < argc; ++i) {
@@ -163,6 +166,12 @@ int main(int argc, char** argv) {
                 if (arg == "--cold-only") coldOnly = value == "on";
                 else if (arg == "--inspect-pmd") inspectPmd = value == "on";
                 else alignPmd = value == "on";
+            } else if (arg == "--cold-writer") {
+                require(value == "mmap" || value == "pwrite", "cold-writer must be mmap or pwrite");
+                positionedWrite = value == "pwrite";
+            } else if (arg == "--external-sha256") {
+                require(value == "on" || value == "off", "external-sha256 must be on or off");
+                externalSha = value == "on";
             } else if (arg == "--profile") {
                 require(value == "on" || value == "off", "profile must be on or off");
                 profile = value == "on";
@@ -187,10 +196,16 @@ int main(int argc, char** argv) {
                                                                   lifecycleMode,initialState,cancelAfter);
         }
         require(initialState=="fresh" && !cancelAfter,"lifecycle options require explicit lifecycle-page-mode");
+        require(coldOnly || (!externalSha && !positionedWrite), "write comparison requires cold-only");
+        require(!positionedWrite || (!profile && !inspectPmd && !alignPmd),
+                "pwrite has no mapped-window profiling");
+        const auto setupStarted = std::chrono::steady_clock::now();
         File file(directory);
         require(::ftruncate(file.fd, bytes) == 0, "ftruncate");
         struct stat backing{};
-        if (inspectPmd) require(::fstat(file.fd, &backing) == 0, "inspect file inode");
+        if (coldOnly) require(::fstat(file.fd, &backing) == 0, "inspect file inode");
+        auto positionedFile = cpnetflux::storage::PosixFile::openReadWrite(file.path);
+        require(positionedFile.isOk(), "open positioned file");
         std::vector<Worker> results(workers);
         std::vector<std::thread> threads;
         rusage before{}, after{};
@@ -220,9 +235,13 @@ int main(int argc, char** argv) {
                             for (std::uint64_t chunk = 0; chunk < windowBytes; chunk += MiB) {
                                 for (std::size_t done = 0; done < MiB;) {
                                     const auto count = std::min<std::size_t>(frameBytes, MiB - done);
-                                    require(writer.write(offset + chunk + done,
-                                            std::span<const std::uint8_t>(buffer.data() + done, count)).isOk(),
-                                            "mapped write");
+                                    const auto location = offset + chunk + done;
+                                    auto status = positionedWrite
+                                        ? cpnetflux::storage::writeAtAll(positionedFile.value(), location,
+                                              buffer.data() + done, count, nullptr)
+                                        : writer.write(location,
+                                              std::span<const std::uint8_t>(buffer.data() + done, count));
+                                    require(status.isOk(), "cold writer failed");
                                     done += count;
                                 }
                             }
@@ -230,8 +249,10 @@ int main(int argc, char** argv) {
                                 std::chrono::steady_clock::now() - phaseStarted).count();
                             require(::getrusage(RUSAGE_THREAD, &afterUsage) == 0, "phase usage after");
                             auto& work = warm ? row.warmWork : row.coldWork;
-                            work.calls += writer.stats().writeCalls - priorCalls;
-                            work.bytes += writer.stats().writtenBytes - priorBytes;
+                            work.calls += positionedWrite
+                                ? (MiB + frameBytes - 1) / frameBytes * (windowBytes / MiB)
+                                : writer.stats().writeCalls - priorCalls;
+                            work.bytes += positionedWrite ? windowBytes : writer.stats().writtenBytes - priorBytes;
                             work.wall += phaseWall;
                             work.cpu += seconds(afterUsage.ru_utime) + seconds(afterUsage.ru_stime) -
                                         seconds(priorUsage.ru_utime) - seconds(priorUsage.ru_stime);
@@ -286,6 +307,18 @@ int main(int argc, char** argv) {
             }
         }
         // Remove only the mkstemp-owned file before reporting successful cleanup.
+        if (externalSha) {
+            const pid_t child = ::fork();
+            require(child >= 0, "fork checksum");
+            if (child == 0) {
+                ::execl("/usr/bin/sha256sum", "sha256sum", "--", file.path.c_str(), nullptr);
+                ::_exit(127);
+            }
+            int status = 0;
+            pid_t waited;
+            do { waited = ::waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+            require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0, "external SHA-256");
+        }
         require(::unlink(file.path.c_str()) == 0, "unlink owned payload");
         file.path.clear();
         std::cout.precision(12);
@@ -298,11 +331,18 @@ int main(int argc, char** argv) {
                       << ",\"write_process_cpu_seconds\":"
                       << seconds(after.ru_utime) + seconds(after.ru_stime) - seconds(before.ru_utime) - seconds(before.ru_stime)
                       << ",\"worker_phase_wall_seconds\":" << elapsed
+                      << ",\"setup_seconds\":" << std::chrono::duration<double>(started - setupStarted).count()
+                      << ",\"writer\":\"" << (positionedWrite ? "pwrite" : "mmap") << "\""
                       << ",\"map_calls\":" << maps << ",\"unmap_calls\":" << unmaps
-                      << ",\"inode\":" << backing.st_ino
+                      << ",\"device\":" << backing.st_dev << ",\"inode\":" << backing.st_ino
                       << ",\"verified_phases\":1,\"payload_removed\":true,\"cold_work\":";
             jsonWork(coldWork);
-            std::cout << ",\"mappings\":[";
+            std::cout << ",\"lane_work\":[";
+            for (unsigned id = 0; id < workers; ++id) {
+                if (id) std::cout << ',';
+                jsonWork(results[id].coldWork);
+            }
+            std::cout << "],\"mappings\":[";
             bool first = true;
             for (const auto& row : results) {
                 for (const auto& mapping : row.mappings) {
