@@ -24,9 +24,9 @@ from generate_cpnetflux_tcp_source_plan import generate
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
 FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES, TLS_PROFILE, TLS_PROFILE_RETRY = headroom.COLD_THP_RUNS
-TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, TLS_SMOOTHING = headroom.TAIL_RUNS
+TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, TLS_SMOOTHING, STEADY_RECHECK = headroom.TAIL_RUNS
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
-TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE)
+TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
 TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, TLS_SMOOTHING, *PROFILE_RUNS)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
@@ -344,6 +344,9 @@ def stage_pass(run, rows):
         return len(rows) == 8 and all(
             sum(row["sender"] == sender and row["choice"] == "startup" and row["target_pass"]
                 for row in rows) == 3 for sender in annual.HOSTS)
+    if run == STEADY_RECHECK:
+        return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
+                and all(row["target_pass"] for row in rows))
     if run in (*SHORT_RUNS, STEADY_PROFILE):
         return False
     if run == TLS_PAGES:
@@ -431,7 +434,7 @@ def main(commit):
                 choices = ("egress", "startup", "startup", "egress")
             elif RUN == TAIL_MATRIX:
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
-            elif RUN in (TAIL_STEADY, STEADY_PROFILE):
+            elif RUN in (TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK):
                 choices = ("startup",)
             elif RUN == TLS_SMOOTHING:
                 choices = ("startup", "tlscontrol", "startup", "startup")
