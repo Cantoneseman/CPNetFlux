@@ -3,7 +3,7 @@
 set -euo pipefail
 export LC_ALL=C
 printf "stamp_shell_enter=%s\n" "$EPOCHREALTIME" >&2
-[[ $# == 9 && $(id -u) == 0 ]]
+[[ $# == 9 && $EUID == 0 ]]
 slot=$1
 host_ns=$2
 policy=$3
@@ -13,21 +13,37 @@ label=$6
 peer=$7
 run=$8
 started=$9
-owner_uid=$(id -u Su)
-owner_gid=$(id -g Su)
-[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress|-egress|-tls-pages|-tls-profile|-tls-profile-retry|-tail-admission|-tail-matrix|-tail-steady|-tail-tls)?$ ]]
+account=$(getent passwd Su)
+IFS=: read -r owner_name _ owner_uid owner_gid _ <<< "$account"
+[[ "$owner_name" == Su && "$owner_uid" =~ ^[1-9][0-9]*$ && "$owner_gid" =~ ^[0-9]+$ ]]
+[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress|-egress|-tls-pages|-tls-profile|-tls-profile-retry|-tail-admission|-tail-admission-retry|-tail-matrix|-tail-steady|-tail-tls)?$ ]]
 [[ "$label" =~ ^r[12]-[0-9]{2}-(never|within|unphased|egress|startup)-baseline$ ]]
 [[ "$slot" == "/dev/shm/cpnetflux-s0-$run/$label" ]]
-[[ $(realpath -e "$slot") == "$slot" && $(stat -c '%u' "$slot") == "$owner_uid" ]]
-[[ $(stat -c '%a' "$slot") == 700 && -z $(ls -A "$slot") ]]
+# Verify the real path with the shell, and combine ownership/mode checks.
+original_dir=$PWD
+cd -P -- "$slot"
+[[ "$PWD" == "$slot" && $(stat -c '%u %a' -- .) == "$owner_uid 700" ]]
+shopt -s dotglob nullglob
+entries=(*)
+[[ ${#entries[@]} == 0 ]]
+cd -P -- "$original_dir"
 [[ "$policy" == never || "$policy" == within_size ]]
 [[ "$bytes" == 1073741824 || "$bytes" == 5368709120 || "$bytes" == 8589934592 ]]
 [[ "$mode" == mmap || ( "$mode" == tls && ( "$run" == *-short-tls || "$run" == *-tls-pages || "$run" == *-tls-profile || "$run" == *-tls-profile-retry || "$run" == *-tail-tls ) ) ]]
 [[ "$peer" =~ ^[12]$ && "$started" =~ ^[0-9]+$ ]]
-[[ "$(readlink /proc/self/ns/mnt)" != "$host_ns" ]]
-[[ "$(findmnt -no PROPAGATION --target "$slot")" == private ]]
-[[ $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) -ge $((12 * 1024 * 1024 + bytes / 1024 + 524288)) ]]
-mountpoint -q "$slot" && exit 2
+private_ns=$(readlink /proc/self/ns/mnt)
+[[ "$private_ns" != "$host_ns" ]]
+mount_info=$(findmnt -n -o TARGET,PROPAGATION --target "$slot")
+read -r existing_mount propagation <<< "$mount_info"
+[[ "$existing_mount" != "$slot" && "$propagation" == private ]]
+available=
+while read -r field value _; do
+    if [[ "$field" == MemAvailable: ]]; then
+        available=$value
+        break
+    fi
+done < /proc/meminfo
+[[ "$available" =~ ^[0-9]+$ && "$available" -ge $((12 * 1024 * 1024 + bytes / 1024 + 524288)) ]]
 trap 'umount -- "$slot"' EXIT
 printf "stamp_mount_begin=%s\n" "$EPOCHREALTIME" >&2
 mount -t tmpfs -o "size=$((bytes + 536870912)),uid=$owner_uid,gid=$owner_gid,mode=0700,nosuid,nodev,huge=$policy" \
@@ -37,13 +53,13 @@ options=$(findmnt --mountpoint "$slot" -no OPTIONS)
 [[ "$policy" == never || ",$options," == *,huge=within_size,* ]]
 [[ "$policy" != never || ",$options," != *,huge=within_size,* ]]
 printf 'owner_uid=%s\nhost=%s\nprivate=%s\nmount_options=%s\n' \
-    "$owner_uid" "$host_ns" "$(readlink /proc/self/ns/mnt)" "$options" >&2
+    "$owner_uid" "$host_ns" "$private_ns" "$options" >&2
 unprivileged=(/usr/bin/timeout --kill-after=3 73
     /usr/bin/setpriv --reuid "$owner_uid" --regid "$owner_gid" --init-groups --no-new-privs --
     /usr/bin/env CPNETFLUX_COLD_THP_RUN="$run" /usr/bin/python3 -B)
 printf "stamp_before_client=%s\n" "$EPOCHREALTIME" >&2
 if [[ "$label" == *-startup-baseline ]]; then
-    [[ "$run" == *-tail-admission || "$run" == *-tail-matrix || "$run" == *-tail-steady || "$run" == *-tail-tls ]]
+    [[ "$run" == *-tail-admission || "$run" == *-tail-admission-retry || "$run" == *-tail-matrix || "$run" == *-tail-steady || "$run" == *-tail-tls ]]
     "${unprivileged[@]}" -S /home/Su/projects/CPNetFlux/tools/perf/r770_timed_client.py \
         "/home/Su/experiments/CPNetFlux/$run/$label.launch.json"
 fi

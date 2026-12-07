@@ -24,8 +24,9 @@ from generate_cpnetflux_tcp_source_plan import generate
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
 FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES, TLS_PROFILE, TLS_PROFILE_RETRY = headroom.COLD_THP_RUNS
-TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS = headroom.TAIL_RUNS
-TAIL_CLEAR = (TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY)
+TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY = headroom.TAIL_RUNS
+TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
+TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
 TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, *PROFILE_RUNS)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
@@ -300,7 +301,7 @@ def execute_sample(label, mode, sender, before, source, plan):
 
 
 def stage_pass(run, rows):
-    if run == TAIL_ADMISSION:
+    if run in TAIL_ADMISSIONS:
         candidates = [row for row in rows if row["choice"] == "startup"]
         controls = [row["diagnostic_task_gbps"] for row in rows
                     if row["choice"] == "egress" and row["network_and_correctness_pass"]]
@@ -330,8 +331,6 @@ def stage_pass(run, rows):
             if (candidates := [row for row in rows if row["sender"] == sender and row["choice"] == "within"])
         ) and sum(row["choice"] == "within" for row in rows) == 4
     if run == EGRESS:
-        from statistics import median
-
         controls = [row for row in rows if row["choice"] == "within"]
         candidates = [row for row in rows if row["choice"] == "egress"]
         return (len(controls) == len(candidates) == 2
@@ -347,8 +346,6 @@ def stage_pass(run, rows):
         return (rows[1]["target_pass"] and
                 rows[1]["diagnostic_task_gbps"] > rows[0]["diagnostic_task_gbps"])
     if run == MATRIX:
-        from statistics import median
-
         if len(rows) != 20 or not all(row["network_and_correctness_pass"] for row in rows):
             return False
         for sender in annual.HOSTS:
@@ -374,7 +371,7 @@ def verify_prior_stage(run, commit):
 
 def main(commit):
     if RUN in (TAIL_MATRIX, TAIL_STEADY):
-        verify_prior_stage(TAIL_ADMISSION if RUN == TAIL_MATRIX else TAIL_MATRIX, commit)
+        verify_prior_stage(TAIL_RETRY if RUN == TAIL_MATRIX else TAIL_MATRIX, commit)
     if RUN in (MATRIX, LONG):
         verify_prior_stage(MATRIX if RUN == LONG else ADMISSION, commit)
     annual.argv = argv
@@ -389,7 +386,7 @@ def main(commit):
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
         if RUN in TLS_RUNS:
             tls_credentials()
-        directions = (1,) if RUN in (*ADMISSION_RUNS, SHORT, SHORT_EGRESS, EGRESS, TAIL_ADMISSION) else (1, 2)
+        directions = (1,) if RUN in (*ADMISSION_RUNS, SHORT, SHORT_EGRESS, EGRESS, *TAIL_ADMISSIONS) else (1, 2)
         for sender in directions:
             receiver = 3 - sender
             plan = annual.call(receiver, "rss-plan")
@@ -408,7 +405,7 @@ def main(commit):
                 choices = ("never", "within")
             elif RUN in (SHORT_TLS, TLS_PAGES):
                 choices = ("never", "within", "within", "never")
-            elif RUN == TAIL_ADMISSION:
+            elif RUN in TAIL_ADMISSIONS:
                 choices = ("egress", "startup", "startup", "egress")
             elif RUN == TAIL_MATRIX:
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
