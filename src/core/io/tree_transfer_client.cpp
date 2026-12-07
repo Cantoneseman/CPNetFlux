@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -3370,6 +3371,108 @@ common::Status tryRecoveringPersistentDirectory(const config::TreeTransferOption
 
 
 
+
+common::Status runOnlineTreeUploadClient(const config::TreeTransferOptions& input) {
+    using common::Status;
+    using Clock = std::chrono::steady_clock;
+    if (input.authMode != "token" || input.tls.mode != TlsMode::Required ||
+        input.dataTlsMode != DataTlsMode::Required || input.dataTransport != DataTransport::Tcp ||
+        input.connections != 1 || input.fileParallelism != 1 || input.linkSetLinks != 1 ||
+        !input.reuseDataSession || input.resume || input.reconnectAttempts != 0 || input.siteManaged ||
+        input.compressionMode != config::CompressionMode::Off || input.hotPathCompression.enabled ||
+        input.schedulerMode != config::TreeSchedulerMode::Off || input.dataFrameBytes != 65532 ||
+        input.checksumAlgorithm != checksum::ChecksumAlgorithm::Crc32c || input.destDir.empty()) {
+        return Status::invalidArgument("online batches require one V3 TCP lane, token, TLS and CRC32C");
+    }
+    constexpr std::uint32_t window = 2;
+    constexpr std::uint64_t batchLimit = 70ULL << 20;
+    constexpr std::uint32_t fileLimit = 8192;
+    auto options = input;
+    const auto started = Clock::now();
+    options.transferDeadline = started + std::chrono::seconds(60);
+    ControlClient control;
+    if (auto status = ensureControlReady(&control, options); !status.isOk()) return status;
+    std::uint32_t acceptedWindow, acceptedChannels;
+    auto accepted = control.negotiatePersistent(window, 1, options.checksumAlgorithm, false,
+        options.dataTlsMode, &acceptedWindow, &acceptedChannels);
+    if (!accepted.isOk()) return accepted.status();
+    if (!accepted.value() || acceptedWindow != window || acceptedChannels != 1)
+        return Status::invalidArgument("server rejected online V3 configuration");
+    auto port = control.epsv();
+    if (!port.isOk()) return port.status();
+    std::uint32_t remoteFiles, channelFiles;
+    auto begin = control.startDirectory(true, options.destDir, 0, 1, 0, &remoteFiles, &channelFiles);
+    if (!begin.isOk()) return begin;
+    const auto dataStarted = Clock::now();
+    auto connected = connectFramedDataSocket(peerAddressFor(options, 0).c_str(), port.value(),
+        options.dataTlsMode, options.tls, tlsIdentityFor(options).c_str(), options.transferDeadline,
+        localBindAddressFor(options, 0), options.dataTransport);
+    if (!connected.isOk()) return connected.status();
+    auto& data = connected.value();
+    const auto dataReady = Clock::now();
+    if (!data.tlsEnabled()) return Status::runtimeError("online V3 data TLS unavailable");
+
+    DynamicFileQueue leases(std::vector<WorkItem>{}, 1, window, window);
+    std::uint32_t offered = 0;
+    auto next = [&]() -> common::Result<std::optional<PersistentFileIdentity>> {
+        std::string line;
+        while (line.size() < 48) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                *options.transferDeadline - Clock::now()).count();
+            if (left <= 0) return Status::runtimeError("online batch deadline exceeded");
+            pollfd fd{STDIN_FILENO, POLLIN, 0};
+            const auto ready = ::poll(&fd, 1, static_cast<int>(left));
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready <= 0) return Status::runtimeError("online batch input timed out");
+            char ch;
+            const auto n = ::read(STDIN_FILENO, &ch, 1);
+            if (n < 0 && errno == EINTR) continue;
+            if (n != 1) return Status::invalidArgument("online batch input closed before END");
+            if (ch == '\n') break;
+            line.push_back(ch);
+        }
+        if (line == "END" && offered > 0) return std::optional<PersistentFileIdentity>{};
+        const auto expected = "batch-" + std::to_string(offered) + ".bacsfx";
+        if (line != expected || offered >= fileLimit)
+            return Status::invalidArgument("online batch name or order differs from the next expected batch");
+        const auto path = std::filesystem::path(options.sourceDir) / line;
+        struct stat info{};
+        if (::lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0 ||
+            static_cast<std::uint64_t>(info.st_size) > batchLimit)
+            return Status::invalidArgument("invalid or oversized online batch source");
+        ++offered;
+        return std::optional<PersistentFileIdentity>{PersistentFileIdentity{
+            offered, offered, static_cast<std::uint64_t>(info.st_size), line, generateTransferId(),
+            options.chunkSize, info.st_mtim.tv_sec, options.checksumAlgorithm, {}}};
+    };
+    auto receipt = [](const PersistentFileIdentity& id, const Status& status, bool complete) {
+        if (!complete || !status.isOk()) return status;
+        std::cout << "OK " << id.relativePath << ' ' << id.totalSize << std::endl;
+        return std::cout ? Status::ok() : Status::runtimeError("online batch receipt output failed");
+    };
+    PersistentTreeStats stats;
+    config::FileTransferOptions transfer;
+    transfer.chunkSize = options.chunkSize;
+    transfer.bufferSize = options.bufferSize;
+    transfer.checksumAlgorithm = options.checksumAlgorithm;
+    transfer.checksumBackend = options.checksumBackend;
+    transfer.fileIo = options.fileIo;
+    auto sent = sendPersistentTree(&data, options.sourceDir, {}, &stats, receipt, window,
+        0, 1, &leases, &transfer, false, 0, {}, nullptr, next);
+    if (!sent.isOk()) return sent;
+    data = FramedDataSocket{};
+    const auto waiting = Clock::now();
+    const auto terminal = control.waitTransferComplete();
+    if (!terminal.isOk()) return terminal;
+    if (stats.files != offered) return Status::runtimeError("online V3 receipt count differs from admitted files");
+    std::cout << std::setprecision(12)
+              << "DONE " << stats.files << ' ' << stats.bytes << ' ' << stats.wireBytes
+              << " 1 1 " << std::chrono::duration<double>(dataStarted - started).count()
+              << ' ' << std::chrono::duration<double>(dataReady - dataStarted).count()
+              << ' ' << std::chrono::duration<double>(Clock::now() - waiting).count()
+              << std::endl;
+    return std::cout ? Status::ok() : Status::runtimeError("online V3 terminal output failed");
+}
 
 common::Status runTreeUploadClient(const config::TreeTransferOptions& inputOptions) {
     const auto startedAt = std::chrono::steady_clock::now();

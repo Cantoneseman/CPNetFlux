@@ -14,6 +14,7 @@ struct TreeAuthProbeResult {
     std::string error;
 };
 
+[[nodiscard]] common::Status runOnlineTreeUploadClient(const config::TreeTransferOptions& options);
 [[nodiscard]] common::Status runTreeUploadClient(const config::TreeTransferOptions& options);
 [[nodiscard]] common::Status configureExperimentalDownloadWrite(
     config::TreeTransferOptions& options, std::string_view backend);

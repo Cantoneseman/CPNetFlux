@@ -199,6 +199,9 @@ using PersistentFileCallback = std::function<common::Status(
 [[nodiscard]] common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
     const std::vector<PersistentFileIdentity>& files, std::uint32_t channelCount);
 
+// Called by the writer after a data credit becomes available. Empty means explicit end.
+using PersistentFileSource = std::function<common::Result<std::optional<PersistentFileIdentity>>()>;
+
 [[nodiscard]] common::Status sendPersistentTree(FramedDataSocket* socket,
     const std::string& root, const std::vector<PersistentFileIdentity>& files,
     PersistentTreeStats* stats, const PersistentFileCallback& callback = {},
@@ -207,7 +210,8 @@ using PersistentFileCallback = std::function<common::Status(
     const config::FileTransferOptions* options = nullptr,
     bool continueAfterFileFailure = false, std::uint32_t maxRetries = 3,
     const PersistentTransferLimits& limits = {},
-    const PersistentDirectoryTransfer* directories = nullptr);
+    const PersistentDirectoryTransfer* directories = nullptr,
+    const PersistentFileSource& onlineFiles = {});
 [[nodiscard]] common::Status receivePersistentTree(FramedDataSocket* socket,
     const std::string& root, bool download, const std::string& remoteRoot,
     PersistentTreeStats* stats, const PersistentFileCallback& callback = {},

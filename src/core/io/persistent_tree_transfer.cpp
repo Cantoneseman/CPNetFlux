@@ -1586,7 +1586,9 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     std::uint32_t channelIndex, std::uint32_t channelCount, DynamicFileQueue* ready,
     const config::FileTransferOptions* transferOptions, bool continueAfterFileFailure,
     std::uint32_t maxRetries, const PersistentTransferLimits& limits,
-    const PersistentDirectoryTransfer* directories) {
+    const PersistentDirectoryTransfer* directories, const PersistentFileSource& onlineFiles) {
+    if (onlineFiles && (!ready || channelCount != 1 || !files.empty()))
+        return Status::invalidArgument("online V3 source requires a single lane with work leases");
     if (!stats) return Status::invalidArgument("missing persistent stats");
     if (!socket || !socket->valid()) return Status::invalidArgument("invalid persistent data socket");
     if (pendingWindow == 0 || pendingWindow > 16)
@@ -1849,7 +1851,19 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
             senderWork.record(kind, creditStarted, creditEnded);
         }
         if (creditAborted) break;
-        if (ready) {
+        if (onlineFiles) {
+            auto next = onlineFiles();
+            if (!next.isOk()) { failWriter(next.status()); break; }
+            if (!next.value()) break;
+            {
+                std::lock_guard lock(mutex);
+                if (abort) break;
+            }
+            id = std::move(*next.value());
+            auto admitted = executor->claimIncoming(WorkItem{id, id.transferId});
+            if (!admitted.isOk()) { failWriter(admitted.status()); break; }
+            lease = std::move(admitted.value());
+        } else if (ready) {
             auto next = executor->claim();
             if (!next.isOk()) { failWriter(next.status()); break; }
             if (!next.value()) break;
