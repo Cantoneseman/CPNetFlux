@@ -71,6 +71,7 @@ RUN_SIZES = {
     ANNUAL_5G_REJECTED_REVERSE_PARTIAL_RUN: 5 * 2**30,
     COMFORT_DIAG_RUN: 128 * 2**20,
     "2026-12-07-r770-cold-thp-admission-01": 5 * 2**30,
+    "2026-12-07-r770-cold-thp-admission-01-retry": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tls": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-ab": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-long": 8 * 2**30,

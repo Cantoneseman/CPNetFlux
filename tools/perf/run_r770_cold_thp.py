@@ -18,7 +18,7 @@ from generate_cpnetflux_tcp_source_plan import generate
 
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
-ADMISSION, TLS, MATRIX, LONG = headroom.COLD_THP_RUNS
+FIRST_ATTEMPT, TLS, MATRIX, LONG, ADMISSION = headroom.COLD_THP_RUNS
 node.IS_COMFORT = RUN == TLS
 POLICIES = {"never": "never", "within": "within_size"}
 QUEUES = (2, 3, 4, 5)
@@ -213,7 +213,7 @@ def execute_sample(label, mode, sender, before, source, plan):
             "recovery_attempts_used": 0}.items()):
         errors.append("checksum, DATA, or recovery summary mismatch")
     result = dict(result, mode=mode, acceptance_errors=errors,
-                  target_gbps=30 if RUN == TLS else 35 if RUN == ADMISSION else 40)
+                  target_gbps=30 if RUN == TLS else 35 if RUN in (FIRST_ATTEMPT, ADMISSION) else 40)
     result["network_and_correctness_pass"] = result["decision"] == "accepted" and not errors
     result["target_pass"] = (result["network_and_correctness_pass"] and
                              result["diagnostic_task_gbps"] >= result["target_gbps"])
@@ -222,7 +222,31 @@ def execute_sample(label, mode, sender, before, source, plan):
     return result
 
 
+def stage_pass(run, rows):
+    if run == ADMISSION:
+        if len(rows) != 2 or not all(row["network_and_correctness_pass"] for row in rows):
+            return False
+        return (rows[1]["target_pass"] and
+                rows[1]["diagnostic_task_gbps"] > rows[0]["diagnostic_task_gbps"])
+    if run == MATRIX:
+        from statistics import median
+
+        return len(rows) == 20 and all(
+            median(row["diagnostic_task_gbps"] for row in rows
+                   if row["sender"] == sender and row["choice"] == "within") >= 40
+            for sender in annual.HOSTS)
+    return bool(rows) and all(row["target_pass"] for row in rows)
+
+
+def verify_prior_stage(run):
+    path = node.OUT.parent / run / "postflight.json"
+    if not path.is_file() or not json.loads(path.read_text()).get("stage_pass"):
+        raise RuntimeError("prior required acceptance is incomplete: " + run)
+
+
 def main(commit):
+    if RUN in (MATRIX, LONG):
+        verify_prior_stage(MATRIX if RUN == LONG else ADMISSION)
     annual.argv = argv
     initial = annual.prepare_preflight(commit)
     prepared, cleanup, rows = [], {}, []
@@ -234,7 +258,7 @@ def main(commit):
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
         if RUN == TLS:
             tls_credentials()
-        directions = (1,) if RUN == ADMISSION else (1, 2)
+        directions = (1,) if RUN in (FIRST_ATTEMPT, ADMISSION) else (1, 2)
         for sender in directions:
             receiver = 3 - sender
             plan = annual.call(receiver, "rss-plan")
@@ -243,7 +267,7 @@ def main(commit):
             annual.record(f"r{sender}-source", source)
             if source["bytes"] != node.SIZE or source["violations"]:
                 raise RuntimeError("source and memory preflight failed")
-            if RUN == ADMISSION:
+            if RUN in (FIRST_ATTEMPT, ADMISSION):
                 choices = ("never", "within")
             elif RUN == TLS:
                 choices = ("tls", "tls", "tls")
@@ -256,7 +280,7 @@ def main(commit):
                     label = f"r{sender}-{index:02d}-{choice}-baseline"
                     row = execute_sample(label, "tls" if RUN == TLS else "mmap",
                                          sender, initial, source, plan)
-                    rows.append(row)
+                    rows.append(dict(row, choice=choice))
                     if row.get("cleanup") != "pass":
                         raise RuntimeError("owned receiver or service failed to clean up")
                     if RUN in (MATRIX, LONG) and not row["network_and_correctness_pass"]:
@@ -273,10 +297,13 @@ def main(commit):
                 cleanup[host]["identity_unchanged"] = annual.call(host, "identity") == initial[host]
             except Exception as error:
                 cleanup[host] = {"error": str(error)}
-        annual.record("postflight", {"rows": rows, "cleanup": cleanup})
-        if any(not all(result.get(key) for key in (
-                "payload_removed", "credential_removed", "listeners_empty", "identity_unchanged"))
-               for result in cleanup.values()):
+        cleanup_pass = (len(cleanup) == len(annual.HOSTS) and all(
+            all(result.get(key) for key in ("payload_removed", "credential_removed",
+                                           "listeners_empty", "identity_unchanged"))
+            for result in cleanup.values()))
+        annual.record("postflight", {"rows": rows, "cleanup": cleanup,
+                                     "stage_pass": cleanup_pass and stage_pass(RUN, rows)})
+        if not cleanup_pass:
             raise RuntimeError("cleanup or original endpoint identity gate failed")
 
 
