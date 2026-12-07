@@ -18,7 +18,9 @@ from generate_cpnetflux_tcp_source_plan import generate
 
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
-FIRST_ATTEMPT, TLS, MATRIX, LONG, ADMISSION = headroom.COLD_THP_RUNS
+FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION = headroom.COLD_THP_RUNS
+ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
+SCOPED_PORTS = {45596, *range(61350, 61354)}
 node.IS_COMFORT = RUN == TLS
 POLICIES = {"never": "never", "within": "within_size"}
 QUEUES = (2, 3, 4, 5)
@@ -140,7 +142,7 @@ def node_main(action, *args):
     elif action == "ns-client":
         node.emit(receiver_in_namespace(*args))
     elif action == "watch":
-        return node.run_socket_watcher(args[0], forward.host_sampler(args[0]))
+        return node.run_socket_watcher(args[0], forward.host_sampler(args[0]), SCOPED_PORTS)
     elif action == "sha":
         mode, label, _ = args
         if RUN == TLS:
@@ -204,6 +206,10 @@ def execute_sample(label, mode, sender, before, source, plan):
     if len(endpoints) != 4 or {item["tcp_last_incoming_cpu"] for item in endpoints} != set(
             plan["irq_bindings"].values()):
         errors.append("incoming data CPUs did not match the isolated receiver plan")
+    if any(item.get("foreign_direct_sockets") for host in annual.HOSTS
+           if (node.OUT / f"{label}.r{host}.watch.jsonl").is_file()
+           for item in headroom.samples_for(label, host)):
+        errors.append("external direct-link TCP observed during sample")
     if row.get("target", {}).get("verified_chunks") != size // 2**20:
         errors.append("verified chunk total did not match payload")
     if RUN != TLS and not row.get("result", {}).get("mount_cleanup"):
@@ -213,7 +219,7 @@ def execute_sample(label, mode, sender, before, source, plan):
             "recovery_attempts_used": 0}.items()):
         errors.append("checksum, DATA, or recovery summary mismatch")
     result = dict(result, mode=mode, acceptance_errors=errors,
-                  target_gbps=30 if RUN == TLS else 35 if RUN in (FIRST_ATTEMPT, ADMISSION) else 40)
+                  target_gbps=30 if RUN == TLS else 35 if RUN in ADMISSION_RUNS else 40)
     result["network_and_correctness_pass"] = result["decision"] == "accepted" and not errors
     result["target_pass"] = (result["network_and_correctness_pass"] and
                              result["diagnostic_task_gbps"] >= result["target_gbps"])
@@ -223,7 +229,7 @@ def execute_sample(label, mode, sender, before, source, plan):
 
 
 def stage_pass(run, rows):
-    if run == ADMISSION:
+    if run in ADMISSION_RUNS:
         if len(rows) != 2 or not all(row["network_and_correctness_pass"] for row in rows):
             return False
         return (rows[1]["target_pass"] and
@@ -269,7 +275,7 @@ def main(commit):
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
         if RUN == TLS:
             tls_credentials()
-        directions = (1,) if RUN in (FIRST_ATTEMPT, ADMISSION) else (1, 2)
+        directions = (1,) if RUN in ADMISSION_RUNS else (1, 2)
         for sender in directions:
             receiver = 3 - sender
             plan = annual.call(receiver, "rss-plan")
@@ -278,7 +284,7 @@ def main(commit):
             annual.record(f"r{sender}-source", source)
             if source["bytes"] != node.SIZE or source["violations"]:
                 raise RuntimeError("source and memory preflight failed")
-            if RUN in (FIRST_ATTEMPT, ADMISSION):
+            if RUN in ADMISSION_RUNS:
                 choices = ("never", "within")
             elif RUN == TLS:
                 choices = ("tls", "tls", "tls")

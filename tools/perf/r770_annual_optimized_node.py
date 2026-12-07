@@ -72,6 +72,7 @@ RUN_SIZES = {
     COMFORT_DIAG_RUN: 128 * 2**20,
     "2026-12-07-r770-cold-thp-admission-01": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-retry": 5 * 2**30,
+    "2026-12-07-r770-cold-thp-admission-01-resume": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tls": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-ab": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-long": 8 * 2**30,
@@ -553,7 +554,7 @@ def request_watch_stop(label):
     return {"stop_requested": True, "path": str(path)}
 
 
-def run_socket_watcher(label, extra_sample=None):
+def run_socket_watcher(label, extra_sample=None, scoped_ports=None):
     stop_path = watch_stop_path(label)
     observer = None
     observer_id = "R{}:{}:{}".format(HOST, os.getpid(), time.time_ns())
@@ -562,13 +563,28 @@ def run_socket_watcher(label, extra_sample=None):
     selected_socket_count = 0
     stop_seen_at = None
 
+    def foreign_direct(row):
+        return (scoped_ports is not None and diag.is_tcp_flow_socket(row)
+                and {row["local_ip"], row["peer_ip"]} == diag.DIRECT_IPS
+                and not {row["local_port"], row["peer_port"]} & scoped_ports)
+
+    def foreign_receipt(rows):
+        if scoped_ports is None:
+            return {}
+        return {"foreign_direct_sockets": [
+            {key: row[key] for key in ("local_ip", "local_port", "peer_ip", "peer_port", "tcp_state")}
+            for row in rows if foreign_direct(row)
+        ]}
+
     def emit_sample():
         nonlocal snapshot_count, selected_socket_count
-        rows = [row for row in observer.snapshot() if diag.is_experiment_socket(row)]
+        snapshot = observer.snapshot()
+        rows = [row for row in snapshot if diag.is_experiment_socket(row)]
         observed_at_ns = time.time_ns()
         emit({"kind": "sample", "host": HOST, "run_id": RUN, "label": label,
               "observer_id": observer_id, "observed_at_ns": observed_at_ns,
               "resource": rx.resource_sample(), "sockets": rows,
+              **foreign_receipt(snapshot),
               **(extra_sample() if extra_sample is not None else {})})
 
         snapshot_count += 1
@@ -583,6 +599,10 @@ def run_socket_watcher(label, extra_sample=None):
                       "socket": row})
                 destroy_event_count += 1
                 selected_socket_count += 1
+            if foreign_direct(row):
+                emit({"kind": "foreign_direct_destroy", "host": HOST, "run_id": RUN,
+                      "label": label, "observer_id": observer_id,
+                      "observed_at_ns": row["observed_at_ns"], **foreign_receipt([row])})
 
     def validate_stop_marker():
         identity = stop_path.lstat()
@@ -592,7 +612,8 @@ def run_socket_watcher(label, extra_sample=None):
 
     try:
         observer = diag.SocketDiagObserver()
-        baseline = [row for row in observer.snapshot() if diag.is_experiment_socket(row)]
+        initial = observer.snapshot()
+        baseline = [row for row in initial if diag.is_experiment_socket(row)]
         emit({"kind": "ready", "handshake": "start", "host": HOST, "run_id": RUN,
               "label": label, "observer": "NETLINK_SOCK_DIAG",
               "observer_id": observer_id,
@@ -603,7 +624,7 @@ def run_socket_watcher(label, extra_sample=None):
               "baseline_experiment_sockets": len(baseline)})
         emit({"kind": "sample", "host": HOST, "run_id": RUN, "label": label,
               "observer_id": observer_id, "observed_at_ns": time.time_ns(),
-              "resource": rx.resource_sample(), "sockets": baseline})
+              "resource": rx.resource_sample(), "sockets": baseline, **foreign_receipt(initial)})
         snapshot_count += 1
         selected_socket_count += len(baseline)
 
