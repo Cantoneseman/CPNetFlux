@@ -92,6 +92,7 @@ RUN_SIZES = {
     "2026-12-07-r770-cold-thp-admission-01-tail-steady-profile": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-steady-recheck": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-range-diag": 8 * 2**30,
+    "2026-12-07-r770-cold-thp-admission-01-tail-target-vma-diag": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-tls-smoothing": 5 * 2**30,
     "2026-12-07-r770-forward-path-02": 5 * 2**30,
     "2026-12-07-r770-forward-path-affinity": 5 * 2**30,
@@ -666,7 +667,7 @@ def run_socket_watcher(label, extra_sample=None, scoped_ports=None):
                           "stopped_at_ns": time.time_ns()})
                     return 0
             fast = RUN.startswith(("2026-12-07-r770-large-file-headroom-", "2026-12-07-r770-forward-path-"))
-            time.sleep(0.02 if fast or RUN.endswith("-tail-range-diag") else 0.1)
+            time.sleep(0.02 if fast or RUN.endswith(("-tail-range-diag", "-tail-target-vma-diag")) else 0.1)
     except Exception as error:
         emit({"kind": "observer_error", "host": HOST, "run_id": RUN, "label": label,
               "observer_id": observer_id, "error": "{}: {}".format(type(error).__name__, error),

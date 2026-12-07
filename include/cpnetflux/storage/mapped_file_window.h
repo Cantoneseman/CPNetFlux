@@ -31,8 +31,11 @@ class MappedFileWindow {
  public:
     static constexpr std::uint64_t kWindowBytes = 64ULL * 1024 * 1024;
     MappedFileWindow(int fd, std::uint64_t fileSize, bool profile = false,
-                     MappedWindowAlignment alignment = MappedWindowAlignment::Default)
-        : fd_(fd), fileSize_(fileSize), alignment_(alignment) { stats_.profile.enabled = profile; }
+                     MappedWindowAlignment alignment = MappedWindowAlignment::Default,
+                     bool diagnoseWindows = false)
+        : fd_(fd), fileSize_(fileSize), alignment_(alignment), diagnoseWindows_(diagnoseWindows) {
+        stats_.profile.enabled = profile || diagnoseWindows;
+    }
     ~MappedFileWindow();
     MappedFileWindow(const MappedFileWindow&) = delete;
     MappedFileWindow& operator=(const MappedFileWindow&) = delete;
@@ -49,11 +52,18 @@ class MappedFileWindow {
     const MappedWriteStats& stats() const { return stats_; }
  private:
     common::Status ensureMapped(std::uint64_t offset);
+    void observeWindow() const;
     int fd_;
     std::uint64_t fileSize_, base_ = 0;
     void* mapping_ = nullptr;
     bool mapped_ = false;
     MappedWindowAlignment alignment_;
+    bool diagnoseWindows_;
+    struct WindowObservation {
+        MappedWriteProfile start;
+        std::uint64_t firstMinorFaults = 0;
+        bool firstCopyObserved = false;
+    } window_;
     MappedWriteStats stats_;
 };
 }  // namespace cpnetflux::storage

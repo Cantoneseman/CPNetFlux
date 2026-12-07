@@ -1,0 +1,51 @@
+BEGIN {
+    @owned[(int32)cpid] = 1;
+}
+
+tracepoint:sched:sched_process_fork
+/@owned[args.parent_pid]/
+{
+    @owned[args.child_pid] = 1;
+}
+
+tracepoint:sched:sched_wakeup
+/@owned[args.pid] && @out[args.pid]/
+{
+    @wake[args.pid] = nsecs;
+}
+
+tracepoint:sched:sched_switch
+/@owned[args.prev_pid] || @owned[args.next_pid]/
+{
+    $previous = args.prev_pid;
+    $next = args.next_pid;
+    $now = nsecs;
+    if (@owned[$previous]) {
+        @out[$previous] = $now;
+        @state[$previous] = args.prev_state & 255;
+        delete(@wake[$previous]);
+    }
+    if (@owned[$next] && @out[$next]) {
+        printf("SCHED %d %llu %llu %llu %lld %d\n",
+               $next, @out[$next], @wake[$next], $now, @state[$next], cpu);
+        delete(@out[$next]);
+        delete(@state[$next]);
+        delete(@wake[$next]);
+    }
+}
+
+tracepoint:sched:sched_process_exit
+/@owned[args.pid]/
+{
+    delete(@owned[args.pid]);
+    delete(@out[args.pid]);
+    delete(@state[args.pid]);
+    delete(@wake[args.pid]);
+}
+
+END {
+    clear(@owned);
+    clear(@out);
+    clear(@state);
+    clear(@wake);
+}

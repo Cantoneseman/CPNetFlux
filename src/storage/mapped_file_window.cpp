@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #ifdef __linux__
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
 #include <time.h>
 #endif
 
@@ -71,14 +74,104 @@ void profiledCopy(MappedWriteProfile& profile, void* destination,
         }
     }
 }
+struct VmaSample {
+    long pmdKiB = -1, rssKiB = -1, kernelKiB = -1, mmuKiB = -1;
+    long n0 = -1, n1 = -1, numaKernelKiB = -1;
+};
+
+VmaSample readVma(std::uintptr_t address, std::uint64_t offset, std::size_t length,
+                  dev_t device, ino_t inode) noexcept {
+    VmaSample sample;
+    bool selected = false;
+    char line[1024];
+    if (auto* smaps = std::fopen("/proc/self/smaps", "r")) {
+        while (std::fgets(line, sizeof(line), smaps)) {
+            unsigned long start, end, fileOffset, fileInode;
+            unsigned majorNumber, minorNumber;
+            if (std::sscanf(line, "%lx-%lx %*4s %lx %x:%x %lu",
+                            &start, &end, &fileOffset, &majorNumber, &minorNumber, &fileInode) == 6) {
+                if (selected) break;
+                selected = start == address && end - start == length && fileOffset == offset &&
+                    majorNumber == major(device) && minorNumber == minor(device) && fileInode == inode;
+            } else if (selected) {
+                if (std::sscanf(line, "ShmemPmdMapped: %ld", &sample.pmdKiB) == 1) continue;
+                if (std::sscanf(line, "Rss: %ld", &sample.rssKiB) == 1) continue;
+                if (std::sscanf(line, "KernelPageSize: %ld", &sample.kernelKiB) == 1) continue;
+                (void)std::sscanf(line, "MMUPageSize: %ld", &sample.mmuKiB);
+            }
+        }
+        std::fclose(smaps);
+    }
+    if (!selected || sample.pmdKiB < 0) return sample;
+    if (auto* numa = std::fopen("/proc/self/numa_maps", "r")) {
+        while (std::fgets(line, sizeof(line), numa)) {
+            unsigned long start;
+            if (std::sscanf(line, "%lx", &start) != 1 || start != address) continue;
+            sample.n0 = sample.n1 = 0;
+            if (const char* node = std::strstr(line, " N0="))
+                (void)std::sscanf(node, " N0=%ld", &sample.n0);
+            if (const char* node = std::strstr(line, " N1="))
+                (void)std::sscanf(node, " N1=%ld", &sample.n1);
+            if (const char* page = std::strstr(line, " kernelpagesize_kB="))
+                (void)std::sscanf(page, " kernelpagesize_kB=%ld", &sample.numaKernelKiB);
+            break;
+        }
+        std::fclose(numa);
+    }
+    return sample;
+}
 }
 #endif
+
+void MappedFileWindow::observeWindow() const {
+#ifdef __linux__
+    const auto& profile = stats_.profile;
+    if (!window_.firstCopyObserved) return;
+    struct stat backing{};
+    const auto started = Clock::now();
+    if (::fstat(fd_, &backing) != 0) return;
+    const auto address = reinterpret_cast<std::uintptr_t>(mapping_);
+    const auto slot = base_ / kWindowBytes % 16;
+    // Two live 64 MiB VMAs per selected range are walked after their last copy.
+    const auto sample = (slot == 2 || slot == 12)
+        ? readVma(address, base_, stats_.activeMappedBytes, backing.st_dev, backing.st_ino)
+        : VmaSample{};
+    const auto finished = Clock::now();
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        started.time_since_epoch()).count();
+    std::fprintf(stderr,
+        "CPNETFLUX_RX_TARGET_VMA {\"tid\":%ld,\"offset\":%llu,\"address\":%llu,\"length\":%llu,"
+        "\"device\":%llu,\"inode\":%llu,\"ns\":%lld,\"probe_seconds\":%.9f,"
+        "\"copied_bytes\":%llu,\"first_copy_faults\":%llu,\"copy_faults\":%llu,"
+        "\"copy_wall_seconds\":%.9f,\"copy_cpu_seconds\":%.9f,\"copy_profile_errors\":%llu,"
+        "\"pmd_kib\":%ld,\"rss_kib\":%ld,\"kernel_kib\":%ld,\"mmu_kib\":%ld,"
+        "\"n0_pages\":%ld,\"n1_pages\":%ld,\"numa_kernel_kib\":%ld}\n",
+        static_cast<long>(::gettid()), static_cast<unsigned long long>(base_),
+        static_cast<unsigned long long>(address), static_cast<unsigned long long>(stats_.activeMappedBytes),
+        static_cast<unsigned long long>(backing.st_dev), static_cast<unsigned long long>(backing.st_ino),
+        static_cast<long long>(ns), std::chrono::duration<double>(finished - started).count(),
+        static_cast<unsigned long long>(profile.copyBytes - window_.start.copyBytes),
+        static_cast<unsigned long long>(window_.firstMinorFaults),
+        static_cast<unsigned long long>(profile.copyMinorFaults - window_.start.copyMinorFaults),
+        profile.copyWallSeconds - window_.start.copyWallSeconds,
+        profile.copyCpuSeconds - window_.start.copyCpuSeconds,
+        static_cast<unsigned long long>(profile.errors - window_.start.errors),
+        sample.pmdKiB, sample.rssKiB, sample.kernelKiB, sample.mmuKiB,
+        sample.n0, sample.n1, sample.numaKernelKiB);
+#endif
+}
 
 MappedFileWindow::~MappedFileWindow() { (void)close(); }
 
 common::Status MappedFileWindow::close() {
 #ifdef __linux__
     if (mapped_) {
+        if (diagnoseWindows_) {
+            const auto saved = errno;
+            observeWindow();
+            window_ = {};
+            errno = saved;
+        }
         int result;
         {
             Phase phase(stats_.profile, stats_.profile.unmapWallSeconds, stats_.profile.unmapCpuSeconds);
@@ -200,8 +293,14 @@ common::Status MappedFileWindow::write(std::uint64_t offset, std::span<const std
         auto& profile = stats_.profile;
         // SIGBUS is fatal to the isolated opt-in CLI; no shared-process recovery.
         auto* destination = static_cast<std::uint8_t*>(mapping_) + (offset - base_);
+        const bool first = diagnoseWindows_ && !window_.firstCopyObserved;
+        if (first) window_.start = profile;
         if (profile.enabled) profiledCopy(profile, destination, bytes.data(), count);
         else std::memcpy(destination, bytes.data(), count);
+        if (first) {
+            window_.firstCopyObserved = true;
+            window_.firstMinorFaults = profile.copyMinorFaults - window_.start.copyMinorFaults;
+        }
         stats_.writtenBytes += count;
         offset += count;
         bytes = bytes.subspan(count);

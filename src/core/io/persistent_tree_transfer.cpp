@@ -900,8 +900,9 @@ class FileTransaction {
         return ioContext_.backend() == storage::FileIoBackendKind::Posix &&
             storage::effectivePosixWriteStrategy(ioContext_.config()) == storage::PosixWriteStrategy::Direct;
     }
-    std::unique_ptr<storage::MappedFileWindow> mappedWindow(bool profile) const {
-        return std::make_unique<storage::MappedFileWindow>(file_.fd(), identity_.totalSize, profile);
+    std::unique_ptr<storage::MappedFileWindow> mappedWindow(bool profile, bool diagnoseWindows) const {
+        return std::make_unique<storage::MappedFileWindow>(file_.fd(), identity_.totalSize, profile,
+            storage::MappedWindowAlignment::Default, diagnoseWindows);
     }
     Status writeRange(std::uint64_t offset, std::span<const std::uint8_t> bytes,
                       RangeObservation* observation, bool independent = false,
@@ -1074,7 +1075,7 @@ class RangeFileCoordinator {
     };
     static common::Result<std::shared_ptr<Entry>> begin(PersistentTransferContext& context,
         const std::string& root, const PersistentFileIdentity& id, bool download,
-        const std::string& remoteRoot, bool resume, RangeObservation* observation) {
+        const std::string& remoteRoot, bool resume, RangeObservation* observation, bool diagnoseWindows) {
         if (!id.rangeId || !id.rangeCount || id.rangeId > id.rangeCount ||
             !id.rangeLength || id.rangeOffset > id.totalSize ||
             id.rangeLength > id.totalSize-id.rangeOffset)
@@ -1203,7 +1204,7 @@ class RangeFileCoordinator {
         if (context.policy.experimentalMappedDownload) {
             const auto* requested = std::getenv("CPNETFLUX_MAPPED_WRITE_PROFILE");
             const bool profile = observation && requested && std::string_view(requested) == "1";
-            slot.mapped = entry->transaction->mappedWindow(profile);
+            slot.mapped = entry->transaction->mappedWindow(profile, diagnoseWindows);
         }
         slot.checksum = checksum::ChecksumComputer(id.checksumAlgorithm);
         for (const auto& missing:entry->transaction->missingRanges()) {
@@ -2762,8 +2763,15 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
              id.checksumAlgorithm != checksum::ChecksumAlgorithm::Crc32c))
             return Status::invalidArgument("experimental download write requires 4..8 CRC32C ranges in a file <=8 GiB");
         const bool requestedResume = resume || (frame.header.flags & protocol::kFileResume);
+        const char* diagnosticSetting = std::getenv("CPNETFLUX_RX_RANGE_BUCKETS");
+        const bool diagnosticRange = (channelIndex == 1 || channelIndex == 2) &&
+            id.rangeCount == 8 && id.rangeOffset >= (4ULL << 30) &&
+            socket->transport() == DataTransport::Tcp && !socket->tlsEnabled();
+        const bool diagnoseWindows = diagnosticRange && diagnosticSetting &&
+            std::string_view(diagnosticSetting) == "windows";
         if (id.rangeId != 0) {
-            auto started = RangeFileCoordinator::begin(*context, root, id, download, remoteRoot, requestedResume, observation);
+            auto started = RangeFileCoordinator::begin(*context, root, id, download, remoteRoot,
+                requestedResume, observation, diagnoseWindows);
             if (!started.isOk()) {
                 // Write the semantic rejection before callbacks can cancel sibling sockets.
                 auto rejected = PersistentDataSession::writeResumeResponse(socket,id,{},fileFailureCode(started.status()));
@@ -2974,12 +2982,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         };
         // Opt-in diagnostic restricted to two channels' second ranges in the 8 GiB fixture.
         constexpr std::uint64_t diagnosticBucketBytes = 64ULL << 20;
-        const char* diagnosticSetting = std::getenv("CPNETFLUX_RX_RANGE_BUCKETS");
-        const bool diagnose = diagnosticSetting && std::string_view(diagnosticSetting) == "1" &&
-            (channelIndex == 1 || channelIndex == 2) && id.rangeCount == 8 &&
-            id.rangeOffset >= (4ULL << 30) && timing.receiverInlinePayload &&
-            timing.receiverMappedPayload && !directMmapReceive.value() &&
-            socket->transport() == DataTransport::Tcp && !socket->tlsEnabled();
+        const bool diagnose = diagnosticRange && diagnosticSetting &&
+            (diagnoseWindows || std::string_view(diagnosticSetting) == "1") &&
+            timing.receiverInlinePayload && timing.receiverMappedPayload && !directMmapReceive.value();
         struct Bucket {
             std::uint64_t bytes = 0, frames = 0, slowReads = 0;
             double read = 0, slowRead = 0, crc = 0, write = 0;
@@ -3286,12 +3291,12 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         const auto from = std::chrono::duration_cast<Ns>(bucket.started.time_since_epoch());
                         const auto to = std::chrono::duration_cast<Ns>(finished.time_since_epoch());
                         emitStderrObservation(
-                            "CPNETFLUX_RX_RANGE_BUCKET {\"channel\":%u,\"range_id\":%llu,"
+                            "CPNETFLUX_RX_RANGE_BUCKET {\"channel\":%u,\"tid\":%ld,\"range_id\":%llu,"
                             "\"local_port\":%u,\"peer_port\":%u,\"end_offset\":%llu,\"bytes\":%llu,"
                             "\"begin_ns\":%lld,\"end_ns\":%lld,\"frames\":%llu,\"slow_reads\":%llu,"
                             "\"read_seconds\":%.9f,\"slow_read_seconds\":%.9f,\"crc_seconds\":%.9f,"
                             "\"write_seconds\":%.9f,\"minor_faults\":%ld}\n",
-                            channelIndex, static_cast<unsigned long long>(id.rangeId),
+                            channelIndex, static_cast<long>(::gettid()), static_cast<unsigned long long>(id.rangeId),
                             static_cast<unsigned>(ntohs(localEndpoint.sin_port)),
                             static_cast<unsigned>(ntohs(peerEndpoint.sin_port)),
                             static_cast<unsigned long long>(end), static_cast<unsigned long long>(bucket.bytes),

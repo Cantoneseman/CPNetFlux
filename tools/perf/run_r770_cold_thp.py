@@ -24,9 +24,9 @@ from generate_cpnetflux_tcp_source_plan import generate
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
 FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES, TLS_PROFILE, TLS_PROFILE_RETRY = headroom.COLD_THP_RUNS
-TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, TLS_SMOOTHING, STEADY_RECHECK, RANGE_DIAG = headroom.TAIL_RUNS
+TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, TLS_SMOOTHING, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG = headroom.TAIL_RUNS
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
-TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG)
+TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
 TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, TLS_SMOOTHING, *PROFILE_RUNS)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
@@ -111,6 +111,10 @@ def client_command(mode, label, peer):
         env["CPNETFLUX_V3_PROTOCOL_TRACE"] = "1"
     if RUN == RANGE_DIAG:
         env["CPNETFLUX_RX_RANGE_BUCKETS"] = "1"
+    elif RUN == TARGET_VMA_DIAG:
+        args[args.index("--phase-timing") + 1] = "on"
+        env.update(CPNETFLUX_RX_RANGE_BUCKETS="windows", CPNETFLUX_RANGE_TIMING="on",
+                   CPNETFLUX_RECEIVER_CPU_PROFILE="1", CPNETFLUX_MAPPED_WRITE_PROFILE="1")
     return args, env
 
 
@@ -349,7 +353,7 @@ def stage_pass(run, rows):
     if run == STEADY_RECHECK:
         return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
                 and all(row["target_pass"] for row in rows))
-    if run in (*SHORT_RUNS, STEADY_PROFILE, RANGE_DIAG):
+    if run in (*SHORT_RUNS, STEADY_PROFILE, RANGE_DIAG, TARGET_VMA_DIAG):
         return False
     if run == TLS_PAGES:
         return len(rows) == 8 and all(
@@ -436,7 +440,7 @@ def main(commit):
                 choices = ("egress", "startup", "startup", "egress")
             elif RUN == TAIL_MATRIX:
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
-            elif RUN in (TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG):
+            elif RUN in (TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG):
                 choices = ("startup",)
             elif RUN == TLS_SMOOTHING:
                 choices = ("startup", "tlscontrol", "startup", "startup")
