@@ -72,6 +72,7 @@ RUN_SIZES = {
     COMFORT_DIAG_RUN: 128 * 2**20,
     "2026-12-07-r770-forward-path-02": 5 * 2**30,
     "2026-12-07-r770-forward-path-affinity": 5 * 2**30,
+    "2026-12-07-r770-forward-path-admission": 5 * 2**30,
     "2026-12-07-r770-large-file-headroom-01": 5 * 2**30,
     "2026-12-07-r770-large-file-headroom-02": 5 * 2**30,
     "2026-12-07-r770-large-file-headroom-ab": 5 * 2**30,

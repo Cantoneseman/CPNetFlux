@@ -12,8 +12,9 @@ import time
 
 DIAG = "2026-12-07-r770-forward-path-02"
 AFFINITY = "2026-12-07-r770-forward-path-affinity"
+ADMISSION = "2026-12-07-r770-forward-path-admission"
 RUN = os.environ.get("CPNETFLUX_FORWARD_RUN", DIAG)
-if RUN not in (DIAG, AFFINITY):
+if RUN not in (DIAG, AFFINITY, ADMISSION):
     raise ValueError("unknown forward-path run")
 os.environ["CPNETFLUX_HEADROOM_RUN"] = RUN
 
@@ -175,8 +176,8 @@ def profile_env(mode, role=None):
 
 def client(label, peer):
     args, env = headroom.client_args("mmap", label, peer)
-    if label == "r1-pinned-cold":
-        if node.HOST != 2 or RUN != AFFINITY:
+    if label in ("r1-pinned-cold", "r1-pinned-baseline"):
+        if node.HOST != 2 or RUN not in (AFFINITY, ADMISSION):
             raise ValueError("unexpected receiver affinity sample")
         args = ["taskset", "-c", "4,6,8,12,14,16,20,24", *args]
     _, row = run_observed_client(args, env, label)
@@ -229,8 +230,10 @@ def main(commit):
                     samples[label] = headroom.sample(0, "raw", sender, initial, label=label)
                     print(label, json.dumps(samples[label]), flush=True)
             cases = ((1, ("r1-v3-cold",)), (2, ("r2-v3-cold",)))
-        else:
+        elif RUN == AFFINITY:
             cases = ((1, ("r1-unpinned-cold", "r1-pinned-cold")),)
+        else:
+            cases = ((1, ("r1-unpinned-baseline", "r1-pinned-baseline")),)
         for sender, labels in cases:
             source = annual.call(sender, "seed", node.SIZE)
             annual.record(f"source-r{sender}", source)
@@ -238,7 +241,8 @@ def main(commit):
                 raise RuntimeError(f"R{sender} source admission failed")
             try:
                 for label in labels:
-                    samples[label] = headroom.sample(0, "cold", sender, initial, source, label)
+                    arm = label.split("-")[-1]
+                    samples[label] = headroom.sample(0, arm, sender, initial, source, label)
                     print(label, json.dumps(samples[label]), flush=True)
                     if samples[label]["cleanup"] != "pass":
                         raise RuntimeError("sample cleanup failed")
