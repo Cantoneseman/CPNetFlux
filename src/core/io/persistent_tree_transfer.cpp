@@ -349,23 +349,34 @@ Status prepareDiagnosticTargetPages(const storage::PosixFile& file, std::uint64_
     if (!allocated.isOk()) return allocated;
     const double allocationSeconds = secondsSince(started);
     const double allocationCpu = threadCpuSeconds(true) - startedCpu;
-    void* mapping = ::mmap(nullptr, size, PROT_READ, MAP_SHARED, file.fd(), 0);
-    if (mapping == MAP_FAILED) return Status::runtimeError("diagnostic mincore mapping failed");
-    const std::size_t pages = (size + pageSize - 1) / pageSize;
-    std::vector<unsigned char> residency(pages);
-    const int result = ::mincore(mapping, size, residency.data());
-    const int unmapped = ::munmap(mapping, size);
-    const auto resident = std::count_if(residency.begin(), residency.end(),
-                                        [](unsigned char page) { return (page & 1U) != 0; });
-    if (result != 0 || unmapped != 0 || resident != static_cast<std::ptrdiff_t>(pages))
-        return Status::runtimeError("diagnostic transaction pages were not fully resident");
+    constexpr std::size_t kWindowBytes = 64ULL << 20;
+    if (kWindowBytes % pageSize != 0)
+        return Status::invalidArgument("diagnostic window must be page aligned");
+    std::vector<unsigned char> residency(kWindowBytes / pageSize);
+    std::size_t residentPages = 0;
+    for (std::uint64_t offset = 0; offset < size; offset += kWindowBytes) {
+        const auto length = std::min<std::uint64_t>(size - offset, kWindowBytes);
+        void* mapping = ::mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED, file.fd(), offset);
+        if (mapping == MAP_FAILED) return Status::runtimeError("diagnostic page touch mapping failed");
+        auto* pages = static_cast<volatile unsigned char*>(mapping);
+        // The caller owns a fresh zero-filled transaction inode.
+        for (std::size_t byte = 0; byte < length; byte += pageSize) pages[byte] = 0;
+        const int result = ::mincore(mapping, length, residency.data());
+        const int unmapped = ::munmap(mapping, length);
+        const auto end = residency.begin() + length / pageSize;
+        if (result != 0 || unmapped != 0 ||
+            !std::all_of(residency.begin(), end, [](unsigned char page) { return (page & 1U) != 0; }))
+            return Status::runtimeError("diagnostic transaction pages were not fully resident");
+        residentPages += length / pageSize;
+    }
     emitStderrObservation(
         "CPNETFLUX_TARGET_RESIDENCY {\"inode\":%llu,\"device\":%llu,\"bytes\":%llu,"
         "\"resident_pages\":%zu,\"page_bytes\":%ld,\"allocation_seconds\":%.9f,"
-        "\"allocation_cpu_seconds\":%.9f,\"prepare_seconds\":%.9f}\n",
+        "\"allocation_cpu_seconds\":%.9f,\"touch_seconds\":%.9f,"
+        "\"prepare_seconds\":%.9f,\"prepare_cpu_seconds\":%.9f}\n",
         static_cast<unsigned long long>(identity.st_ino), static_cast<unsigned long long>(identity.st_dev),
-        static_cast<unsigned long long>(size), pages, pageSize, allocationSeconds, allocationCpu,
-        secondsSince(started));
+        static_cast<unsigned long long>(size), residentPages, pageSize, allocationSeconds, allocationCpu,
+        secondsSince(started) - allocationSeconds, secondsSince(started), threadCpuSeconds(true) - startedCpu);
     return Status::ok();
 }
 

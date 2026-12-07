@@ -9,7 +9,11 @@ import subprocess
 import sys
 import time
 
-RUN = "2026-12-07-r770-large-file-headroom-01"
+INITIAL_RUN = "2026-12-07-r770-large-file-headroom-01"
+DIAGNOSIS_RUN = "2026-12-07-r770-large-file-headroom-02"
+RUN = os.environ.get("CPNETFLUX_HEADROOM_RUN", DIAGNOSIS_RUN)
+if RUN not in (INITIAL_RUN, DIAGNOSIS_RUN):
+    raise ValueError("unexpected headroom run ID")
 os.environ["CPNETFLUX_ANNUAL_RUN"] = RUN
 
 import r770_annual_optimized_runner as annual
@@ -28,7 +32,7 @@ DATA_PORT = 45596
 
 
 def argv(host, *args):
-    command = ["python3", "-B", str(Path(__file__).resolve()), "node", *map(str, args)]
+    command = ["env", "CPNETFLUX_HEADROOM_RUN=" + RUN, "python3", "-B", str(Path(__file__).resolve()), "node", *map(str, args)]
     if host == 1:
         return command
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "r770-2",
@@ -71,7 +75,7 @@ def raw_service_args(_mode, _label):
 def raw_client(label, host):
     args = ["iperf3", "-c", f"192.168.100.{host}", "-B", node.IP, "-p", str(DATA_PORT),
             "-R", "-P", "4", "-b", "12G", "--pacing-timer", "175", "-l", "256K",
-            "-w", "1M", "-n", str(node.SIZE // 4), "-i", "0.1", "-J", "--get-server-output"]
+            "-w", "1M", "-n", str(node.SIZE if RUN == DIAGNOSIS_RUN else node.SIZE // 4), "-i", "0.1", "-J", "--get-server-output"]
     proc, result = node.run_client(args, os.environ.copy())
     (node.OUT / (label + ".client.log")).write_text(proc.stdout + "\n" + proc.stderr)
     result["summary"] = json.loads(proc.stdout or "{}")
@@ -213,6 +217,8 @@ def sample(index, arm, sender, initial, source=None):
             if len(end["streams"]) != 4 or any(x["receiver"]["bytes"] < 2**20 for x in end["streams"]):
                 raise ValueError("raw TCP lacks four payload streams")
             row["raw_received"] = end["sum_received"]
+            if RUN == DIAGNOSIS_RUN and row["raw_received"]["bytes"] < node.SIZE:
+                raise ValueError("raw TCP completed with less than 5 GiB")
         row["completed"] = True
         errors = [reason for host in annual.HOSTS for reason in
                   [*nets[host][0], *socket_gates[host]["errors"], *row["resource"][host]["errors"]]]
@@ -248,7 +254,9 @@ def main(commit):
             annual.call(host, "prepare")
             prepared.append(host)
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
-        for sender, arms in ((1, ("baseline",)), (2, ("baseline", "raw", "cold", "resident"))):
+        schedule = ((2, ("raw", "cold", "resident")),) if RUN == DIAGNOSIS_RUN else (
+            (1, ("baseline",)), (2, ("baseline", "raw", "cold", "resident")))
+        for sender, arms in schedule:
             source = annual.call(sender, "seed", node.SIZE)
             annual.record(f"source-r{sender}", source)
             if source["bytes"] != node.SIZE or source["violations"]:
