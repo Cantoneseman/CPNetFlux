@@ -185,29 +185,12 @@ TEST(PersistentSessionTest, NegotiatedLargeDataRoundTripsIncludingCrcAndTail) {
 
 TEST(PersistentSessionTest, TcpReceiveBufferIsExplicitBoundedAndReported) {
     LoopbackTcpPair pair;
-    EXPECT_FALSE(pair.receiver.configureTcpReceiveBuffer(4194304).isOk());
+    EXPECT_FALSE(pair.receiver.configureTcpReceiveBuffer(2097152).isOk());
     ASSERT_TRUE(pair.receiver.configureTcpReceiveBuffer(0).isOk());
     EXPECT_GT(pair.receiver.tcpReceiveBufferBytes(),0U);
     ASSERT_TRUE(pair.receiver.configureTcpReceiveBuffer(1048576).isOk());
     EXPECT_GE(pair.receiver.tcpReceiveBufferBytes(),1048576U);
     EXPECT_LE(pair.receiver.tcpReceiveBufferBytes(),2097152U);
-
-    LoopbackTcpPair reference;
-    const int request = 2097152;
-    ASSERT_EQ(::setsockopt(reference.receiver.fd(), SOL_SOCKET, SO_RCVBUF,
-                           &request, sizeof(request)), 0);
-    int effective = 0;
-    socklen_t length = sizeof(effective);
-    ASSERT_EQ(::getsockopt(reference.receiver.fd(), SOL_SOCKET, SO_RCVBUF,
-                           &effective, &length), 0);
-    const auto status = pair.receiver.configureTcpReceiveBuffer(request);
-    if (effective < request || effective > 2 * request) {
-        EXPECT_FALSE(status.isOk());
-    } else {
-        ASSERT_TRUE(status.isOk()) << status.message();
-        EXPECT_EQ(pair.receiver.tcpReceiveBufferBytes(), static_cast<std::uint32_t>(effective));
-    }
-
     FramedDataSocket invalid;
     EXPECT_FALSE(invalid.configureTcpReceiveBuffer(1048576).isOk());
 }

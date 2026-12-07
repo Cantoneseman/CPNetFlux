@@ -16,7 +16,7 @@ RUN = os.environ.get("CPNETFLUX_HEADROOM_RUN", DIAGNOSIS_RUN)
 COLD_THP_RUNS = tuple("2026-12-07-r770-cold-thp-admission-01" + suffix
                       for suffix in ("", "-tls", "-ab", "-long", "-retry", "-resume", "-tls-resume", "-short", "-short-tls", "-short-egress", "-egress", "-tls-pages", "-tls-profile", "-tls-profile-retry"))
 TAIL_RUNS = tuple(COLD_THP_RUNS[0] + "-tail-" + phase
-                  for phase in ("admission", "matrix", "steady", "tls", "admission-retry", "steady-profile", "tls-smoothing", "steady-recheck", "window-ab"))
+                  for phase in ("admission", "matrix", "steady", "tls", "admission-retry", "steady-profile", "tls-smoothing", "steady-recheck"))
 if RUN not in (*COLD_THP_RUNS, *TAIL_RUNS, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
                "2026-12-07-r770-large-file-headroom-mtls-02", "2026-12-07-r770-forward-path-02",
                "2026-12-07-r770-forward-path-affinity", "2026-12-07-r770-forward-path-admission",
@@ -165,8 +165,7 @@ def validate_residency(label, receiver, target):
     return note
 
 
-def sample(index, arm, sender, initial, source=None, label=None, mode="mmap", *,
-           mmap_receive_buffer_bytes=2097152):
+def sample(index, arm, sender, initial, source=None, label=None, mode="mmap"):
     receiver = 3 - sender
     label = label or f"headroom-{index:02d}-{arm}"
     row = dict(arm=arm, sender=sender, receiver=receiver, decision="rejected",
@@ -211,8 +210,7 @@ def sample(index, arm, sender, initial, source=None, label=None, mode="mmap", *,
             receipt = annual.call(sender, "cp-receipt", label)
             row["sender_receipt"] = receipt
             annual.validate_cp(result, receipt, mode, sender, receiver, node.SIZE,
-                               phase_diagnostic=RUN.endswith(("-tls-profile", "-tls-profile-retry")),
-                               mmap_receive_buffer_bytes=mmap_receive_buffer_bytes)
+                               phase_diagnostic=RUN.endswith(("-tls-profile", "-tls-profile-retry")))
             target = result.get("checked_target") or annual.call(receiver, "sha", mode, label, node.SIZE)
             row["target"] = target
             if (target["bytes"], target["sha256"]) != (source["bytes"], source["sha256"]):
