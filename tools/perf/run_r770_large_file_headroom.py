@@ -16,7 +16,7 @@ RUN = os.environ.get("CPNETFLUX_HEADROOM_RUN", DIAGNOSIS_RUN)
 COLD_THP_RUNS = tuple("2026-12-07-r770-cold-thp-admission-01" + suffix
                       for suffix in ("", "-tls", "-ab", "-long", "-retry", "-resume", "-tls-resume", "-short", "-short-tls", "-short-egress", "-egress", "-tls-pages", "-tls-profile", "-tls-profile-retry"))
 TAIL_RUNS = tuple(COLD_THP_RUNS[0] + "-tail-" + phase
-                  for phase in ("admission", "matrix", "steady", "tls", "admission-retry"))
+                  for phase in ("admission", "matrix", "steady", "tls", "admission-retry", "steady-profile", "tls-smoothing"))
 if RUN not in (*COLD_THP_RUNS, *TAIL_RUNS, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
                "2026-12-07-r770-large-file-headroom-mtls-02", "2026-12-07-r770-forward-path-02",
                "2026-12-07-r770-forward-path-affinity", "2026-12-07-r770-forward-path-admission",

@@ -24,17 +24,18 @@ from generate_cpnetflux_tcp_source_plan import generate
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
 FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES, TLS_PROFILE, TLS_PROFILE_RETRY = headroom.COLD_THP_RUNS
-TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY = headroom.TAIL_RUNS
+TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, TLS_SMOOTHING = headroom.TAIL_RUNS
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
-TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY)
+TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
-TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, *PROFILE_RUNS)
+TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, TLS_SMOOTHING, *PROFILE_RUNS)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
 SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61354)}
 node.IS_COMFORT = RUN in TLS_RUNS
-POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size", "startup": "within_size"}
+POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size", "startup": "within_size", "tlscontrol": "within_size"}
+LEAN_RECEIVER_CHOICES = ("startup", "tlscontrol")
 QUEUES = (2, 3, 4, 5)
 CORES = {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)}
 
@@ -103,9 +104,11 @@ def client_command(mode, label, peer):
     args, env = headroom.client_args(mode, label, peer)
     args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
     args = ["/usr/bin/taskset", "-c", ",".join(map(str, CORES[node.HOST])), *args]
-    if RUN in PROFILE_RUNS:
+    if RUN in (*PROFILE_RUNS, STEADY_PROFILE):
         args[args.index("--phase-timing") + 1] = "on"
         profile_env(env)
+    if RUN == STEADY_PROFILE:
+        env["CPNETFLUX_V3_PROTOCOL_TRACE"] = "1"
     return args, env
 
 
@@ -128,7 +131,7 @@ def validate_target(mode, label):
 
 
 def receiver_in_namespace(mode, label, peer, mount_options, started):
-    if label.endswith("-startup-baseline"):
+    if label.split("-")[-2] in LEAN_RECEIVER_CHOICES:
         timed = node.OUT / (label + ".timed.json")
         result = json.loads(timed.read_text())
         timed.unlink()
@@ -152,7 +155,7 @@ def receive(mode, label, peer):
     anchor_wall = time.time_ns()
     started = time.monotonic_ns()
     launch = None
-    if label.endswith("-startup-baseline"):
+    if label.split("-")[-2] in LEAN_RECEIVER_CHOICES:
         args, env = client_command(mode, label, peer)
         launch = node.OUT / (label + ".launch.json")
         with launch.open("x") as stream:
@@ -196,16 +199,21 @@ def node_main(action, *args):
         node.emit(prepare_plan())
     elif action == "irq-inventory":
         node.emit(forward.inventory()["irqs"])
-    elif action == "service" and RUN in (SHORT, SHORT_EGRESS, EGRESS, *TAIL_CLEAR, *PROFILE_RUNS):
+    elif action == "service" and RUN in (SHORT, SHORT_EGRESS, EGRESS, TLS_SMOOTHING, *TAIL_CLEAR, *PROFILE_RUNS):
         original = forward.profile_env
 
         def service_env(mode, role=None):
             env = original(mode, role)
-            env["CPNETFLUX_EXPERIMENTAL_SENDER_PHASE"] = (
-                "off" if args[1].split("-")[-2] == "unphased" else "staggered")
-            if args[1].split("-")[-2] in ("egress", "startup"):
+            choice = args[1].split("-")[-2]
+            env["CPNETFLUX_EXPERIMENTAL_SENDER_PHASE"] = "off" if choice == "unphased" else "staggered"
+            if RUN == TLS_SMOOTHING:
+                env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = (
+                    "layered-tls-2000000000" if choice == "startup" else "off")
+            elif choice in ("egress", "startup"):
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = "layered-2000000000"
-            return profile_env(env) if RUN in PROFILE_RUNS else env
+            if RUN == STEADY_PROFILE:
+                env["CPNETFLUX_V3_PROTOCOL_TRACE"] = "1"
+            return profile_env(env) if RUN in (*PROFILE_RUNS, STEADY_PROFILE) else env
 
         node.env = service_env
         return headroom.node_main(action, args)
@@ -290,6 +298,16 @@ def execute_sample(label, mode, sender, before, source, plan):
             "checksum_algorithm": "crc32c", "data_frame_logical_bytes": 262144,
             "recovery_attempts_used": 0}.items()):
         errors.append("checksum, DATA, or recovery summary mismatch")
+    if RUN == TLS_SMOOTHING:
+        pacing = row.get("sender_receipt", {}).get("kernel_pacing", [])
+        if label.split("-")[-2] == "startup":
+            if len(pacing) != 4 or {item["lane"] for item in pacing} != set(range(4)) or any(
+                    not (item["enabled"] and item["application_pacer_enabled"] and item["tls_enabled"])
+                    or item["requested_bytes_per_second"] != 2_000_000_000
+                    or item["effective_ceiling_bytes_per_second"] != 2_000_000_000 for item in pacing):
+                errors.append("four layered TLS socket ceilings not verified")
+        elif pacing:
+            errors.append("unexpected kernel pacing in TLS control")
     result = dict(result, mode=mode, acceptance_errors=errors,
                   target_gbps=30 if RUN in TLS_RUNS else 35 if RUN in (*ADMISSION_RUNS, EGRESS) else 40)
     result["network_and_correctness_pass"] = result["decision"] == "accepted" and not errors
@@ -322,7 +340,11 @@ def stage_pass(run, rows):
         return True
     if run == TAIL_TLS:
         return len(rows) == 6 and all(row["target_pass"] for row in rows)
-    if run in SHORT_RUNS:
+    if run == TLS_SMOOTHING:
+        return len(rows) == 8 and all(
+            sum(row["sender"] == sender and row["choice"] == "startup" and row["target_pass"]
+                for row in rows) == 3 for sender in annual.HOSTS)
+    if run in (*SHORT_RUNS, STEADY_PROFILE):
         return False
     if run == TLS_PAGES:
         return len(rows) == 8 and all(
@@ -409,8 +431,10 @@ def main(commit):
                 choices = ("egress", "startup", "startup", "egress")
             elif RUN == TAIL_MATRIX:
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
-            elif RUN == TAIL_STEADY:
+            elif RUN in (TAIL_STEADY, STEADY_PROFILE):
                 choices = ("startup",)
+            elif RUN == TLS_SMOOTHING:
+                choices = ("startup", "tlscontrol", "startup", "startup")
             elif RUN == TAIL_TLS:
                 choices = ("startup",) * 3
             elif RUN in TLS_RUNS:

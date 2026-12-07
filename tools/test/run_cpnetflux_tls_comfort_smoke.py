@@ -160,7 +160,7 @@ def verify_summary(summary: dict, control_tls: bool, data_tls: bool) -> None:
                row["mapped_write"]["direct_received_bytes"] == 0 for row in ranges), ranges
 
 
-def run_mode(build: Path, mode: str, root: Path) -> dict:
+def run_mode(build: Path, mode: str, root: Path, kernel_pacing: bool = False) -> dict:
     case = root / mode
     source = case / "server-root" / "source"
     destination = case / "download"
@@ -183,7 +183,9 @@ def run_mode(build: Path, mode: str, root: Path) -> dict:
         "--manifest-flush-policy", "every_n_chunks", "--manifest-flush-interval-chunks", "16",
         "--final-verify-policy", "verified_chunks", "--commit-sync-policy", "none"] + server_auth
     server_env = dict(os.environ, CPNETFLUX_SENDER_PACING_BYTES_PER_SECOND=str(RATE),
-        CPNETFLUX_RANGE_CHECKPOINT_BATCH="16")
+        CPNETFLUX_RANGE_CHECKPOINT_BATCH="16",
+        CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND=(
+            "layered-tls-2000000000" if kernel_pacing else "off"))
     with server_log.open("w", encoding="utf-8") as output:
         server = subprocess.Popen(server_cmd, stdout=output, stderr=subprocess.STDOUT, env=server_env)
     try:
@@ -243,12 +245,25 @@ def run_mode(build: Path, mode: str, root: Path) -> dict:
         chunks = [item for item in fields.get("verified_chunks", "").split(",") if item]
         assert len(chunks) == SIZE // CHUNK and fields.get("state") == "committed", fields
         receipts = pacing_receipts(server_log)
+        prefix = "CPNETFLUX_TCP_KERNEL_PACING "
+        kernel = [json.loads(line[len(prefix):])
+                  for line in server_log.read_text(errors="replace").splitlines()
+                  if line.startswith(prefix)]
+        if kernel_pacing:
+            assert {row["lane"] for row in kernel} == set(range(4)), kernel
+            assert all(row["enabled"] and row["tls_enabled"] and row["application_pacer_enabled"]
+                       and row["requested_bytes_per_second"] == 2_000_000_000
+                       and row["effective_ceiling_bytes_per_second"] == 2_000_000_000
+                       for row in kernel), kernel
+        else:
+            assert not kernel, kernel
         return dict(mode=mode, bytes=SIZE, source_sha256=expected_hash,
             destination_sha256=sha256_file(target), verified_chunks=len(chunks),
             control_tls_verified=control_tls, data_tls_verified=data_tls,
             receive_buffer_bytes=[row["tcp_receive_buffer_bytes"] for row in summary["lane_endpoints"]],
             receiver_backend="buffered inline mmap", direct_receive_calls=0,
-            pacing_receipt_count=len(receipts), interrupted_checkpoint_chunks=interrupted_chunks,
+            pacing_receipt_count=len(receipts), tls_kernel_pacing_receipts=len(kernel),
+            interrupted_checkpoint_chunks=interrupted_chunks,
             resume_skipped_bytes=summary.get("resume_skipped_bytes", 0), result="pass")
     finally:
         stop_server(server, server_log)
@@ -257,12 +272,14 @@ def run_mode(build: Path, mode: str, root: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", required=True, type=Path)
+    parser.add_argument("--kernel-pacing", action="store_true",
+                        help="exercise explicit TLS socket pacing on the interrupted/resumed transfer")
     args = parser.parse_args()
     build = args.build_dir.resolve()
     with tempfile.TemporaryDirectory(prefix="cpnetflux-tls-comfort-") as temp:
         root = Path(temp)
-        results = [run_mode(build, mode, root) for mode in
-                   ("token", "control-tls", "control-data-tls")]
+        modes = ("control-data-tls",) if args.kernel_pacing else ("token", "control-tls", "control-data-tls")
+        results = [run_mode(build, mode, root, args.kernel_pacing) for mode in modes]
     print(json.dumps(dict(result="pass", size_bytes=SIZE, profiles=results), sort_keys=True))
 
 

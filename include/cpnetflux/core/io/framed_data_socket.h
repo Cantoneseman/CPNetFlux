@@ -52,7 +52,8 @@ class FramedDataSocket {
     [[nodiscard]] TcpExactReadStats tcpExactReadStats() const noexcept { return tcpExactRead_; }
     // Explicit Linux per-socket pacing; 0 restores the pre-experiment ceiling.
     // A ceiling readback is configuration evidence, not an achieved sending rate.
-    [[nodiscard]] common::Status configureTcpKernelPacing(std::uint64_t bytesPerSecond);
+    [[nodiscard]] common::Status configureTcpKernelPacing(std::uint64_t bytesPerSecond,
+        bool allowTls = false);
     [[nodiscard]] TcpKernelPacingStats tcpKernelPacingStats() const noexcept { return tcpKernelPacing_; }
     void shutdown() noexcept;
     void close() noexcept;

@@ -100,12 +100,14 @@ common::Status FramedDataSocket::configureTcpExactRead(bool enabled) {
     return common::Status::ok();
 }
 
-common::Status FramedDataSocket::configureTcpKernelPacing(std::uint64_t bytesPerSecond) {
+common::Status FramedDataSocket::configureTcpKernelPacing(std::uint64_t bytesPerSecond,
+    bool allowTls) {
     if (!bytesPerSecond && !tcpKernelPacing_.enabled) return common::Status::ok();
     if (bytesPerSecond != 0 && bytesPerSecond != 2000000000ULL)
         return common::Status::invalidArgument("TCP kernel pacing must be off or 2000000000");
-    if (!valid() || tlsMode_ || rdmaMode_ || dataPayloadLimit_ != 262148)
-        return common::Status::invalidArgument("TCP kernel pacing requires plain TCP 256KiB DATA");
+    if (!valid() || rdmaMode_ || dataPayloadLimit_ != 262148 ||
+        (bytesPerSecond && tlsMode_ && !allowTls))
+        return common::Status::invalidArgument("TCP kernel pacing requires TCP 256KiB DATA and explicit TLS opt-in");
 #if defined(__linux__) && defined(SO_MAX_PACING_RATE)
     int protocol = 0;
     socklen_t protocolLength = sizeof(protocol);

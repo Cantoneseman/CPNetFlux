@@ -1333,6 +1333,18 @@ std::uint64_t socketPacingLimit(int fd) {
     return value;
 }
 }
+TEST(FramedDataSocketTest, KernelPacingTlsOptInRejectsPlainTcpBeforeSending) {
+    using namespace cpnetflux::core::io;
+    KernelPacingSetting kernel("layered-tls-2000000000");
+    SenderPacingSetting application("1500000000");
+    auto socket = kernelTestSocket();
+    ASSERT_TRUE(socket.configureDataFrameBytes(262144).isOk());
+    const auto original = socketPacingLimit(socket.fd());
+    PersistentTreeStats stats;
+    const auto status = sendPersistentTree(&socket, "/tmp", {}, &stats, {}, 1, 0, 4);
+    EXPECT_EQ(status.code(), StatusCode::InvalidArgument);
+    EXPECT_EQ(socketPacingLimit(socket.fd()), original);
+}
 TEST(FramedDataSocketTest, KernelPacingDefaultOffDoesNotRequireValidSocket) {
     FramedDataSocket socket;
     EXPECT_TRUE(socket.configureTcpKernelPacing(0).isOk());

@@ -138,14 +138,25 @@ Status setPersistentReceiveDeadline(FramedDataSocket* socket, Clock::time_point 
     return Status::ok();
 }
 
-void tracePersistentProtocol(const char* role, const char* event,
-    std::uint32_t channelIndex, const PersistentFileIdentity* id = nullptr,
-    std::uint64_t value = 0, std::uint64_t detail = 0, int resultCode = -1) noexcept {
+bool persistentProtocolTraceEnabled() noexcept {
     static const bool enabled = [] {
         const auto* setting = std::getenv("CPNETFLUX_V3_PROTOCOL_TRACE");
         return setting && std::string_view(setting) == "1";
     }();
-    if (!enabled) return;
+    return enabled;
+}
+
+bool traceDataOffset(const PersistentFileIdentity& id, std::uint64_t offset,
+    std::uint64_t length) noexcept {
+    constexpr std::uint64_t interval = 64ULL * 1024 * 1024;
+    return id.rangeId && persistentProtocolTraceEnabled() &&
+        (offset == id.rangeOffset || (offset + length) % interval == 0);
+}
+
+void tracePersistentProtocol(const char* role, const char* event,
+    std::uint32_t channelIndex, const PersistentFileIdentity* id = nullptr,
+    std::uint64_t value = 0, std::uint64_t detail = 0, int resultCode = -1) noexcept {
+    if (!persistentProtocolTraceEnabled()) return;
     const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
         Clock::now().time_since_epoch()).count();
     emitStderrObservation(
@@ -1615,15 +1626,18 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         return Status::invalidArgument("sender pacing requires uncompressed V3 TCP and at most four lanes");
     const char* kernelValue = std::getenv("CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND");
     const std::string_view kernelPacing = kernelValue ? kernelValue : "off";
-    const bool layeredKernelPacing = kernelPacing == "layered-2000000000";
+    const bool tlsKernelPacing = kernelPacing == "layered-tls-2000000000";
+    const bool layeredKernelPacing = kernelPacing == "layered-2000000000" || tlsKernelPacing;
     if (kernelPacing != "off" && kernelPacing != "2000000000" && !layeredKernelPacing)
-        return Status::invalidArgument("TCP kernel pacing must be off, 2000000000 or layered-2000000000");
+        return Status::invalidArgument("TCP kernel pacing must be off, 2000000000, layered-2000000000 or layered-tls-2000000000");
     const bool kernelPaced = kernelPacing != "off";
     if (kernelPaced && (paced != layeredKernelPacing || (layeredKernelPacing && taskPaced) ||
-        channelCount > 4 || socket->tlsEnabled() || socket->transport() != DataTransport::Tcp ||
+        channelCount > 4 || (tlsKernelPacing && channelCount != 4) ||
+        socket->tlsEnabled() != tlsKernelPacing || socket->transport() != DataTransport::Tcp ||
         (transferOptions && transferOptions->hotPathCompression.enabled)))
-        return Status::invalidArgument("kernel pacing requires plain uncompressed TCP, at most four lanes and the matching application pacing mode");
-    auto kernelStatus = socket->configureTcpKernelPacing(kernelPaced ? 2000000000ULL : 0);
+        return Status::invalidArgument("kernel pacing requires uncompressed V3 TCP DATA, at most four lanes, and matching application pacing; TLS requires the layered TLS mode and four lanes");
+    auto kernelStatus = socket->configureTcpKernelPacing(kernelPaced ? 2000000000ULL : 0,
+        tlsKernelPacing);
     if (!kernelStatus.isOk()) return kernelStatus;
     struct KernelPacingReceipt {
         bool enabled; bool applicationPaced; std::uint32_t lane; FramedDataSocket* socket;
@@ -1633,10 +1647,11 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
             emitStderrObservation(
                 "CPNETFLUX_TCP_KERNEL_PACING {\"lane\":%u,\"requested_bytes_per_second\":%llu,"
                 "\"effective_ceiling_bytes_per_second\":%llu,\"enabled\":%s,"
-                "\"scope\":\"TCP_socket_ceiling_not_achieved_rate\",\"application_pacer_enabled\":%s}\n",
+                "\"scope\":\"TCP_socket_ceiling_not_achieved_rate\",\"application_pacer_enabled\":%s,"
+                "\"tls_enabled\":%s}\n",
                 lane, (unsigned long long)s.requestedBytesPerSecond,
                 (unsigned long long)s.effectiveBytesPerSecond, s.enabled ? "true" : "false",
-                applicationPaced ? "true" : "false");
+                applicationPaced ? "true" : "false", socket->tlsEnabled() ? "true" : "false");
         }
     } kernelReceipt{kernelPaced, paced, channelIndex, socket};
     const char* phaseValue = std::getenv("CPNETFLUX_EXPERIMENTAL_SENDER_PHASE");
@@ -2262,6 +2277,10 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                     auto reserved = executor->startIo(*lease, frameBytes);
                     if (!reserved.isOk()) return reserved;
                 }
+                const bool traceData = traceDataOffset(id, offset, length);
+                if (traceData)
+                    tracePersistentProtocol("sender", "data_socket_write_begin", channelIndex,
+                        &id, offset, length);
                 checkpoint::OptionalManifestTimer socketWriting(timing.rangeObservationEnabled ? &timing.socketWriteSeconds : nullptr);
                 if (timing.rangeObservationEnabled) ++timing.socketWriteCalls;
                 OptionalThreadCpuTimer socketCpu(senderCpu.enabled ? &senderCpu.socketCpuSeconds : nullptr);
@@ -2271,6 +2290,9 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                     payload, size);
                 socketCpu.stop();
                 socketWriting.stop();
+                if (traceData)
+                    tracePersistentProtocol("sender", "data_socket_write_end", channelIndex,
+                        &id, offset, length, written.isOk() ? 0 : 1);
                 if (written.isOk() && ready) {
                     OptionalThreadCpuTimer leaseCpu(senderCpu.enabled ? &senderCpu.leaseCpuSeconds : nullptr);
                     if (senderCpu.enabled) ++senderCpu.leaseFinishCalls;
@@ -3207,7 +3229,14 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 prepared.logicalBytes = logical.size();
             }
             if (timing.receiverInlinePayload) {
+                const bool traceData = traceDataOffset(id, prepared.offset, prepared.logicalBytes);
+                if (traceData)
+                    tracePersistentProtocol("receiver", "data_inline_write_begin", channelIndex,
+                        &id, prepared.offset, prepared.logicalBytes);
                 status = writePayloads({&prepared, 1});
+                if (traceData)
+                    tracePersistentProtocol("receiver", "data_inline_write_end", channelIndex,
+                        &id, prepared.offset, prepared.logicalBytes, status.isOk() ? 0 : 1);
                 incoming.payload = std::move(prepared.bytes);
             } else {
                 OptionalThreadCpuTimer pushCpu(receiverCpu.enabled ? &receiverCpu.pushCpuSeconds : nullptr);

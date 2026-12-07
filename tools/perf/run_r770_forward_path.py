@@ -284,6 +284,8 @@ def sender_receipt(label):
     lines = (node.OUT / (label + ".service.log")).read_text().splitlines()
     receipt["phase_records"] = [json.loads(line.split(" ", 1)[1]) for line in lines
                                 if line.startswith("CPNETFLUX_PERSISTENT_TIMING ")]
+    receipt["kernel_pacing"] = [json.loads(line.split(" ", 1)[1]) for line in lines
+                                if line.startswith("CPNETFLUX_TCP_KERNEL_PACING ")]
     return receipt
 
 

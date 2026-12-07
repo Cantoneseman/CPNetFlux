@@ -16,8 +16,8 @@ started=$9
 account=$(getent passwd Su)
 IFS=: read -r owner_name _ owner_uid owner_gid _ <<< "$account"
 [[ "$owner_name" == Su && "$owner_uid" =~ ^[1-9][0-9]*$ && "$owner_gid" =~ ^[0-9]+$ ]]
-[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress|-egress|-tls-pages|-tls-profile|-tls-profile-retry|-tail-admission|-tail-admission-retry|-tail-matrix|-tail-steady|-tail-tls)?$ ]]
-[[ "$label" =~ ^r[12]-[0-9]{2}-(never|within|unphased|egress|startup)-baseline$ ]]
+[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress|-egress|-tls-pages|-tls-profile|-tls-profile-retry|-tail-admission|-tail-admission-retry|-tail-matrix|-tail-steady|-tail-tls|-tail-steady-profile|-tail-tls-smoothing)?$ ]]
+[[ "$label" =~ ^r[12]-[0-9]{2}-(never|within|unphased|egress|startup|tlscontrol)-baseline$ ]]
 [[ "$slot" == "/dev/shm/cpnetflux-s0-$run/$label" ]]
 # Verify the real path with the shell, and combine ownership/mode checks.
 original_dir=$PWD
@@ -29,7 +29,7 @@ entries=(*)
 cd -P -- "$original_dir"
 [[ "$policy" == never || "$policy" == within_size ]]
 [[ "$bytes" == 1073741824 || "$bytes" == 5368709120 || "$bytes" == 8589934592 ]]
-[[ "$mode" == mmap || ( "$mode" == tls && ( "$run" == *-short-tls || "$run" == *-tls-pages || "$run" == *-tls-profile || "$run" == *-tls-profile-retry || "$run" == *-tail-tls ) ) ]]
+[[ "$mode" == mmap || ( "$mode" == tls && ( "$run" == *-short-tls || "$run" == *-tls-pages || "$run" == *-tls-profile || "$run" == *-tls-profile-retry || "$run" == *-tail-tls || "$run" == *-tail-tls-smoothing ) ) ]]
 [[ "$peer" =~ ^[12]$ && "$started" =~ ^[0-9]+$ ]]
 private_ns=$(readlink /proc/self/ns/mnt)
 [[ "$private_ns" != "$host_ns" ]]
@@ -58,8 +58,8 @@ unprivileged=(/usr/bin/timeout --kill-after=3 73
     /usr/bin/setpriv --reuid "$owner_uid" --regid "$owner_gid" --init-groups --no-new-privs --
     /usr/bin/env CPNETFLUX_COLD_THP_RUN="$run" /usr/bin/python3 -B)
 printf "stamp_before_client=%s\n" "$EPOCHREALTIME" >&2
-if [[ "$label" == *-startup-baseline ]]; then
-    [[ "$run" == *-tail-admission || "$run" == *-tail-admission-retry || "$run" == *-tail-matrix || "$run" == *-tail-steady || "$run" == *-tail-tls ]]
+if [[ "$label" == *-startup-baseline || "$label" == *-tlscontrol-baseline ]]; then
+    [[ "$run" == *-tail-admission || "$run" == *-tail-admission-retry || "$run" == *-tail-matrix || "$run" == *-tail-steady || "$run" == *-tail-tls || "$run" == *-tail-steady-profile || "$run" == *-tail-tls-smoothing ]]
     "${unprivileged[@]}" -S /home/Su/projects/CPNetFlux/tools/perf/r770_timed_client.py \
         "/home/Su/experiments/CPNetFlux/$run/$label.launch.json"
 fi
