@@ -20,9 +20,10 @@ def run_case(build,root,name,tls=False,fault=None,repetitions=1,invalid=None,fau
  case=root/name;case.mkdir();server_root=case/'server';source=server_root/'dataset';source.mkdir(parents=True)
  (source/'large.bin').write_bytes(bytes(range(256))*8192)
  (source/'small.bin').write_bytes(b'CPNetFlux source port behavior'*97 if tiny_peer else bytes(range(255,-1,-1))*4096)
- expected=tree_hash(source);control=free_port();base=clamp_passive_data_port_base(free_port());pools=[free_pool(64),free_pool(64)]
- # Keep one candidate occupied for channel0 to prove bounded skip in full runtime.
- blocker=socket.socket();blocker.bind(('127.0.0.1',0));occupied=blocker.getsockname()[1];pools[0].insert(0,occupied)
+ expected=tree_hash(source);control=free_port();base=clamp_passive_data_port_base(free_port())
+ # Reserve both candidate pools together while the intentionally busy port is held.
+ blocker=socket.socket();blocker.bind(('127.0.0.1',0));occupied=blocker.getsockname()[1]
+ candidates=free_pool(128);pools=[[occupied,*candidates[:64]],candidates[64:]]
  peer='127.0.0.2' if fault or invalid=='deadline' else '127.0.0.1';sha='a'*64
  lines=[f'CPNETFLUX_TCP_SOURCE_PORT_PLAN_V1 127.0.0.1 {peer} 2 {sha}']
  for c in range(2):

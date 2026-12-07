@@ -13,8 +13,9 @@ import time
 DIAG = "2026-12-07-r770-forward-path-02"
 AFFINITY = "2026-12-07-r770-forward-path-affinity"
 ADMISSION = "2026-12-07-r770-forward-path-admission"
+IRQ_OVERLAP = "2026-12-07-r770-rx-irq-overlap-01"
 RUN = os.environ.get("CPNETFLUX_FORWARD_RUN", DIAG)
-if RUN not in (DIAG, AFFINITY, ADMISSION):
+if RUN not in (DIAG, AFFINITY, ADMISSION, IRQ_OVERLAP):
     raise ValueError("unknown forward-path run")
 os.environ["CPNETFLUX_HEADROOM_RUN"] = RUN
 
@@ -25,6 +26,14 @@ NIC = Path("/sys/class/net") / rx.IFACE / "device"
 CPU = Path("/sys/devices/system/cpu")
 PROC = Path("/proc")
 HZ = os.sysconf("SC_CLK_TCK")
+IRQ_QUEUES = (2, 3, 4, 5)
+IRQ_CPUS = (4, 6, 8, 10)
+AVOID_CPUS = (16, 18, 20, 22)
+IRQ_CAUSAL_CASES = (
+    ("r1-overlap-a-cold", "r1-avoid-a-cold"),
+    ("r1-avoid-b-cold", "r1-overlap-b-cold"),
+    ("r1-avoid-baseline", "r1-overlap-baseline"),
+)
 
 
 def argv(host, *args):
@@ -69,6 +78,45 @@ def inventory():
         "clock_ticks_per_second": HZ,
         "iperf3": subprocess.check_output(["iperf3", "--version"], text=True),
     }
+
+
+def irq_plan():
+    if RUN != IRQ_OVERLAP or node.HOST != 2:
+        raise ValueError("source plan belongs to the R2 overlap receiver")
+    from generate_cpnetflux_tcp_source_plan import generate
+
+    start = time.monotonic()
+    topology = inventory()
+    rows = [tuple(map(int, row.split(",")))
+            for row in topology["cpu_layout"].splitlines() if not row.startswith("#")]
+    locations = {cpu: (numa, package, core) for cpu, numa, package, core in rows}
+    irq_cores = [locations[cpu] for cpu in IRQ_CPUS]
+    avoid_cores = [locations[cpu] for cpu in AVOID_CPUS]
+    if (len(set(irq_cores + avoid_cores)) != 8
+            or any(numa != int(topology["nic_numa"]) for numa, _, _ in irq_cores + avoid_cores)
+            or not set(IRQ_CPUS + AVOID_CPUS) <= os.sched_getaffinity(0)):
+        raise RuntimeError("affinity sets do not have eight distinct allowed NIC-local cores")
+    bindings = []
+    for queue, cpu in zip(IRQ_QUEUES, IRQ_CPUS):
+        name = f"mlx5_comp{queue}@pci:{topology['nic_pci']}"
+        matches = [(irq, row) for irq, row in topology["irqs"].items() if row["description"] == name]
+        if len(matches) != 1 or matches[0][1]["effective_cpus"] != str(cpu):
+            raise RuntimeError(f"RX queue {queue} is no longer bound to expected CPU {cpu}")
+        rps = text(NIC.parent / "queues" / f"rx-{queue}" / "rps_cpus")
+        if int(rps.replace(",", ""), 16):
+            raise RuntimeError(f"RX queue {queue} has active RPS")
+        bindings.append(dict(queue=queue, irq=matches[0][0], cpu=cpu,
+                             sibling_cpus=[n for n, loc in locations.items() if loc == locations[cpu]],
+                             rps_mask=rps))
+    identity = rx.identity()
+    raw, fields = identity["nic"]["rss"], identity["rss_fields"]
+    plan, report = generate(raw, fields, node.IP, "192.168.100.1", IRQ_QUEUES,
+                            range(61350, 61358), candidates=8, minimum=20000, maximum=32767)
+    plan_path = node.OUT / "receiver-source-plan.txt"
+    with plan_path.open("x") as file:
+        file.write(plan)
+    return dict(plan=report, irq_bindings=bindings,
+                cpu_sets={"overlap": IRQ_CPUS, "avoid": AVOID_CPUS}, setup_seconds=time.monotonic() - start)
 
 
 def owned_threads(receipt):
@@ -180,6 +228,12 @@ def client(label, peer):
         if node.HOST != 2 or RUN not in (AFFINITY, ADMISSION):
             raise ValueError("unexpected receiver affinity sample")
         args = ["taskset", "-c", "4,6,8,12,14,16,20,24", *args]
+    if RUN == IRQ_OVERLAP:
+        if node.HOST != 2 or not any(label in pair for pair in IRQ_CAUSAL_CASES):
+            raise ValueError("unexpected RX IRQ overlap sample")
+        args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
+        cpus = IRQ_CPUS if label.startswith("r1-overlap-") else AVOID_CPUS
+        args = ["taskset", "-c", ",".join(map(str, cpus)), *args]
     _, row = run_observed_client(args, env, label)
     summary = node.OUT / (label + ".summary.json")
     row["summary"] = json.loads(summary.read_text()) if summary.exists() else {}
@@ -197,6 +251,9 @@ def sender_receipt(label):
 def node_main(action, args):
     if action == "inventory":
         node.emit(inventory())
+        return 0
+    if action == "irq-plan":
+        node.emit(irq_plan())
         return 0
     if action == "watch":
         return node.run_socket_watcher(args[0], host_sampler(args[0]))
@@ -216,7 +273,8 @@ def node_main(action, args):
 def main(commit):
     annual.argv = argv
     initial = annual.prepare_preflight(commit)
-    annual.record("host-inventory", annual.both("inventory"))
+    inventories = annual.both("inventory")
+    annual.record("host-inventory", inventories)
     prepared, cleanup, samples = [], {}, {}
     try:
         for host in annual.HOSTS:
@@ -230,6 +288,9 @@ def main(commit):
                     samples[label] = headroom.sample(0, "raw", sender, initial, label=label)
                     print(label, json.dumps(samples[label]), flush=True)
             cases = ((1, ("r1-v3-cold",)), (2, ("r2-v3-cold",)))
+        elif RUN == IRQ_OVERLAP:
+            annual.record("receiver-source-plan", annual.call(2, "irq-plan"))
+            cases = ((1, tuple(label for pair in IRQ_CAUSAL_CASES for label in pair)),)
         elif RUN == AFFINITY:
             cases = ((1, ("r1-unpinned-cold", "r1-pinned-cold")),)
         else:
@@ -257,6 +318,11 @@ def main(commit):
             except Exception as exc:
                 cleanup[host] = {"error": str(exc)}
         annual.record("postflight", {"rows": samples, "cleanup": cleanup})
+        if RUN == IRQ_OVERLAP:
+            after = annual.call(2, "inventory")
+            annual.record("receiver-inventory-after", after)
+            if after["irqs"] != inventories[2]["irqs"]:
+                raise RuntimeError("receiver IRQ affinity changed during the run")
     required = ("payload_removed", "credential_removed", "listeners_empty", "identity_unchanged")
     if set(cleanup) != {1, 2} or any(not all(x.get(k) for k in required) for x in cleanup.values()):
         raise RuntimeError("postflight failed")
