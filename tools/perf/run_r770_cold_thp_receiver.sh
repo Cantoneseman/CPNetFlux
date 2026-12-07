@@ -14,7 +14,7 @@ run=$8
 started=$9
 owner_uid=$(id -u Su)
 owner_gid=$(id -g Su)
-[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress)?$ ]]
+[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress|-egress)?$ ]]
 [[ "$label" =~ ^r[12]-[0-9]{2}-(never|within|unphased|egress)-baseline$ ]]
 [[ "$slot" == "/dev/shm/cpnetflux-s0-$run/$label" ]]
 [[ $(realpath -e "$slot") == "$slot" && $(stat -c '%u' "$slot") == "$owner_uid" ]]

@@ -18,7 +18,7 @@ from generate_cpnetflux_tcp_source_plan import generate
 
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
-FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS = headroom.COLD_THP_RUNS
+FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS = headroom.COLD_THP_RUNS
 TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS)
 SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
@@ -140,7 +140,7 @@ def node_main(action, *args):
         node.emit(prepare_plan())
     elif action == "irq-inventory":
         node.emit(forward.inventory()["irqs"])
-    elif action == "service" and RUN in (SHORT, SHORT_EGRESS):
+    elif action == "service" and RUN in (SHORT, SHORT_EGRESS, EGRESS):
         original = forward.profile_env
 
         def service_env(mode, role=None):
@@ -235,7 +235,7 @@ def execute_sample(label, mode, sender, before, source, plan):
             "recovery_attempts_used": 0}.items()):
         errors.append("checksum, DATA, or recovery summary mismatch")
     result = dict(result, mode=mode, acceptance_errors=errors,
-                  target_gbps=30 if RUN in TLS_RUNS else 35 if RUN in ADMISSION_RUNS else 40)
+                  target_gbps=30 if RUN in TLS_RUNS else 35 if RUN in (*ADMISSION_RUNS, EGRESS) else 40)
     result["network_and_correctness_pass"] = result["decision"] == "accepted" and not errors
     result["target_pass"] = (result["network_and_correctness_pass"] and
                              result["diagnostic_task_gbps"] >= result["target_gbps"])
@@ -247,6 +247,18 @@ def execute_sample(label, mode, sender, before, source, plan):
 def stage_pass(run, rows):
     if run in SHORT_RUNS:
         return False
+    if run == EGRESS:
+        from statistics import median
+
+        controls = [row for row in rows if row["choice"] == "within"]
+        candidates = [row for row in rows if row["choice"] == "egress"]
+        return (len(controls) == len(candidates) == 2
+                and all(row.get("completed") for row in controls)
+                and all(row["target_pass"] for row in candidates)
+                and sum(row["network_and_correctness_pass"] for row in candidates) >
+                    sum(row["network_and_correctness_pass"] for row in controls)
+                and median(row["diagnostic_task_gbps"] for row in candidates) >
+                    median(row["diagnostic_task_gbps"] for row in controls))
     if run in ADMISSION_RUNS:
         if len(rows) != 2 or not all(row["network_and_correctness_pass"] for row in rows):
             return False
@@ -293,7 +305,7 @@ def main(commit):
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
         if RUN in TLS_RUNS:
             tls_credentials()
-        directions = (1,) if RUN in (*ADMISSION_RUNS, SHORT, SHORT_EGRESS) else (1, 2)
+        directions = (1,) if RUN in (*ADMISSION_RUNS, SHORT, SHORT_EGRESS, EGRESS) else (1, 2)
         for sender in directions:
             receiver = 3 - sender
             plan = annual.call(receiver, "rss-plan")
@@ -306,7 +318,7 @@ def main(commit):
                 choices = ("never", "within")
             elif RUN == SHORT:
                 choices = ("never", "within", "unphased", "unphased", "within", "never")
-            elif RUN == SHORT_EGRESS:
+            elif RUN in (SHORT_EGRESS, EGRESS):
                 choices = ("within", "egress", "egress", "within")
             elif RUN == SHORT_TLS:
                 choices = ("never", "within", "within", "never")
