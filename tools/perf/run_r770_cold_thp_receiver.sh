@@ -14,14 +14,14 @@ run=$8
 started=$9
 owner_uid=$(id -u Su)
 owner_gid=$(id -g Su)
-[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress|-egress|-tls-pages)?$ ]]
+[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress|-egress|-tls-pages|-tls-profile)?$ ]]
 [[ "$label" =~ ^r[12]-[0-9]{2}-(never|within|unphased|egress)-baseline$ ]]
 [[ "$slot" == "/dev/shm/cpnetflux-s0-$run/$label" ]]
 [[ $(realpath -e "$slot") == "$slot" && $(stat -c '%u' "$slot") == "$owner_uid" ]]
 [[ $(stat -c '%a' "$slot") == 700 && -z $(ls -A "$slot") ]]
 [[ "$policy" == never || "$policy" == within_size ]]
 [[ "$bytes" == 1073741824 || "$bytes" == 5368709120 || "$bytes" == 8589934592 ]]
-[[ "$mode" == mmap || ( "$mode" == tls && ( "$run" == *-short-tls || "$run" == *-tls-pages ) ) ]]
+[[ "$mode" == mmap || ( "$mode" == tls && ( "$run" == *-short-tls || "$run" == *-tls-pages || "$run" == *-tls-profile ) ) ]]
 [[ "$peer" =~ ^[12]$ && "$started" =~ ^[0-9]+$ ]]
 [[ "$(readlink /proc/self/ns/mnt)" != "$host_ns" ]]
 [[ "$(findmnt -no PROPAGATION --target "$slot")" == private ]]

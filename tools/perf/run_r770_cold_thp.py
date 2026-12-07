@@ -18,9 +18,9 @@ from generate_cpnetflux_tcp_source_plan import generate
 
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
-FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES = headroom.COLD_THP_RUNS
-TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES)
-SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS)
+FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES, TLS_PROFILE = headroom.COLD_THP_RUNS
+TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TLS_PROFILE)
+SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, TLS_PROFILE)
 SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61354)}
@@ -83,11 +83,22 @@ def prepare_plan():
             "rss_plan": report, "irq_inventory": inventory["irqs"]}
 
 
+def profile_env(env):
+    env.update(CPNETFLUX_RANGE_TIMING="on", CPNETFLUX_RECEIVER_CPU_PROFILE="1",
+               CPNETFLUX_RECEIVER_PROFILE="1", CPNETFLUX_MAPPED_WRITE_PROFILE="1",
+               CPNETFLUX_SENDER_PROFILE="1")
+    return env
+
+
 def result_client(mode, label, peer):
     args, env = headroom.client_args(mode, label, peer)
     args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
     args = ["/usr/bin/taskset", "-c", ",".join(map(str, CORES[node.HOST])), *args]
-    _, result = forward.run_observed_client(args, env, label)
+    if RUN == TLS_PROFILE:
+        args[args.index("--phase-timing") + 1] = "on"
+        result = forward.perf_client(args, profile_env(env), label)
+    else:
+        _, result = forward.run_observed_client(args, env, label)
     summary = node.OUT / (label + ".summary.json")
     result["summary"] = json.loads(summary.read_text()) if summary.is_file() else {}
     return result
@@ -140,7 +151,7 @@ def node_main(action, *args):
         node.emit(prepare_plan())
     elif action == "irq-inventory":
         node.emit(forward.inventory()["irqs"])
-    elif action == "service" and RUN in (SHORT, SHORT_EGRESS, EGRESS):
+    elif action == "service" and RUN in (SHORT, SHORT_EGRESS, EGRESS, TLS_PROFILE):
         original = forward.profile_env
 
         def service_env(mode, role=None):
@@ -149,7 +160,7 @@ def node_main(action, *args):
                 "off" if args[1].split("-")[-2] == "unphased" else "staggered")
             if args[1].split("-")[-2] == "egress":
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = "layered-2000000000"
-            return env
+            return profile_env(env) if RUN == TLS_PROFILE else env
 
         node.env = service_env
         return headroom.node_main(action, args)
@@ -326,6 +337,8 @@ def main(commit):
                 choices = ("never", "within", "unphased", "unphased", "within", "never")
             elif RUN in (SHORT_EGRESS, EGRESS):
                 choices = ("within", "egress", "egress", "within")
+            elif RUN == TLS_PROFILE:
+                choices = ("never", "within")
             elif RUN in (SHORT_TLS, TLS_PAGES):
                 choices = ("never", "within", "within", "never")
             elif RUN in TLS_RUNS:
