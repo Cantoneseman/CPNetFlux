@@ -265,7 +265,7 @@ common::Result<core::chunk::RangeList> completedFromVerified(
 std::string buildManifestBody(const DownloadManifest& manifest,
                               const std::vector<core::chunk::CompletedRange>& ranges,
                               const std::vector<ChunkChecksumRecord>& records,
-                              ManifestSaveStats* stats) {
+                              ManifestSaveStats* stats, DownloadManifestRecordCache* cache) {
     std::ostringstream output;
     output << "manifest_version=" << manifest.version << '\n';
     output << "transfer_id=" << manifest.transferId << '\n';
@@ -280,7 +280,19 @@ std::string buildManifestBody(const DownloadManifest& manifest,
     output << "updated_at_unix_ns=" << manifest.updatedAtUnixNanos << '\n';
     output << "state=" << manifestStateName(manifest.state) << '\n';
     output << "completed_ranges=" << serializeRanges(ranges) << '\n';
-    output << "verified_chunks=" << detail::serializeOrderedRecords(records, stats) << '\n';
+    if (cache) {
+        OptionalManifestTimer formatting(stats ? &stats->recordFormatSeconds : nullptr);
+        std::string encoded;
+        if (records.size() <= encoded.max_size() / 48) encoded.reserve(records.size() * 48);
+        for (const auto& record : records) {
+            if (!encoded.empty()) encoded.push_back(',');
+            cache->append(encoded, record);
+        }
+        formatting.stop();
+        output << "verified_chunks=" << encoded << '\n';
+    } else {
+        output << "verified_chunks=" << detail::serializeOrderedRecords(records, stats) << '\n';
+    }
     return output.str();
 }
 
@@ -319,7 +331,27 @@ std::string downloadTempPathForOutput(const std::string& outputPath,
     return outputPath + ".part." + transferId;
 }
 
-common::Result<std::string> serializeDownloadManifest(const DownloadManifest& manifest, ManifestSaveStats* stats) {
+void DownloadManifestRecordCache::append(std::string& output, const ChunkChecksumRecord& record) {
+    if (record.chunkId >= kMaxEntries) {
+        detail::appendOrderedRecord(output, record);
+        return;
+    }
+    const auto index = static_cast<std::size_t>(record.chunkId);
+    if (entries_.empty()) entries_.resize(kMaxEntries);
+    auto& entry = entries_[index];
+    if (entry.text.empty() || entry.record.offset != record.offset ||
+        entry.record.length != record.length ||
+        entry.record.checksum.algorithm != record.checksum.algorithm ||
+        entry.record.checksum.value != record.checksum.value) {
+        std::string encoded;
+        detail::appendOrderedRecord(encoded, record);
+        entry = {record, std::move(encoded)};
+    }
+    output.append(entry.text);
+}
+
+common::Result<std::string> serializeDownloadManifest(const DownloadManifest& manifest,
+    ManifestSaveStats* stats, DownloadManifestRecordCache* cache) {
     if (manifest.version != kDownloadManifestSchemaVersion) {
         return common::Status::invalidArgument("unsupported download manifest version");
     }
@@ -339,7 +371,7 @@ common::Result<std::string> serializeDownloadManifest(const DownloadManifest& ma
     if (!completed.isOk()) {
         return completed.status();
     }
-    const std::string body = buildManifestBody(manifest, completed.value().ranges(), records.records(), stats);
+    const std::string body = buildManifestBody(manifest, completed.value().ranges(), records.records(), stats, cache);
     OptionalManifestTimer bodyCrc(stats ? &stats->bodyCrcSeconds : nullptr);
     const std::uint32_t bodyChecksum =
         checksum::crc32c(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
@@ -494,12 +526,13 @@ common::Result<DownloadManifest> parseDownloadManifest(const std::string& text) 
 }
 
 common::Status saveDownloadManifestAtomic(const std::string& path,
-                                          const DownloadManifest& manifest, ManifestSaveStats* stats) {
+                                          const DownloadManifest& manifest, ManifestSaveStats* stats,
+                                          DownloadManifestRecordCache* cache) {
     ManifestSaveAttempt attempt(stats);
     OptionalManifestTimer wholeSave(stats ? &stats->saveSeconds : nullptr);
     OptionalManifestTimer serialization(stats ? &stats->serializeSeconds : nullptr);
     if (stats) ++stats->serializeCalls;
-    auto serialized = serializeDownloadManifest(manifest, stats);
+    auto serialized = serializeDownloadManifest(manifest, stats, cache);
     serialization.stop();
     if (!serialized.isOk()) {
         return serialized.status();

@@ -93,6 +93,7 @@ RUN_SIZES = {
     "2026-12-07-r770-cold-thp-admission-01-tail-steady-recheck": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-range-diag": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-target-vma-diag": 8 * 2**30,
+    "2026-12-07-r770-cold-thp-admission-01-tail-checkpoint-encoding": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-tls-smoothing": 5 * 2**30,
     "2026-12-07-r770-forward-path-02": 5 * 2**30,
     "2026-12-07-r770-forward-path-affinity": 5 * 2**30,

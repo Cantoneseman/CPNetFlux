@@ -164,6 +164,44 @@ TYPED_TEST(ManifestSerializationWorkTest, ShuffledRecordsAreCopiedAndSortedAtMos
     }
 }
 
+TEST(DownloadManifestEncodingCacheTest, MatchesLegacyAcrossGapsReplacementAndUncachedIds) {
+    checkpoint::DownloadManifest manifest;
+    manifest.transferId = "encoding-cache";
+    manifest.sourcePath = "/source";
+    manifest.targetPath = "/target";
+    manifest.tempPath = "/target.part";
+    manifest.totalSize = 64;
+    manifest.chunkSize = 4;
+    checkpoint::DownloadManifestRecordCache cache;
+    auto verify = [&] {
+        const auto actual = checkpoint::serializeDownloadManifest(manifest, nullptr, &cache);
+        ASSERT_TRUE(actual.isOk());
+        EXPECT_EQ(actual.value(), legacyBytes(manifest).value());
+        EXPECT_TRUE(checkpoint::parseDownloadManifest(actual.value()).isOk());
+    };
+    verify();
+    manifest.verifiedChunks = {
+        {8192, 60, 4, {checksum::ChecksumAlgorithm::Crc32c, 123}},
+        {8191, 16, 4, {checksum::ChecksumAlgorithm::Crc32c, 456}},
+        {0, 0, 4, {checksum::ChecksumAlgorithm::Crc32c, 789}},
+    };
+    verify();
+    verify();
+    const auto removed = manifest.verifiedChunks.back();
+    manifest.verifiedChunks.pop_back();
+    verify();
+    manifest.verifiedChunks.push_back(removed);
+    manifest.verifiedChunks.back().length = 3;
+    manifest.verifiedChunks.back().offset = 8;
+    manifest.verifiedChunks.back().checksum.value = 42;
+    verify();
+    manifest.checksumAlgorithm = checksum::ChecksumAlgorithm::None;
+    for (auto& record : manifest.verifiedChunks) {
+        record.checksum = {checksum::ChecksumAlgorithm::None, 42};
+    }
+    verify();
+}
+
 TYPED_TEST(ManifestSerializationWorkTest, OverlapZeroLengthAndOverflowRemainRejected) {
     auto manifest = this->fixture(2);
     for (auto offset : std::array<std::uint64_t, 3>{0, 2, UINT64_MAX}) {

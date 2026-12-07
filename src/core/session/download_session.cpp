@@ -193,7 +193,9 @@ common::Status DownloadSession::save() {
         sortVerifiedChunks(&manifest_.verifiedChunks);
     }
     metrics::ScopedPhaseTimer timer(phaseStats_, metrics::TransferPhase::ManifestFlush);
-    const common::Status status = checkpoint::saveDownloadManifestAtomic(manifestPath_, manifest_, manifestSaveStats_);
+    const common::Status status = checkpoint::saveDownloadManifestAtomic(
+        manifestPath_, manifest_, manifestSaveStats_,
+        recordEncodingCache_ ? &*recordEncodingCache_ : nullptr);
     timer.stop();
     if (status.isOk()) {
         dirtyVerifiedChunks_ = 0;

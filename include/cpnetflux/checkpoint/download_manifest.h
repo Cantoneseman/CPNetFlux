@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include "cpnetflux/checkpoint/manifest_save_stats.h"
@@ -30,15 +31,32 @@ struct DownloadManifest {
     std::vector<ChunkChecksumRecord> verifiedChunks;
 };
 
+// Owned by a single checkpoint writer. Cache entries are only an encoding shortcut.
+class DownloadManifestRecordCache {
+ public:
+    void append(std::string& output, const ChunkChecksumRecord& record);
+
+ private:
+    struct Entry {
+        ChunkChecksumRecord record{};
+        std::string text;
+    };
+    static constexpr std::size_t kMaxEntries = 8192;
+    std::vector<Entry> entries_;
+};
+
 [[nodiscard]] std::string downloadManifestPathForOutput(const std::string& outputPath);
 [[nodiscard]] std::string downloadTempPathForOutput(const std::string& outputPath,
                                                     const std::string& transferId);
 
 [[nodiscard]] common::Result<std::string> serializeDownloadManifest(
-    const DownloadManifest& manifest, ManifestSaveStats* stats = nullptr);
+    const DownloadManifest& manifest, ManifestSaveStats* stats = nullptr,
+    DownloadManifestRecordCache* cache = nullptr);
 [[nodiscard]] common::Result<DownloadManifest> parseDownloadManifest(const std::string& text);
 [[nodiscard]] common::Status saveDownloadManifestAtomic(const std::string& path,
-                                                        const DownloadManifest& manifest, ManifestSaveStats* stats = nullptr);
+                                                        const DownloadManifest& manifest,
+                                                        ManifestSaveStats* stats = nullptr,
+                                                        DownloadManifestRecordCache* cache = nullptr);
 [[nodiscard]] common::Result<DownloadManifest> loadDownloadManifest(const std::string& path);
 
 }  // namespace cpnetflux::checkpoint

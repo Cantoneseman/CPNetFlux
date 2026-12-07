@@ -58,26 +58,29 @@ inline void appendDecimal(std::string& output, std::uint64_t value) {
     output.append(digits, static_cast<std::size_t>(converted.ptr - digits));
 }
 
+inline void appendOrderedRecord(std::string& output, const ChunkChecksumRecord& record) {
+    constexpr char hexDigits[] = "0123456789abcdef";
+    appendDecimal(output, record.chunkId);
+    output.push_back(':');
+    appendDecimal(output, record.offset);
+    output.push_back(':');
+    appendDecimal(output, record.length);
+    output.push_back(':');
+    output.append(checksum::checksumAlgorithmName(record.checksum.algorithm));
+    output.push_back(':');
+    for (unsigned shift = 32; shift != 0; shift -= 4)
+        output.push_back(hexDigits[(record.checksum.value >> (shift - 4)) & 0xFU]);
+}
+
 inline std::string serializeOrderedRecords(const std::vector<ChunkChecksumRecord>& records,
                                           ManifestSaveStats* stats) {
     OptionalManifestTimer formatting(stats ? &stats->recordFormatSeconds : nullptr);
     std::string output;
     // Covers common decimal widths; unusually wide values grow through normal string checks.
     if (records.size() <= output.max_size() / 48) output.reserve(records.size() * 48);
-    constexpr char hexDigits[] = "0123456789abcdef";
-    for (std::size_t index = 0; index < records.size(); ++index) {
-        if (index) output.push_back(',');
-        const auto& record = records[index];
-        appendDecimal(output, record.chunkId);
-        output.push_back(':');
-        appendDecimal(output, record.offset);
-        output.push_back(':');
-        appendDecimal(output, record.length);
-        output.push_back(':');
-        output.append(checksum::checksumAlgorithmName(record.checksum.algorithm));
-        output.push_back(':');
-        for (unsigned shift = 32; shift != 0; shift -= 4)
-            output.push_back(hexDigits[(record.checksum.value >> (shift - 4)) & 0xFU]);
+    for (const auto& record : records) {
+        if (!output.empty()) output.push_back(',');
+        appendOrderedRecord(output, record);
     }
     return output;
 }

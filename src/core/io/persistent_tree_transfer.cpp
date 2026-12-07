@@ -617,6 +617,12 @@ class FileTransaction {
             if (!created.isOk()) return created.status();
             session_ = std::move(created.value());
         }
+        const auto* encodingCache = std::getenv("CPNETFLUX_EXPERIMENTAL_RANGE_CHECKPOINT_ENCODING_CACHE");
+        if (download && policy_.experimentalMappedDownload && id.totalSize == 8ULL * 1024 * 1024 * 1024 &&
+            id.chunkSize == 1024 * 1024 && id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
+            encodingCache && std::string_view(encodingCache) == "1") {
+            std::get<session::DownloadSession>(session_).enableRecordEncodingCache();
+        }
         ScopedManifestObservation observing(session_, observation, wholeObservation());
         temp_ = std::visit([](auto& s) { return s.manifest().tempPath; }, session_);
         const auto manifest = std::visit([](auto& s) { return s.manifestPath(); }, session_);

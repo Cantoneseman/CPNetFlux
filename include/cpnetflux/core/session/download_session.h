@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -68,6 +69,7 @@ class DownloadSession {
     [[nodiscard]] const checkpoint::DownloadManifest& manifest() const noexcept;
     [[nodiscard]] const std::string& manifestPath() const noexcept;
     void setManifestSaveStats(checkpoint::ManifestSaveStats* stats) noexcept { manifestSaveStats_ = stats; }
+    void enableRecordEncodingCache() { recordEncodingCache_.emplace(); }
     void setRecordStats(VerifiedChunkRecordStats* stats) noexcept { recordStats_ = stats; }
     void setPhaseStats(metrics::TransferPhaseStats* phaseStats) noexcept;
 
@@ -75,6 +77,7 @@ class DownloadSession {
     checkpoint::DownloadManifest manifest_;
     chunk::RangeList completed_;
     VerifiedChunkAppendWatermark recordWatermark_;
+    std::optional<checkpoint::DownloadManifestRecordCache> recordEncodingCache_;
     std::string manifestPath_;
     checksum::ChecksumBackend checksumBackend_ = checksum::ChecksumBackend::Software;
     ManifestFlushPolicy manifestFlushPolicy_ = ManifestFlushPolicy::EveryNChunks;
