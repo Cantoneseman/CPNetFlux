@@ -28,7 +28,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 as_su=(/usr/bin/setpriv --reuid "$uid" --regid "$gid" --init-groups --no-new-privs)
 record() {
-    "@@{as_su[@]}" /usr/bin/bash -c 'set -C; cat > "$1"' bash "$1"
+    "${as_su[@]}" /usr/bin/bash -c 'set -C; cat > "$1"' bash "$1"
 }
 {
     git rev-parse HEAD
@@ -44,18 +44,18 @@ trial() {
         cpnetflux-huge-writer "$mp"
     mounted=$(date +%s%N)
     findmnt --mountpoint "$mp" -no OPTIONS | grep -qw 'huge=within_size'
-    local -a command=("@@{as_su[@]}" /usr/bin/taskset -c 16,18,20,22
+    local -a command=("${as_su[@]}" /usr/bin/taskset -c 16,18,20,22
         "$bench" --directory "$mp" --bytes 2147483648 --workers 4 --frame-bytes 262144
         --profile off --cold-only on --cold-writer "$writer" --external-sha256 on)
     if [[ "$evidence" == trace ]]; then
         local quoted
-        printf -v quoted '%q ' "@@{command[@]}"
+        printf -v quoted '%q ' "${command[@]}"
         timeout --signal=INT --kill-after=4 35 bpftrace -q -c "$quoted" -e \
             'tracepoint:filemap:mm_filemap_add_to_page_cache /pid == cpid/ {
                 @folio[args.s_dev, args.i_ino, args.order] = count();
             }' 2>&1 | record "$out/$label.txt"
     else
-        timeout --kill-after=3 30 "@@{command[@]}" | record "$out/$label.txt"
+        timeout --kill-after=3 30 "${command[@]}" | record "$out/$label.txt"
     fi
     [[ -z $(ls -A "$mp") ]]
     umount -- "$mp"
@@ -72,7 +72,7 @@ trial c-pwrite pwrite off
 trial evidence-mmap mmap trace
 trial evidence-pwrite pwrite trace
 # Compare with a separately generated expected byte stream (8 windows per worker).
-"@@{as_su[@]}" python3 - "$out" <<'PY' | record "$out/sha-check.txt"
+"${as_su[@]}" python3 - "$out" <<'PY' | record "$out/sha-check.txt"
 from pathlib import Path
 import hashlib
 import re
