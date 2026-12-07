@@ -351,7 +351,7 @@ def validate_grid(result, receipts, mode, sender, target, size):
         raise ValueError("unexpected protection or missing clear mode acknowledgement")
 
 
-def validate_cp(row, receipt, mode, sender, receiver, size, service_receipt=None):
+def validate_cp(row, receipt, mode, sender, receiver, size, service_receipt=None, *, phase_diagnostic=False):
     s=row["summary"]
     tls=mode=="tls"
     fields = {"result":"pass","bytes_transferred":size,"completed_files":1,"failed_files":0,
@@ -389,7 +389,7 @@ def validate_cp(row, receipt, mode, sender, receiver, size, service_receipt=None
                             item.get("mapped_write", {}).get("direct_received_bytes") == 0
                             for item in ranges)):
                 raise ValueError("CPNetFlux buffered inline mmap diagnostic receipt mismatch")
-        elif s.get("phase_timing_schema") is not None:
+        elif s.get("phase_timing_schema") is not None and not phase_diagnostic:
             raise ValueError("CPNetFlux formal sample unexpectedly enabled phase timing")
         if (s.get("receiver_policy", {}).get("range_checkpoint_batch_chunks_effective") != 16 or
                 s.get("receiver_policy", {}).get("final_verify_policy_effective") != "verified_chunks"):

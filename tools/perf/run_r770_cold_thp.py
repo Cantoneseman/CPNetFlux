@@ -18,9 +18,10 @@ from generate_cpnetflux_tcp_source_plan import generate
 
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
-FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES, TLS_PROFILE = headroom.COLD_THP_RUNS
-TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TLS_PROFILE)
-SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, TLS_PROFILE)
+FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES, TLS_PROFILE, TLS_PROFILE_RETRY = headroom.COLD_THP_RUNS
+PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
+TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, *PROFILE_RUNS)
+SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
 SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61354)}
@@ -94,11 +95,10 @@ def result_client(mode, label, peer):
     args, env = headroom.client_args(mode, label, peer)
     args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
     args = ["/usr/bin/taskset", "-c", ",".join(map(str, CORES[node.HOST])), *args]
-    if RUN == TLS_PROFILE:
+    if RUN in PROFILE_RUNS:
         args[args.index("--phase-timing") + 1] = "on"
-        result = forward.perf_client(args, profile_env(env), label)
-    else:
-        _, result = forward.run_observed_client(args, env, label)
+        profile_env(env)
+    _, result = forward.run_observed_client(args, env, label)
     summary = node.OUT / (label + ".summary.json")
     result["summary"] = json.loads(summary.read_text()) if summary.is_file() else {}
     return result
@@ -135,10 +135,16 @@ def receive(mode, label, peer):
                "--propagation", "private", "/usr/bin/bash", str(script),
                str(slot), namespace, policy, str(node.SIZE), mode, label, peer,
                RUN, str(started)]
-    proc = subprocess.run(command, check=True, capture_output=True, text=True, timeout=85)
+    if RUN in PROFILE_RUNS:
+        perf_data = node.OUT / (label + ".perf.data")
+        command[3:3] = ["/usr/bin/perf", "record", "-e", "cycles", "-F", "797",
+                        "--call-graph", "dwarf,8192", "--no-buildid-cache",
+                        "-o", str(perf_data), "--"]
+    proc = subprocess.run(command, capture_output=True, text=True, timeout=85)
+    (node.OUT / (label + ".mount.log")).write_text(proc.stderr)
+    proc.check_returncode()
     if any(slot.iterdir()) or slot.is_mount():
         raise RuntimeError("private receiver slot was not cleared")
-    (node.OUT / (label + ".mount.log")).write_text(proc.stderr)
     result = json.loads(proc.stdout)
     result["mount_cleanup"] = True
     return result
@@ -151,7 +157,7 @@ def node_main(action, *args):
         node.emit(prepare_plan())
     elif action == "irq-inventory":
         node.emit(forward.inventory()["irqs"])
-    elif action == "service" and RUN in (SHORT, SHORT_EGRESS, EGRESS, TLS_PROFILE):
+    elif action == "service" and RUN in (SHORT, SHORT_EGRESS, EGRESS, *PROFILE_RUNS):
         original = forward.profile_env
 
         def service_env(mode, role=None):
@@ -160,7 +166,7 @@ def node_main(action, *args):
                 "off" if args[1].split("-")[-2] == "unphased" else "staggered")
             if args[1].split("-")[-2] == "egress":
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = "layered-2000000000"
-            return profile_env(env) if RUN == TLS_PROFILE else env
+            return profile_env(env) if RUN in PROFILE_RUNS else env
 
         node.env = service_env
         return headroom.node_main(action, args)
@@ -337,7 +343,7 @@ def main(commit):
                 choices = ("never", "within", "unphased", "unphased", "within", "never")
             elif RUN in (SHORT_EGRESS, EGRESS):
                 choices = ("within", "egress", "egress", "within")
-            elif RUN == TLS_PROFILE:
+            elif RUN in PROFILE_RUNS:
                 choices = ("never", "within")
             elif RUN in (SHORT_TLS, TLS_PAGES):
                 choices = ("never", "within", "within", "never")

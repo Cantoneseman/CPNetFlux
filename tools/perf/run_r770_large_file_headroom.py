@@ -14,7 +14,7 @@ DIAGNOSIS_RUN = "2026-12-07-r770-large-file-headroom-02"
 COMPARISON_RUN = "2026-12-07-r770-large-file-headroom-ab"
 RUN = os.environ.get("CPNETFLUX_HEADROOM_RUN", DIAGNOSIS_RUN)
 COLD_THP_RUNS = tuple("2026-12-07-r770-cold-thp-admission-01" + suffix
-                      for suffix in ("", "-tls", "-ab", "-long", "-retry", "-resume", "-tls-resume", "-short", "-short-tls", "-short-egress", "-egress", "-tls-pages", "-tls-profile"))
+                      for suffix in ("", "-tls", "-ab", "-long", "-retry", "-resume", "-tls-resume", "-short", "-short-tls", "-short-egress", "-egress", "-tls-pages", "-tls-profile", "-tls-profile-retry"))
 if RUN not in (*COLD_THP_RUNS, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
                "2026-12-07-r770-large-file-headroom-mtls-02", "2026-12-07-r770-forward-path-02",
                "2026-12-07-r770-forward-path-affinity", "2026-12-07-r770-forward-path-admission",
@@ -207,7 +207,8 @@ def sample(index, arm, sender, initial, source=None, label=None, mode="mmap"):
         if arm != "raw":
             receipt = annual.call(sender, "cp-receipt", label)
             row["sender_receipt"] = receipt
-            annual.validate_cp(result, receipt, mode, sender, receiver, node.SIZE)
+            annual.validate_cp(result, receipt, mode, sender, receiver, node.SIZE,
+                               phase_diagnostic=RUN.endswith(("-tls-profile", "-tls-profile-retry")))
             target = result.get("checked_target") or annual.call(receiver, "sha", mode, label, node.SIZE)
             row["target"] = target
             if (target["bytes"], target["sha256"]) != (source["bytes"], source["sha256"]):
