@@ -133,7 +133,9 @@ def pacing_receipts(log: Path) -> list[dict]:
     assert rows and {row["lane"] for row in rows} == set(range(4)), rows
     for row in rows:
         assert row["rate_bytes_per_second"] == RATE and row["spacing_violations"] == 0, row
-        assert row["wait_backend"] == "timerfd" and row["timer_fd_creates"] == 1, row
+        # The timer is created lazily. Backpressure can enforce spacing without a sleep.
+        assert row["wait_backend"] == "timerfd", row
+        assert row["timer_fd_creates"] == int(row["sleep_calls"] > 0), row
         assert row["timer_arm_calls"] == row["sleep_calls"] and row["timer_read_calls"] >= row["timer_arm_calls"], row
         assert row["frames"] > 1 and row["wire_bytes"] == row["frames"] * (FRAME + 68), row
     return rows

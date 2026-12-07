@@ -231,25 +231,36 @@ def stage_pass(run, rows):
     if run == MATRIX:
         from statistics import median
 
-        return len(rows) == 20 and all(
-            median(row["diagnostic_task_gbps"] for row in rows
-                   if row["sender"] == sender and row["choice"] == "within") >= 40
-            for sender in annual.HOSTS)
+        if len(rows) != 20 or not all(row["network_and_correctness_pass"] for row in rows):
+            return False
+        for sender in annual.HOSTS:
+            controls = [row["diagnostic_task_gbps"] for row in rows
+                        if row["sender"] == sender and row["choice"] == "never"]
+            candidates = [row["diagnostic_task_gbps"] for row in rows
+                          if row["sender"] == sender and row["choice"] == "within"]
+            if (len(controls) != 5 or len(candidates) != 5 or median(candidates) < 40
+                    or median(candidates) <= median(controls)):
+                return False
+        return True
     return bool(rows) and all(row["target_pass"] for row in rows)
 
 
-def verify_prior_stage(run):
+def verify_prior_stage(run, commit):
     path = node.OUT.parent / run / "postflight.json"
-    if not path.is_file() or not json.loads(path.read_text()).get("stage_pass"):
+    if not path.is_file():
         raise RuntimeError("prior required acceptance is incomplete: " + run)
+    postflight = json.loads(path.read_text())
+    if not postflight.get("stage_pass") or postflight.get("commit") != commit:
+        raise RuntimeError("prior acceptance did not pass at the requested commit: " + run)
 
 
 def main(commit):
     if RUN in (MATRIX, LONG):
-        verify_prior_stage(MATRIX if RUN == LONG else ADMISSION)
+        verify_prior_stage(MATRIX if RUN == LONG else ADMISSION, commit)
     annual.argv = argv
     initial = annual.prepare_preflight(commit)
     prepared, cleanup, rows = [], {}, []
+    failure = None
     try:
         assert_idle()
         for host in annual.HOSTS:
@@ -290,6 +301,9 @@ def main(commit):
                     raise RuntimeError("source file was not removed")
             if annual.call(receiver, "irq-inventory") != plan["irq_inventory"]:
                 raise RuntimeError("receiver IRQ affinity changed")
+    except Exception as error:
+        failure = str(error)
+        raise
     finally:
         for host in prepared:
             try:
@@ -301,9 +315,10 @@ def main(commit):
             all(result.get(key) for key in ("payload_removed", "credential_removed",
                                            "listeners_empty", "identity_unchanged"))
             for result in cleanup.values()))
-        annual.record("postflight", {"rows": rows, "cleanup": cleanup,
-                                     "stage_pass": cleanup_pass and stage_pass(RUN, rows)})
-        if not cleanup_pass:
+        annual.record("postflight", {"commit": commit, "rows": rows, "cleanup": cleanup,
+                                     "launch_error": failure,
+                                     "stage_pass": failure is None and cleanup_pass and stage_pass(RUN, rows)})
+        if failure is None and not cleanup_pass:
             raise RuntimeError("cleanup or original endpoint identity gate failed")
 
 
