@@ -1,4 +1,4 @@
-// Same-live-mapping diagnostic of the production writer, not transfer throughput.
+// Local cold and warm diagnostics of the production writer.
 #include "cpnetflux/storage/mapped_file_window.h"
 #include "mapped_window_collapse.h"
 #include <algorithm>
@@ -91,6 +91,7 @@ int main(int argc, char** argv) {
         unsigned workers = 2;
         std::uint64_t frameBytes = 65532;
         bool profile = true;
+        bool remap = false;
         std::string lifecycleMode, initialState = "fresh";
         std::uint64_t cancelAfter = 0;
         for (int i = 1; i < argc; ++i) {
@@ -118,6 +119,9 @@ int main(int argc, char** argv) {
                 require(consumed == value.size() &&
                         (frameBytes == 65532 || frameBytes == 256*1024 || frameBytes == MiB),
                         "frame-bytes must be 65532, 262144 or 1048576");
+            } else if (arg == "--window-revisit") {
+                require(value == "keep" || value == "remap", "window-revisit must be keep or remap");
+                remap = value == "remap";
             } else if (arg == "--profile") {
                 require(value == "on" || value == "off", "profile must be on or off");
                 profile = value == "on";
@@ -133,7 +137,8 @@ int main(int argc, char** argv) {
         rlimit limit{0, 0};
         require(::setrlimit(RLIMIT_CORE, &limit) == 0, "disable payload core dumps");
         if (!lifecycleMode.empty()) {
-            require(bytes <= GiB && !profile, "lifecycle requires <=1GiB and --profile off");
+            require(bytes <= GiB && !profile && !remap,
+                    "lifecycle requires <=1GiB, --profile off and no window remap");
             require(!cancelAfter || lifecycleMode=="collapse", "cancellation requires collapse");
             return cpnetflux::diagnostic::runMappedLifecycleBench(directory,bytes,workers,frameBytes,
                                                                   lifecycleMode,initialState,cancelAfter);
@@ -187,6 +192,7 @@ int main(int argc, char** argv) {
                             work.major += afterUsage.ru_majflt - priorUsage.ru_majflt;
                             addDelta(warm ? row.warm : row.cold, prior, writer.stats().profile);
                             verify(file.fd, offset, windowBytes, buffer, actual);
+                            if (!warm && remap) require(writer.close().isOk(), "close before revisit");
                         }
                         // Final unmap is accounted separately, after both measured writes.
                         require(writer.close().isOk(), "close mapping");
@@ -220,11 +226,12 @@ int main(int argc, char** argv) {
         file.path.clear();
         std::cout.precision(12);
         std::cout << "{\"result\":\"pass\",\"schema\":\"cpnetflux_mapped_cost_bench_v1\","
-          "\"scope\":\"diagnostic,not transfer; actual MappedFileWindow; cold sparse write then same-live-mapping overwrite;"
+          "\"scope\":\"local actual MappedFileWindow; cold sparse write then resident-window overwrite;"
           " pread verifies both phases outside copy brackets; lifecycle unmap separately; profile overhead and verification charged to whole process\","
           "\"cpu_clock\":\"CLOCK_THREAD_CPUTIME_ID\",\"fault_scope\":\"RUSAGE_THREAD_copy_brackets\","
           "\"bytes_per_phase\":" << bytes << ",\"workers\":" << workers << ",\"frame_bytes\":" << frameBytes
           << ",\"profile_enabled\":" << (profile ? "true" : "false")
+          << ",\"window_revisit\":\"" << (remap ? "remap" : "keep") << "\""
           << ",\"work_cpu_clock\":\"RUSAGE_THREAD ru_utime+ru_stime\""
           << ",\"work_fault_scope\":\"RUSAGE_THREAD outer window-write brackets\""
           << ",\"work_scope\":\"outer per-window write brackets; summed worker wall intervals overlap; verification excluded; optional per-write profile overhead included\""

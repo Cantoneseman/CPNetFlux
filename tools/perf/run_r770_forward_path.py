@@ -14,8 +14,10 @@ DIAG = "2026-12-07-r770-forward-path-02"
 AFFINITY = "2026-12-07-r770-forward-path-affinity"
 ADMISSION = "2026-12-07-r770-forward-path-admission"
 IRQ_OVERLAP = "2026-12-07-r770-rx-irq-overlap-01"
+IRQ_RECEIPT = "2026-12-07-r770-rx-irq-overlap-01-receipt"
+IRQ_RUNS = (IRQ_OVERLAP, IRQ_RECEIPT)
 RUN = os.environ.get("CPNETFLUX_FORWARD_RUN", DIAG)
-if RUN not in (DIAG, AFFINITY, ADMISSION, IRQ_OVERLAP):
+if RUN not in (DIAG, AFFINITY, ADMISSION, *IRQ_RUNS):
     raise ValueError("unknown forward-path run")
 os.environ["CPNETFLUX_HEADROOM_RUN"] = RUN
 
@@ -81,7 +83,7 @@ def inventory():
 
 
 def irq_plan():
-    if RUN != IRQ_OVERLAP or node.HOST != 2:
+    if RUN not in IRQ_RUNS or node.HOST != 2:
         raise ValueError("source plan belongs to the R2 overlap receiver")
     from generate_cpnetflux_tcp_source_plan import generate
 
@@ -148,11 +150,14 @@ def owned_threads(receipt):
                         "run_ns": int(sched[0]), "runqueue_ns": int(sched[1]),
                         "wait_channel": text(thread / "wchan", ""),
                     })
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     continue
-            proc.update(rx.baseline.proc_info(int(process.name)))
+            try:
+                proc.update(rx.baseline.proc_info(int(process.name)))
+            except (FileNotFoundError, ProcessLookupError):
+                continue
             processes.append(proc)
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         pass
     return processes
 
@@ -228,7 +233,7 @@ def client(label, peer):
         if node.HOST != 2 or RUN not in (AFFINITY, ADMISSION):
             raise ValueError("unexpected receiver affinity sample")
         args = ["taskset", "-c", "4,6,8,12,14,16,20,24", *args]
-    if RUN == IRQ_OVERLAP:
+    if RUN in IRQ_RUNS:
         if node.HOST != 2 or not any(label in pair for pair in IRQ_CAUSAL_CASES):
             raise ValueError("unexpected RX IRQ overlap sample")
         args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
@@ -288,9 +293,10 @@ def main(commit):
                     samples[label] = headroom.sample(0, "raw", sender, initial, label=label)
                     print(label, json.dumps(samples[label]), flush=True)
             cases = ((1, ("r1-v3-cold",)), (2, ("r2-v3-cold",)))
-        elif RUN == IRQ_OVERLAP:
+        elif RUN in IRQ_RUNS:
             annual.record("receiver-source-plan", annual.call(2, "irq-plan"))
-            cases = ((1, tuple(label for pair in IRQ_CAUSAL_CASES for label in pair)),)
+            pairs = IRQ_CAUSAL_CASES if RUN == IRQ_OVERLAP else IRQ_CAUSAL_CASES[:1]
+            cases = ((1, tuple(label for pair in pairs for label in pair)),)
         elif RUN == AFFINITY:
             cases = ((1, ("r1-unpinned-cold", "r1-pinned-cold")),)
         else:
@@ -318,7 +324,7 @@ def main(commit):
             except Exception as exc:
                 cleanup[host] = {"error": str(exc)}
         annual.record("postflight", {"rows": samples, "cleanup": cleanup})
-        if RUN == IRQ_OVERLAP:
+        if RUN in IRQ_RUNS:
             after = annual.call(2, "inventory")
             annual.record("receiver-inventory-after", after)
             if after["irqs"] != inventories[2]["irqs"]:

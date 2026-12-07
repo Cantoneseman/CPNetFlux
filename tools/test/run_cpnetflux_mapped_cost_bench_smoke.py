@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix='cpnetflux-mapped-cost-test-', dir='/dev
     for extra in (['--workers','0'], ['--workers','5'], ['--bytes',str(9*1024**3)],
                   ['--bytes','123'], ['--bytes','64x'], ['--unknown','1'],
                   ['--frame-bytes','65536'], ['--frame-bytes','-1'],
-                  ['--frame-bytes','64x'], ['--profile','invalid']):
+                  ['--frame-bytes','64x'], ['--profile','invalid'], ['--window-revisit','bad']):
         done = subprocess.run(command+extra, capture_output=True, text=True, timeout=10)
         assert done.returncode != 0, extra
         assert not list(Path(path).iterdir()), extra
@@ -57,4 +57,15 @@ with tempfile.TemporaryDirectory(prefix='cpnetflux-mapped-cost-test-', dir='/dev
             assert row['cold_work']['minor_faults']>0
             assert row['verified_phases']==2 and row['payload_removed']
             assert not list(Path(path).iterdir())
-print(json.dumps({'result':'pass','valid_runs':8,'invalid_runs':10,'payload_removed':True}))
+    size = 64*1024**2
+    done = subprocess.run(command+['--bytes',str(size),'--workers','1',
+                                   '--frame-bytes',str(256*1024),'--window-revisit','remap'],
+                          capture_output=True,text=True,timeout=30)
+    assert done.returncode == 0, done.stdout+done.stderr
+    row = json.loads(done.stdout)
+    assert row['window_revisit']=='remap' and row['verified_phases']==2
+    assert row['map_calls']==row['unmap_calls']==2
+    assert row['cold_work']['write_bytes']==row['warm_work']['write_bytes']==size
+    assert row['warm_work']['minor_faults']>0 and row['warm_work']['major_faults']==0
+    assert row['payload_removed'] and not list(Path(path).iterdir())
+print(json.dumps({'result':'pass','valid_runs':9,'invalid_runs':11,'payload_removed':True}))
