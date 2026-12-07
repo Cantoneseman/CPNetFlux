@@ -24,9 +24,9 @@ from generate_cpnetflux_tcp_source_plan import generate
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
 FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES, TLS_PROFILE, TLS_PROFILE_RETRY = headroom.COLD_THP_RUNS
-TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, TLS_SMOOTHING, STEADY_RECHECK = headroom.TAIL_RUNS
+TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, TLS_SMOOTHING, STEADY_RECHECK, WINDOW_AB = headroom.TAIL_RUNS
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
-TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK)
+TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, WINDOW_AB)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
 TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, TLS_SMOOTHING, *PROFILE_RUNS)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
@@ -34,8 +34,8 @@ SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61354)}
 node.IS_COMFORT = RUN in TLS_RUNS
-POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size", "startup": "within_size", "tlscontrol": "within_size"}
-LEAN_RECEIVER_CHOICES = ("startup", "tlscontrol")
+POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size", "startup": "within_size", "tlscontrol": "within_size", "window": "within_size"}
+LEAN_RECEIVER_CHOICES = ("startup", "tlscontrol", "window")
 QUEUES = (2, 3, 4, 5)
 CORES = {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)}
 
@@ -102,6 +102,8 @@ def profile_env(env):
 
 def client_command(mode, label, peer):
     args, env = headroom.client_args(mode, label, peer)
+    if RUN == WINDOW_AB and label.split("-")[-2] == "window":
+        env["CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES"] = "2097152"
     args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
     args = ["/usr/bin/taskset", "-c", ",".join(map(str, CORES[node.HOST])), *args]
     if RUN in (*PROFILE_RUNS, STEADY_PROFILE):
@@ -209,7 +211,7 @@ def node_main(action, *args):
             if RUN == TLS_SMOOTHING:
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = (
                     "layered-tls-2000000000" if choice == "startup" else "off")
-            elif choice in ("egress", "startup"):
+            elif choice in ("egress", "startup", "window"):
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = "layered-2000000000"
             if RUN == STEADY_PROFILE:
                 env["CPNETFLUX_V3_PROTOCOL_TRACE"] = "1"
@@ -274,7 +276,10 @@ def assert_idle():
 
 def execute_sample(label, mode, sender, before, source, plan):
     size = node.SIZE
-    result = headroom.sample(0, "baseline", sender, before, source, label, mode=mode)
+    window_candidate = RUN == WINDOW_AB and label.split("-")[-2] == "window"
+    effective_buffer = 4194304 if window_candidate else 2097152
+    result = headroom.sample(0, "baseline", sender, before, source, label, mode=mode,
+                             mmap_receive_buffer_bytes=effective_buffer)
     row_path = node.OUT / (label + ".json")
     row = json.loads(row_path.read_text())
     flows = row.get("receiver_rss", {}).get("flows", [])
@@ -298,14 +303,15 @@ def execute_sample(label, mode, sender, before, source, plan):
             "checksum_algorithm": "crc32c", "data_frame_logical_bytes": 262144,
             "recovery_attempts_used": 0}.items()):
         errors.append("checksum, DATA, or recovery summary mismatch")
-    if RUN == TLS_SMOOTHING:
+    if RUN in (TLS_SMOOTHING, WINDOW_AB):
         pacing = row.get("sender_receipt", {}).get("kernel_pacing", [])
-        if label.split("-")[-2] == "startup":
+        if RUN == WINDOW_AB or label.split("-")[-2] == "startup":
             if len(pacing) != 4 or {item["lane"] for item in pacing} != set(range(4)) or any(
-                    not (item["enabled"] and item["application_pacer_enabled"] and item["tls_enabled"])
+                    not (item["enabled"] and item["application_pacer_enabled"])
+                    or item["tls_enabled"] != (RUN == TLS_SMOOTHING)
                     or item["requested_bytes_per_second"] != 2_000_000_000
                     or item["effective_ceiling_bytes_per_second"] != 2_000_000_000 for item in pacing):
-                errors.append("four layered TLS socket ceilings not verified")
+                errors.append("four layered TCP socket ceilings not verified")
         elif pacing:
             errors.append("unexpected kernel pacing in TLS control")
     result = dict(result, mode=mode, acceptance_errors=errors,
@@ -344,6 +350,10 @@ def stage_pass(run, rows):
         return len(rows) == 8 and all(
             sum(row["sender"] == sender and row["choice"] == "startup" and row["target_pass"]
                 for row in rows) == 3 for sender in annual.HOSTS)
+    if run == WINDOW_AB:
+        return len(rows) == 8 and all(
+            sum(row["sender"] == sender and row["choice"] == "window" and row["target_pass"]
+                for row in rows) == 2 for sender in annual.HOSTS)
     if run == STEADY_RECHECK:
         return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
                 and all(row["target_pass"] for row in rows))
@@ -436,6 +446,8 @@ def main(commit):
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
             elif RUN in (TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK):
                 choices = ("startup",)
+            elif RUN == WINDOW_AB:
+                choices = ("startup", "window", "window", "startup")
             elif RUN == TLS_SMOOTHING:
                 choices = ("startup", "tlscontrol", "startup", "startup")
             elif RUN == TAIL_TLS:
@@ -454,6 +466,8 @@ def main(commit):
                     rows.append(dict(row, choice=choice))
                     if row.get("cleanup") != "pass":
                         raise RuntimeError("owned receiver or service failed to clean up")
+                    if RUN == WINDOW_AB and (not row.get("completed") or row["acceptance_errors"]):
+                        raise RuntimeError("8 GiB window sample integrity or configuration rejected")
                     if RUN in (MATRIX, LONG) and not row["network_and_correctness_pass"]:
                         raise RuntimeError("formal strict network or correctness gate rejected")
             finally:

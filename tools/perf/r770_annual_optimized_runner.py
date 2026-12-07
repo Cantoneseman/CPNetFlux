@@ -351,7 +351,8 @@ def validate_grid(result, receipts, mode, sender, target, size):
         raise ValueError("unexpected protection or missing clear mode acknowledgement")
 
 
-def validate_cp(row, receipt, mode, sender, receiver, size, service_receipt=None, *, phase_diagnostic=False):
+def validate_cp(row, receipt, mode, sender, receiver, size, service_receipt=None, *,
+                phase_diagnostic=False, mmap_receive_buffer_bytes=2097152):
     s=row["summary"]
     tls=mode=="tls"
     fields = {"result":"pass","bytes_transferred":size,"completed_files":1,"failed_files":0,
@@ -368,7 +369,7 @@ def validate_cp(row, receipt, mode, sender, receiver, size, service_receipt=None
         raise ValueError("missing CPNetFlux server channel/auth terminal")
     if receipt["events"].count("tls_handshake_success")!=(4 if tls else 0):
         raise ValueError("unexpected server TLS mode")
-    if mode == "mmap" and (any(x["tcp_receive_buffer_bytes"]!=2097152 for x in lanes) or
+    if mode == "mmap" and (any(x["tcp_receive_buffer_bytes"] != mmap_receive_buffer_bytes for x in lanes) or
             s["receiver_policy"]["range_checkpoint_batch_chunks_effective"]!=16 or
             s["receiver_policy"]["final_verify_policy_effective"]!="verified_chunks"):
         raise ValueError("mmap receiver parameters differ")

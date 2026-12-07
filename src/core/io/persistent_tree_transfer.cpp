@@ -2563,11 +2563,17 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     if (!directMmapReceive.isOk()) return directMmapReceive.status();
     const char* receiveBuffer = std::getenv("CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES");
     const std::string_view receiveBufferMode = receiveBuffer ? receiveBuffer : "off";
-    if (receiveBufferMode != "off" && receiveBufferMode != "1048576")
-        return Status::invalidArgument("CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES must be off or 1048576");
-    if (receiveBufferMode != "off" && channelCount > 4)
+    std::uint32_t receiveBufferBytes = 0;
+    if (receiveBufferMode == "1048576")
+        receiveBufferBytes = 1048576;
+    else if (receiveBufferMode == "2097152" && channelCount == 4)
+        receiveBufferBytes = 2097152;
+    else if (receiveBufferMode != "off")
+        return Status::invalidArgument(
+            "CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES must be off, 1048576, or 2097152 with four TCP lanes");
+    if (receiveBufferBytes != 0 && channelCount > 4)
         return Status::invalidArgument("bounded TCP receive buffer supports at most four lanes");
-    const auto buffered = socket->configureTcpReceiveBuffer(receiveBufferMode == "off" ? 0 : 1048576);
+    const auto buffered = socket->configureTcpReceiveBuffer(receiveBufferBytes);
     if (!buffered.isOk()) return buffered;
     const auto* exactRead = std::getenv("CPNETFLUX_TCP_EXACT_READ");
     const std::string_view exactReadMode = exactRead ? exactRead : "off";
