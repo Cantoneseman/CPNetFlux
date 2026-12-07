@@ -48,11 +48,15 @@ trial() {
         "$bench" --directory "$mp" --bytes 2147483648 --workers 4 --frame-bytes 262144
         --profile off --cold-only on --cold-writer "$writer" --external-sha256 on)
     if [[ "$evidence" == trace ]]; then
+        # Verified against this R770 kernel BTF and headers (folio arguments, PG_head and order).
         local quoted
         printf -v quoted '%q ' "${command[@]}"
         timeout --signal=INT --kill-after=4 35 bpftrace -q -c "$quoted" -e \
-            'tracepoint:filemap:mm_filemap_add_to_page_cache /comm == "cpnetflux-mappe"/ {
-                @folio[args.s_dev, args.i_ino, args.order] = count();
+            'kprobe:shmem_add_to_page_cache /comm == "cpnetflux-mappe"/ {
+                $folio = (struct folio *)arg0;
+                $inode = ((struct address_space *)arg1)->host;
+                $order = ($folio->flags.f & 64) ? ($folio->_flags_1 & 255) : 0;
+                @folio[$inode->i_sb->s_dev, $inode->i_ino, $order] = count();
             }' 2>&1 | record "$out/$label.txt"
     else
         timeout --kill-after=3 30 "${command[@]}" | record "$out/$label.txt"
@@ -93,8 +97,12 @@ for path in sorted(out.glob('*.txt')):
         import json
         record = next(json.loads(line) for line in path.read_text().splitlines()
                       if line.startswith('{"result":'))
-        if not re.search(rf'^@folio\[{record["device"]}, {record["inode"]}, \d+\]:',
-                         path.read_text(), re.MULTILINE):
-            raise SystemExit(f'Missing folio trace for target: {path.name}')
+        # Linux dev_t in the kernel uses a 20-bit minor; stat uses userspace encoding.
+        import os
+        kernel_dev = os.major(record["device"]) << 20 | os.minor(record["device"])
+        folios = re.findall(rf'^@folio\[{kernel_dev}, {record["inode"]}, (\d+)\]: (\d+)',
+                            path.read_text(), re.MULTILINE)
+        if sum((4096 << int(order)) * int(count) for order, count in folios) != record["bytes"]:
+            raise SystemExit(f'Incorrect folio coverage for target: {path.name} {folios}')
     print(path.name, values[0])
 PY
