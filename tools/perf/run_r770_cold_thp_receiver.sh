@@ -14,14 +14,15 @@ run=$8
 started=$9
 owner_uid=$(id -u Su)
 owner_gid=$(id -g Su)
-[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume)?$ ]]
-[[ "$label" =~ ^r[12]-[0-9]{2}-(never|within)-baseline$ ]]
+[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls)?$ ]]
+[[ "$label" =~ ^r[12]-[0-9]{2}-(never|within|unphased)-baseline$ ]]
 [[ "$slot" == "/dev/shm/cpnetflux-s0-$run/$label" ]]
 [[ $(realpath -e "$slot") == "$slot" && $(stat -c '%u' "$slot") == "$owner_uid" ]]
 [[ $(stat -c '%a' "$slot") == 700 && -z $(ls -A "$slot") ]]
 [[ "$policy" == never || "$policy" == within_size ]]
-[[ "$bytes" == 5368709120 || "$bytes" == 8589934592 ]]
-[[ "$mode" == mmap && "$peer" =~ ^[12]$ && "$started" =~ ^[0-9]+$ ]]
+[[ "$bytes" == 1073741824 || "$bytes" == 5368709120 || "$bytes" == 8589934592 ]]
+[[ "$mode" == mmap || ( "$mode" == tls && "$run" == *-short-tls ) ]]
+[[ "$peer" =~ ^[12]$ && "$started" =~ ^[0-9]+$ ]]
 [[ "$(readlink /proc/self/ns/mnt)" != "$host_ns" ]]
 [[ "$(findmnt -no PROPAGATION --target "$slot")" == private ]]
 [[ $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) -ge $((12 * 1024 * 1024 + bytes / 1024 + 524288)) ]]

@@ -18,12 +18,14 @@ from generate_cpnetflux_tcp_source_plan import generate
 
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
-FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME = headroom.COLD_THP_RUNS
-TLS_RUNS = (TLS, TLS_RESUME)
+FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS = headroom.COLD_THP_RUNS
+TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS)
+SHORT_RUNS = (SHORT, SHORT_TLS)
+SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61354)}
 node.IS_COMFORT = RUN in TLS_RUNS
-POLICIES = {"never": "never", "within": "within_size"}
+POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size"}
 QUEUES = (2, 3, 4, 5)
 CORES = {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)}
 
@@ -109,7 +111,7 @@ def receiver_in_namespace(mode, label, peer, mount_options, started):
 
 
 def receive(mode, label, peer):
-    if RUN in TLS_RUNS:
+    if RUN in SHARED_MOUNT_RUNS:
         return result_client(mode, label, peer)
     slot = node.slot(label)
     if not slot.is_dir() or any(slot.iterdir()) or slot.is_mount():
@@ -138,6 +140,17 @@ def node_main(action, *args):
         node.emit(prepare_plan())
     elif action == "irq-inventory":
         node.emit(forward.inventory()["irqs"])
+    elif action == "service" and RUN == SHORT:
+        original = forward.profile_env
+
+        def service_env(mode, role=None):
+            env = original(mode, role)
+            env["CPNETFLUX_EXPERIMENTAL_SENDER_PHASE"] = (
+                "off" if args[1].split("-")[-2] == "unphased" else "staggered")
+            return env
+
+        node.env = service_env
+        return headroom.node_main(action, args)
     elif action == "cp-client":
         node.emit(receive(*args))
     elif action == "ns-client":
@@ -146,7 +159,7 @@ def node_main(action, *args):
         return node.run_socket_watcher(args[0], forward.host_sampler(args[0]), SCOPED_PORTS)
     elif action == "sha":
         mode, label, _ = args
-        if RUN in TLS_RUNS:
+        if RUN in SHARED_MOUNT_RUNS:
             node.emit(validate_target(mode, label))
         else:
             raise ValueError("readback occurs inside the private mount")
@@ -213,7 +226,7 @@ def execute_sample(label, mode, sender, before, source, plan):
         errors.append("external direct-link TCP observed during sample")
     if row.get("target", {}).get("verified_chunks") != size // 2**20:
         errors.append("verified chunk total did not match payload")
-    if RUN not in TLS_RUNS and not row.get("result", {}).get("mount_cleanup"):
+    if RUN not in SHARED_MOUNT_RUNS and not row.get("result", {}).get("mount_cleanup"):
         errors.append("private mount cleanup receipt missing")
     if any(summary.get(key) != value for key, value in {
             "checksum_algorithm": "crc32c", "data_frame_logical_bytes": 262144,
@@ -230,6 +243,8 @@ def execute_sample(label, mode, sender, before, source, plan):
 
 
 def stage_pass(run, rows):
+    if run in SHORT_RUNS:
+        return False
     if run in ADMISSION_RUNS:
         if len(rows) != 2 or not all(row["network_and_correctness_pass"] for row in rows):
             return False
@@ -276,7 +291,7 @@ def main(commit):
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
         if RUN in TLS_RUNS:
             tls_credentials()
-        directions = (1,) if RUN in ADMISSION_RUNS else (1, 2)
+        directions = (1,) if RUN in (*ADMISSION_RUNS, SHORT) else (1, 2)
         for sender in directions:
             receiver = 3 - sender
             plan = annual.call(receiver, "rss-plan")
@@ -287,6 +302,10 @@ def main(commit):
                 raise RuntimeError("source and memory preflight failed")
             if RUN in ADMISSION_RUNS:
                 choices = ("never", "within")
+            elif RUN == SHORT:
+                choices = ("never", "within", "unphased", "unphased", "within", "never")
+            elif RUN == SHORT_TLS:
+                choices = ("never", "within", "within", "never")
             elif RUN in TLS_RUNS:
                 choices = ("tls", "tls", "tls")
             elif RUN == MATRIX:

@@ -1637,7 +1637,11 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 (unsigned long long)s.effectiveBytesPerSecond, s.enabled ? "true" : "false");
         }
     } kernelReceipt{kernelPaced, channelIndex, socket};
-    const auto pacingPhase = paced
+    const char* phaseValue = std::getenv("CPNETFLUX_EXPERIMENTAL_SENDER_PHASE");
+    const std::string_view phase = phaseValue ? phaseValue : "staggered";
+    if (phase != "staggered" && phase != "off")
+        return Status::invalidArgument("experimental sender phase must be staggered or off");
+    const auto pacingPhase = paced && phase == "staggered"
         ? detail::SenderPacer::lanePhaseOffset(channelIndex, channelCount)
         : detail::SenderPacer::Clock::duration::zero();
     detail::SenderPacer pacer(paced ? detail::SenderPacer::kRate : 0, pacingPhase,
