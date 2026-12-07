@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+from r770_timed_client import run_observed_client as supervise_client
 import sys
 import time
 
@@ -198,22 +199,7 @@ def host_sampler(label):
 
 
 def run_observed_client(args, env, label):
-    # The timeout parent lets the sampler use the same owned-PID logic as the server.
-    import resource
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    start = time.monotonic()
-    with subprocess.Popen(["timeout", "--kill-after=4", "55s", *args], env=env,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
-        identity = rx.baseline.proc_info(process.pid)
-        (node.OUT / (label + ".client-pid.json")).write_text(json.dumps(
-            {"pid": process.pid, "start": identity["start_ticks"]}))
-        stdout, stderr = process.communicate()
-        code = process.returncode
-    seconds = time.monotonic() - start
-    after = resource.getrusage(resource.RUSAGE_CHILDREN)
-    (node.OUT / (label + ".client.log")).write_text(stdout + "\n" + stderr)
-    return stdout, {"seconds": seconds, "returncode": code, "command": args,
-                    "controller_cpu": rx.cpu_usage(before, after)}
+    return supervise_client(args, env, label, node.OUT)
 
 
 def perf_client(args, env, label):

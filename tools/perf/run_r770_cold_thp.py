@@ -11,6 +11,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from statistics import median
+
+from r770_timed_client import collect_summary
+
+SUPERVISOR_ENTERED_NS = time.monotonic_ns()
 
 os.environ["CPNETFLUX_HEADROOM_RUN"] = os.environ["CPNETFLUX_COLD_THP_RUN"]
 import run_r770_forward_path as forward
@@ -19,14 +24,16 @@ from generate_cpnetflux_tcp_source_plan import generate
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
 FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES, TLS_PROFILE, TLS_PROFILE_RETRY = headroom.COLD_THP_RUNS
+TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS = headroom.TAIL_RUNS
+TAIL_CLEAR = (TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
-TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, *PROFILE_RUNS)
+TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, *PROFILE_RUNS)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
 SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61354)}
 node.IS_COMFORT = RUN in TLS_RUNS
-POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size"}
+POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size", "startup": "within_size"}
 QUEUES = (2, 3, 4, 5)
 CORES = {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)}
 
@@ -91,14 +98,22 @@ def profile_env(env):
     return env
 
 
-def result_client(mode, label, peer):
+def client_command(mode, label, peer):
     args, env = headroom.client_args(mode, label, peer)
     args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
     args = ["/usr/bin/taskset", "-c", ",".join(map(str, CORES[node.HOST])), *args]
     if RUN in PROFILE_RUNS:
         args[args.index("--phase-timing") + 1] = "on"
         profile_env(env)
+    return args, env
+
+
+def result_client(mode, label, peer, started=None):
+    args, env = client_command(mode, label, peer)
     _, result = forward.run_observed_client(args, env, label)
+    if started is not None:
+        result["supervisor_entered_ns"] = SUPERVISOR_ENTERED_NS
+        return collect_summary(result, label, node.OUT, int(started))
     summary = node.OUT / (label + ".summary.json")
     result["summary"] = json.loads(summary.read_text()) if summary.is_file() else {}
     return result
@@ -112,9 +127,12 @@ def validate_target(mode, label):
 
 
 def receiver_in_namespace(mode, label, peer, mount_options, started):
-    result = result_client(mode, label, peer)
-    result["client_seconds"] = result["seconds"]
-    result["seconds"] = (time.monotonic_ns() - int(started)) / 1e9
+    if label.endswith("-startup-baseline"):
+        timed = node.OUT / (label + ".timed.json")
+        result = json.loads(timed.read_text())
+        timed.unlink()
+    else:
+        result = result_client(mode, label, peer, started)
     result["mount_options"] = mount_options
     if result["returncode"] == 0:
         result["checked_target"] = validate_target(mode, label)
@@ -130,7 +148,15 @@ def receive(mode, label, peer):
     policy = POLICIES[label.split("-")[-2]]
     namespace = os.readlink("/proc/self/ns/mnt")
     script = Path(__file__).with_name("run_r770_cold_thp_receiver.sh")
+    anchor_wall = time.time_ns()
     started = time.monotonic_ns()
+    launch = None
+    if label.endswith("-startup-baseline"):
+        args, env = client_command(mode, label, peer)
+        launch = node.OUT / (label + ".launch.json")
+        with launch.open("x") as stream:
+            overrides = {key: value for key, value in env.items() if key.startswith("CPNETFLUX_")}
+            json.dump({"args": args, "env": overrides, "started_ns": started}, stream)
     command = ["/usr/bin/sudo", "-n", "--", "/usr/bin/unshare", "--mount",
                "--propagation", "private", "/usr/bin/bash", str(script),
                str(slot), namespace, policy, str(node.SIZE), mode, label, peer,
@@ -140,12 +166,24 @@ def receive(mode, label, peer):
         command[3:3] = ["/usr/bin/perf", "record", "-e", "cycles", "-F", "797",
                         "--call-graph", "dwarf,8192", "--no-buildid-cache",
                         "-o", str(perf_data), "--"]
-    proc = subprocess.run(command, capture_output=True, text=True, timeout=85)
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, timeout=85)
+    finally:
+        if launch:
+            launch.unlink(missing_ok=True)
+            (node.OUT / (label + ".timed.json")).unlink(missing_ok=True)
     (node.OUT / (label + ".mount.log")).write_text(proc.stderr)
     proc.check_returncode()
     if any(slot.iterdir()) or slot.is_mount():
         raise RuntimeError("private receiver slot was not cleared")
     result = json.loads(proc.stdout)
+    if RUN in headroom.TAIL_RUNS:
+        marks = dict(re.findall(r"^stamp_(\w+)=([0-9.]+)$", proc.stderr, re.MULTILINE))
+        result["startup_trace"] = {
+            "outer_started_ns": started, "outer_wall_ns": anchor_wall,
+            "shell_wall_us": {key: int(value.replace(".", "")) for key, value in marks.items()},
+            "runner_loaded_or_lean_entered_ns": result["supervisor_entered_ns"],
+        }
     result["mount_cleanup"] = True
     return result
 
@@ -157,14 +195,14 @@ def node_main(action, *args):
         node.emit(prepare_plan())
     elif action == "irq-inventory":
         node.emit(forward.inventory()["irqs"])
-    elif action == "service" and RUN in (SHORT, SHORT_EGRESS, EGRESS, *PROFILE_RUNS):
+    elif action == "service" and RUN in (SHORT, SHORT_EGRESS, EGRESS, *TAIL_CLEAR, *PROFILE_RUNS):
         original = forward.profile_env
 
         def service_env(mode, role=None):
             env = original(mode, role)
             env["CPNETFLUX_EXPERIMENTAL_SENDER_PHASE"] = (
                 "off" if args[1].split("-")[-2] == "unphased" else "staggered")
-            if args[1].split("-")[-2] == "egress":
+            if args[1].split("-")[-2] in ("egress", "startup"):
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = "layered-2000000000"
             return profile_env(env) if RUN in PROFILE_RUNS else env
 
@@ -262,6 +300,27 @@ def execute_sample(label, mode, sender, before, source, plan):
 
 
 def stage_pass(run, rows):
+    if run == TAIL_ADMISSION:
+        candidates = [row for row in rows if row["choice"] == "startup"]
+        controls = [row["diagnostic_task_gbps"] for row in rows
+                    if row["choice"] == "egress" and row["network_and_correctness_pass"]]
+        if len(rows) != 4 or len(candidates) != 2 or not all(
+                row["network_and_correctness_pass"] for row in candidates):
+            return False
+        speed = median(row["diagnostic_task_gbps"] for row in candidates)
+        return speed >= (39.5 if controls else 40) and (not controls or speed > median(controls))
+    if run == TAIL_MATRIX:
+        if len(rows) != 20:
+            return False
+        for host in annual.HOSTS:
+            candidates = [row for row in rows if row["sender"] == host and row["choice"] == "startup"]
+            if len(candidates) != 5 or not all(row["network_and_correctness_pass"] for row in candidates):
+                return False
+            if median(row["diagnostic_task_gbps"] for row in candidates) < 40:
+                return False
+        return True
+    if run == TAIL_TLS:
+        return len(rows) == 6 and all(row["target_pass"] for row in rows)
     if run in SHORT_RUNS:
         return False
     if run == TLS_PAGES:
@@ -314,6 +373,8 @@ def verify_prior_stage(run, commit):
 
 
 def main(commit):
+    if RUN in (TAIL_MATRIX, TAIL_STEADY):
+        verify_prior_stage(TAIL_ADMISSION if RUN == TAIL_MATRIX else TAIL_MATRIX, commit)
     if RUN in (MATRIX, LONG):
         verify_prior_stage(MATRIX if RUN == LONG else ADMISSION, commit)
     annual.argv = argv
@@ -328,7 +389,7 @@ def main(commit):
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
         if RUN in TLS_RUNS:
             tls_credentials()
-        directions = (1,) if RUN in (*ADMISSION_RUNS, SHORT, SHORT_EGRESS, EGRESS) else (1, 2)
+        directions = (1,) if RUN in (*ADMISSION_RUNS, SHORT, SHORT_EGRESS, EGRESS, TAIL_ADMISSION) else (1, 2)
         for sender in directions:
             receiver = 3 - sender
             plan = annual.call(receiver, "rss-plan")
@@ -347,6 +408,14 @@ def main(commit):
                 choices = ("never", "within")
             elif RUN in (SHORT_TLS, TLS_PAGES):
                 choices = ("never", "within", "within", "never")
+            elif RUN == TAIL_ADMISSION:
+                choices = ("egress", "startup", "startup", "egress")
+            elif RUN == TAIL_MATRIX:
+                choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
+            elif RUN == TAIL_STEADY:
+                choices = ("startup",)
+            elif RUN == TAIL_TLS:
+                choices = ("startup",) * 3
             elif RUN in TLS_RUNS:
                 choices = ("tls", "tls", "tls")
             elif RUN == MATRIX:
