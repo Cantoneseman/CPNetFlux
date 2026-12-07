@@ -3457,8 +3457,9 @@ common::Status runOnlineTreeUploadClient(const config::TreeTransferOptions& inpu
     transfer.checksumAlgorithm = options.checksumAlgorithm;
     transfer.checksumBackend = options.checksumBackend;
     transfer.fileIo = options.fileIo;
+    const PersistentDirectoryTransfer directories;
     auto sent = sendPersistentTree(&data, options.sourceDir, {}, &stats, receipt, window,
-        0, 1, &leases, &transfer, false, 0, {}, nullptr, next);
+        0, 1, &leases, &transfer, false, 0, {}, &directories, next);
     if (!sent.isOk()) return sent;
     data = FramedDataSocket{};
     const auto waiting = Clock::now();
