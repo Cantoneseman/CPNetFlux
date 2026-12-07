@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Verify V3 site binding with real control and data TLS on loopback."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import json
 from pathlib import Path
 import re
 import socket
@@ -25,6 +27,9 @@ def run(build, work):
     payload = bytes(range(256)) * 4096
     (root / "inbox").mkdir()
     (root / "inbox" / "data.bin").write_bytes(payload)
+    archive_payload = payload[::-1]
+    (root / "archive").mkdir()
+    (root / "archive" / "data.bin").write_bytes(archive_payload)
     site_dir = work / "site"
     site_dir.mkdir(mode=0o700)
     (site_dir / ".lock").touch(mode=0o600)
@@ -33,7 +38,8 @@ def run(build, work):
     revision = "1" * 32
     expiry = int(time.time()) + 180
     records = (f"peer {pin} {expiry}\n"
-               f'grant {pin} {expiry} download inbox {revision} 0 "{root / "inbox"}"\n')
+               f'grant {pin} {expiry} download inbox {revision} 0 "{root / "inbox"}"\n'
+               f'grant {pin} {expiry} download archive {"2" * 32} 0 "{root / "archive"}"\n')
     def set_policy(contents):
         pending = site_dir / "pending-policy"
         pending.touch(mode=0o600)
@@ -102,18 +108,34 @@ def run(build, work):
                     data.sendall(c_proof)
                     assert command(c, "XDIR PUT inbox") == 550
 
-                dest = work / "received"
-                result = subprocess.run([
-                    str(build / "cpnetflux-tree-download-client"), "--host", "127.0.0.1",
-                    "--local-bind-address", "127.0.0.1", "--port", str(port), "--source-dir", "inbox",
-                    "--dest-dir", str(dest), "--tls-mode", "required", "--tls-ca-file", str(ca),
-                    "--tls-server-name", "localhost", "--tls-peer-spki-sha256", fingerprint(server_cert),
-                    "--tls-cert-file", str(client_cert), "--tls-key-file", str(client_key),
-                    "--data-tls-mode", "required", "--site-managed", "on", "--site-data-port-base", "20200",
-                    "--transfer-timeout-ms", "5000",
-                ], capture_output=True, text=True, timeout=12)
-                assert result.returncode == 0, result.stderr + result.stdout
-                assert (dest / "data.bin").read_bytes() == payload
+                server_pin = fingerprint(server_cert)
+
+                def download(alias, expected):
+                    dest = work / f"received-{alias}"
+                    receipt = work / f"{alias}.summary.json"
+                    result = subprocess.run([
+                        str(build / "cpnetflux-tree-download-client"), "--host", "127.0.0.1",
+                        "--local-bind-address", "127.0.0.1", "--port", str(port), "--source-dir", alias,
+                        "--dest-dir", str(dest), "--tls-mode", "required", "--tls-ca-file", str(ca),
+                        "--tls-server-name", "localhost", "--tls-peer-spki-sha256", server_pin,
+                        "--tls-cert-file", str(client_cert), "--tls-key-file", str(client_key),
+                        "--data-tls-mode", "required", "--site-managed", "on",
+                        "--site-data-port-base", "20200", "--summary-json", str(receipt),
+                        "--transfer-timeout-ms", "5000",
+                    ], capture_output=True, text=True, timeout=12)
+                    assert result.returncode == 0, result.stderr + result.stdout
+                    summary = json.loads(receipt.read_text())
+                    assert summary["result"] == "pass", summary
+                    assert summary["control_tls_verified"] and summary["data_tls_verified"], summary
+                    assert summary["data_connect_count"] == 1, summary
+                    assert summary["completed_files"] == 1 and summary["bytes_transferred"] == len(expected), summary
+                    assert (dest / "data.bin").read_bytes() == expected, alias
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    transfers = [pool.submit(download, alias, contents) for alias, contents in
+                                 (("inbox", payload), ("archive", archive_payload))]
+                    for transfer in transfers:
+                        transfer.result()
                 old, old_port, consumed = start()
                 with old, connect(old_port, ca, client_cert, client_key) as data:
                     data.sendall(consumed)
