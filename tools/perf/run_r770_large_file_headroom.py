@@ -17,7 +17,9 @@ COLD_THP_RUNS = tuple("2026-12-07-r770-cold-thp-admission-01" + suffix
                       for suffix in ("", "-tls", "-ab", "-long", "-retry", "-resume", "-tls-resume", "-short", "-short-tls", "-short-egress", "-egress", "-tls-pages", "-tls-profile", "-tls-profile-retry"))
 TAIL_RUNS = tuple(COLD_THP_RUNS[0] + "-tail-" + phase
                   for phase in ("admission", "matrix", "steady", "tls", "admission-retry", "steady-profile", "tls-smoothing", "steady-recheck", "range-diag", "target-vma-diag", "checkpoint-encoding"))
-if RUN not in (*COLD_THP_RUNS, *TAIL_RUNS, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
+CHECKPOINT_REVERSE_RUNS = tuple(COLD_THP_RUNS[0] + "-tail-checkpoint-reverse" + suffix
+                                for suffix in ("", "-retry"))
+if RUN not in (*COLD_THP_RUNS, *TAIL_RUNS, *CHECKPOINT_REVERSE_RUNS, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
                "2026-12-07-r770-large-file-headroom-mtls-02", "2026-12-07-r770-forward-path-02",
                "2026-12-07-r770-forward-path-affinity", "2026-12-07-r770-forward-path-admission",
                "2026-12-07-r770-rx-irq-overlap-01", "2026-12-07-r770-rx-irq-overlap-01-receipt",
