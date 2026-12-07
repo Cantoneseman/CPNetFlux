@@ -1615,28 +1615,30 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         return Status::invalidArgument("sender pacing requires uncompressed V3 TCP and at most four lanes");
     const char* kernelValue = std::getenv("CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND");
     const std::string_view kernelPacing = kernelValue ? kernelValue : "off";
-    if (kernelPacing != "off" && kernelPacing != "2000000000")
-        return Status::invalidArgument("CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND must be off or 2000000000");
+    const bool layeredKernelPacing = kernelPacing == "layered-2000000000";
+    if (kernelPacing != "off" && kernelPacing != "2000000000" && !layeredKernelPacing)
+        return Status::invalidArgument("TCP kernel pacing must be off, 2000000000 or layered-2000000000");
     const bool kernelPaced = kernelPacing != "off";
-    if (kernelPaced && (paced || channelCount > 4 || socket->tlsEnabled() ||
-        socket->transport() != DataTransport::Tcp ||
+    if (kernelPaced && (paced != layeredKernelPacing || (layeredKernelPacing && taskPaced) ||
+        channelCount > 4 || socket->tlsEnabled() || socket->transport() != DataTransport::Tcp ||
         (transferOptions && transferOptions->hotPathCompression.enabled)))
-        return Status::invalidArgument("kernel pacing requires plain uncompressed TCP, at most four lanes and application pacing off");
+        return Status::invalidArgument("kernel pacing requires plain uncompressed TCP, at most four lanes and the matching application pacing mode");
     auto kernelStatus = socket->configureTcpKernelPacing(kernelPaced ? 2000000000ULL : 0);
     if (!kernelStatus.isOk()) return kernelStatus;
     struct KernelPacingReceipt {
-        bool enabled; std::uint32_t lane; FramedDataSocket* socket;
+        bool enabled; bool applicationPaced; std::uint32_t lane; FramedDataSocket* socket;
         ~KernelPacingReceipt() {
             if (!enabled) return;
             const auto s = socket->tcpKernelPacingStats();
             emitStderrObservation(
                 "CPNETFLUX_TCP_KERNEL_PACING {\"lane\":%u,\"requested_bytes_per_second\":%llu,"
                 "\"effective_ceiling_bytes_per_second\":%llu,\"enabled\":%s,"
-                "\"scope\":\"TCP_socket_ceiling_not_achieved_rate\",\"application_pacer_enabled\":false}\n",
+                "\"scope\":\"TCP_socket_ceiling_not_achieved_rate\",\"application_pacer_enabled\":%s}\n",
                 lane, (unsigned long long)s.requestedBytesPerSecond,
-                (unsigned long long)s.effectiveBytesPerSecond, s.enabled ? "true" : "false");
+                (unsigned long long)s.effectiveBytesPerSecond, s.enabled ? "true" : "false",
+                applicationPaced ? "true" : "false");
         }
-    } kernelReceipt{kernelPaced, channelIndex, socket};
+    } kernelReceipt{kernelPaced, paced, channelIndex, socket};
     const char* phaseValue = std::getenv("CPNETFLUX_EXPERIMENTAL_SENDER_PHASE");
     const std::string_view phase = phaseValue ? phaseValue : "staggered";
     if (phase != "staggered" && phase != "off")

@@ -18,14 +18,14 @@ from generate_cpnetflux_tcp_source_plan import generate
 
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
-FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS = headroom.COLD_THP_RUNS
+FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS = headroom.COLD_THP_RUNS
 TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS)
-SHORT_RUNS = (SHORT, SHORT_TLS)
+SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS)
 SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61354)}
 node.IS_COMFORT = RUN in TLS_RUNS
-POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size"}
+POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size"}
 QUEUES = (2, 3, 4, 5)
 CORES = {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)}
 
@@ -140,13 +140,15 @@ def node_main(action, *args):
         node.emit(prepare_plan())
     elif action == "irq-inventory":
         node.emit(forward.inventory()["irqs"])
-    elif action == "service" and RUN == SHORT:
+    elif action == "service" and RUN in (SHORT, SHORT_EGRESS):
         original = forward.profile_env
 
         def service_env(mode, role=None):
             env = original(mode, role)
             env["CPNETFLUX_EXPERIMENTAL_SENDER_PHASE"] = (
                 "off" if args[1].split("-")[-2] == "unphased" else "staggered")
+            if args[1].split("-")[-2] == "egress":
+                env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = "layered-2000000000"
             return env
 
         node.env = service_env
@@ -291,7 +293,7 @@ def main(commit):
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
         if RUN in TLS_RUNS:
             tls_credentials()
-        directions = (1,) if RUN in (*ADMISSION_RUNS, SHORT) else (1, 2)
+        directions = (1,) if RUN in (*ADMISSION_RUNS, SHORT, SHORT_EGRESS) else (1, 2)
         for sender in directions:
             receiver = 3 - sender
             plan = annual.call(receiver, "rss-plan")
@@ -304,6 +306,8 @@ def main(commit):
                 choices = ("never", "within")
             elif RUN == SHORT:
                 choices = ("never", "within", "unphased", "unphased", "within", "never")
+            elif RUN == SHORT_EGRESS:
+                choices = ("within", "egress", "egress", "within")
             elif RUN == SHORT_TLS:
                 choices = ("never", "within", "within", "never")
             elif RUN in TLS_RUNS:
