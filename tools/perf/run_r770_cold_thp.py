@@ -28,7 +28,7 @@ TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, 
 CHECKPOINT_RUNS = (CHECKPOINT_ENCODING, *headroom.CHECKPOINT_REVERSE_RUNS)
 CHECKPOINT_CHOICES = ("startup", "cache", "cache", "startup")
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
-TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG, *CHECKPOINT_RUNS)
+TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG, *CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
 TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, TLS_SMOOTHING, *PROFILE_RUNS)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
@@ -117,7 +117,7 @@ def client_command(mode, label, peer):
         args[args.index("--phase-timing") + 1] = "on"
         env.update(CPNETFLUX_RX_RANGE_BUCKETS="windows", CPNETFLUX_RANGE_TIMING="on",
                    CPNETFLUX_RECEIVER_CPU_PROFILE="1", CPNETFLUX_MAPPED_WRITE_PROFILE="1")
-    if RUN in CHECKPOINT_RUNS:
+    if RUN in (*CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY):
         args[args.index("--phase-timing") + 1] = "off"
         env["CPNETFLUX_EXPERIMENTAL_RANGE_CHECKPOINT_ENCODING_CACHE"] = (
             "1" if label.split("-")[-2] == "cache" else "0")
@@ -415,6 +415,8 @@ def verify_prior_stage(run, commit):
 
 
 def main(commit):
+    if RUN == headroom.CHECKPOINT_RECOVERY:
+        raise ValueError("use the independent checkpoint interrupt/resume driver")
     if RUN in (TAIL_MATRIX, TAIL_STEADY):
         verify_prior_stage(TAIL_RETRY if RUN == TAIL_MATRIX else TAIL_MATRIX, commit)
     if RUN in (MATRIX, LONG):
