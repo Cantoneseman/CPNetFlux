@@ -1,6 +1,7 @@
 import socket
 import struct
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -108,6 +109,36 @@ def set_socket_retransmission(records, index, events, byte_count):
 
 
 class AnnualComfortRunnerTests(unittest.TestCase):
+    def test_scoped_watcher_records_other_direct_link_flows(self):
+        expected = flow_row(1, 0)
+        foreign = dict(expected, local_port=41621, peer_port=46080)
+        management = dict(foreign, peer_ip="192.168.1.102")
+        time_wait = dict(foreign, tcp_state=diag.TCP_TIME_WAIT)
+        observer = Mock()
+        observer.snapshot.return_value = [expected, foreign, management, time_wait]
+        observer.drain_destroy_events.return_value = [dict(foreign, tcp_state=7)]
+        records = []
+        with tempfile.TemporaryDirectory() as temporary:
+            stop = Path(temporary) / "stop"
+            stop.write_text("stop\n")
+            with (patch.object(diag, "SocketDiagObserver", return_value=observer),
+                  patch.object(node, "watch_stop_path", return_value=stop),
+                  patch.object(node.rx, "resource_sample", return_value={}),
+                  patch.object(node, "emit", side_effect=records.append),
+                  patch.object(node.time, "monotonic", side_effect=(1.0, 1.6)),
+                  patch.object(node.time, "sleep")):
+                self.assertEqual(node.run_socket_watcher("sample", scoped_ports={61350}), 0)
+            self.assertFalse(stop.exists())
+        self.assertEqual(records[-1]["kind"], "stopped", records[-1])
+        samples = [row for row in records if row["kind"] == "sample"]
+        self.assertTrue(samples)
+        for sample in samples:
+            self.assertEqual(sample["sockets"], [expected])
+            self.assertEqual([row["local_port"] for row in sample["foreign_direct_sockets"]], [41621])
+        endings = [row for row in records if row["kind"] == "foreign_direct_destroy"]
+        self.assertTrue(endings)
+        self.assertEqual(endings[0]["foreign_direct_sockets"][0]["tcp_state"], 7)
+
     def test_socket_diag_parser_extracts_cookie_and_tcp_info_counters(self):
         message = bytearray(diag.SOCKET_DIAG_HEADER_BYTES)
         struct.pack_into("=BBBB", message, 0, socket.AF_INET, 1, 0, 0)
