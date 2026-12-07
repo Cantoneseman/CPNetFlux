@@ -19,6 +19,8 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/resource.h>
+#include <netinet/in.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -2970,7 +2972,32 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 receiverWriter.join();
             }
         };
+        // Opt-in diagnostic restricted to two channels' second ranges in the 8 GiB fixture.
+        constexpr std::uint64_t diagnosticBucketBytes = 64ULL << 20;
+        const char* diagnosticSetting = std::getenv("CPNETFLUX_RX_RANGE_BUCKETS");
+        const bool diagnose = diagnosticSetting && std::string_view(diagnosticSetting) == "1" &&
+            (channelIndex == 1 || channelIndex == 2) && id.rangeCount == 8 &&
+            id.rangeOffset >= (4ULL << 30) && timing.receiverInlinePayload &&
+            timing.receiverMappedPayload && !directMmapReceive.value() &&
+            socket->transport() == DataTransport::Tcp && !socket->tlsEnabled();
+        struct Bucket {
+            std::uint64_t bytes = 0, frames = 0, slowReads = 0;
+            double read = 0, slowRead = 0, crc = 0, write = 0;
+            Clock::time_point started{};
+            rusage previous{};
+            bool hasFaults = false;
+        } bucket;
+        sockaddr_in localEndpoint{}, peerEndpoint{};
+        if (diagnose) {
+            socklen_t localLength = sizeof(localEndpoint), peerLength = sizeof(peerEndpoint);
+            (void)::getsockname(socket->fd(), reinterpret_cast<sockaddr*>(&localEndpoint), &localLength);
+            (void)::getpeername(socket->fd(), reinterpret_cast<sockaddr*>(&peerEndpoint), &peerLength);
+        }
         for (;;) {
+            if (diagnose && !bucket.bytes) {
+                bucket.hasFaults = ::getrusage(RUSAGE_THREAD, &bucket.previous) == 0;
+                bucket.started = Clock::now();
+            }
             const auto payloadStarted = Clock::now();
             const auto previousCapacity = incoming.payload.capacity();
             protocol::FrameHeader receivedHeader;
@@ -3129,7 +3156,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 }
                 continue;
             }
-            timing.payloadIoSeconds += secondsSince(payloadStarted);
+            const double bufferedReadSeconds = secondsSince(payloadStarted);
+            timing.payloadIoSeconds += bufferedReadSeconds;
             if (!timing.firstPayloadSeconds) timing.firstPayloadSeconds = secondsSince(fileStarted);
             const auto checksumStarted = Clock::now();
             // Validate before either writer path consumes or recycles this frame storage.
@@ -3190,15 +3218,19 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 return Status::invalidArgument("DATA checksum is required before checkpointing");
             }
             if (expectedDigest) {
-                const auto checking = payloadObservation ? Clock::now() : Clock::time_point{};
+                const auto checking = payloadObservation || diagnose ? Clock::now() : Clock::time_point{};
                 OptionalThreadCpuTimer crcCpu(receiverCpu.enabled ? &receiverCpu.crcCpuSeconds : nullptr);
                 if (receiverCpu.enabled) { ++receiverCpu.crcCalls; receiverCpu.crcBytes += logical.size(); }
                 checksum::ChecksumComputer checksum(id.checksumAlgorithm);
                 checksum.update(logical.data(),logical.size());
                 const auto actualDigest = checksum.finalize().value;
-                if (payloadObservation) {
-                    payloadObservation->frameCrcBytes += logical.size();
-                    payloadObservation->frameCrcSeconds += secondsSince(checking);
+                if (payloadObservation || diagnose) {
+                    const auto elapsed = secondsSince(checking);
+                    if (diagnose) bucket.crc += elapsed;
+                    if (payloadObservation) {
+                        payloadObservation->frameCrcBytes += logical.size();
+                        payloadObservation->frameCrcSeconds += elapsed;
+                    }
                 }
                 if (actualDigest!=*expectedDigest) {
                     drainReceiverWriter();
@@ -3233,7 +3265,43 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 if (traceData)
                     tracePersistentProtocol("receiver", "data_inline_write_begin", channelIndex,
                         &id, prepared.offset, prepared.logicalBytes);
+                const auto writeStarted = diagnose ? Clock::now() : Clock::time_point{};
                 status = writePayloads({&prepared, 1});
+                if (diagnose && status.isOk()) {
+                    bucket.write += secondsSince(writeStarted);
+                    bucket.read += bufferedReadSeconds;
+                    if (bufferedReadSeconds >= 25e-6) {
+                        ++bucket.slowReads;
+                        bucket.slowRead += bufferedReadSeconds;
+                    }
+                    bucket.bytes += prepared.logicalBytes;
+                    ++bucket.frames;
+                    const auto end = prepared.offset + prepared.logicalBytes;
+                    if (bucket.bytes >= diagnosticBucketBytes || end == id.rangeOffset + id.rangeLength) {
+                        const auto finished = Clock::now();
+                        rusage usage{};
+                        const auto faults = ::getrusage(RUSAGE_THREAD, &usage) == 0 && bucket.hasFaults
+                            ? usage.ru_minflt - bucket.previous.ru_minflt : -1L;
+                        using Ns = std::chrono::nanoseconds;
+                        const auto from = std::chrono::duration_cast<Ns>(bucket.started.time_since_epoch());
+                        const auto to = std::chrono::duration_cast<Ns>(finished.time_since_epoch());
+                        emitStderrObservation(
+                            "CPNETFLUX_RX_RANGE_BUCKET {\"channel\":%u,\"range_id\":%llu,"
+                            "\"local_port\":%u,\"peer_port\":%u,\"end_offset\":%llu,\"bytes\":%llu,"
+                            "\"begin_ns\":%lld,\"end_ns\":%lld,\"frames\":%llu,\"slow_reads\":%llu,"
+                            "\"read_seconds\":%.9f,\"slow_read_seconds\":%.9f,\"crc_seconds\":%.9f,"
+                            "\"write_seconds\":%.9f,\"minor_faults\":%ld}\n",
+                            channelIndex, static_cast<unsigned long long>(id.rangeId),
+                            static_cast<unsigned>(ntohs(localEndpoint.sin_port)),
+                            static_cast<unsigned>(ntohs(peerEndpoint.sin_port)),
+                            static_cast<unsigned long long>(end), static_cast<unsigned long long>(bucket.bytes),
+                            static_cast<long long>(from.count()), static_cast<long long>(to.count()),
+                            static_cast<unsigned long long>(bucket.frames),
+                            static_cast<unsigned long long>(bucket.slowReads), bucket.read, bucket.slowRead,
+                            bucket.crc, bucket.write, faults);
+                        bucket = {};
+                    }
+                }
                 if (traceData)
                     tracePersistentProtocol("receiver", "data_inline_write_end", channelIndex,
                         &id, prepared.offset, prepared.logicalBytes, status.isOk() ? 0 : 1);

@@ -51,7 +51,7 @@ trial() {
         local quoted
         printf -v quoted '%q ' "${command[@]}"
         timeout --signal=INT --kill-after=4 35 bpftrace -q -c "$quoted" -e \
-            'tracepoint:filemap:mm_filemap_add_to_page_cache /pid == cpid/ {
+            'tracepoint:filemap:mm_filemap_add_to_page_cache /comm == "cpnetflux-mappe"/ {
                 @folio[args.s_dev, args.i_ino, args.order] = count();
             }' 2>&1 | record "$out/$label.txt"
     else
@@ -84,10 +84,17 @@ for window in range(32):
     for _ in range(64):
         expected.update(pattern)
 for path in sorted(out.glob('*.txt')):
-    if path.name == 'preflight.txt':
+    if path.name in ('preflight.txt', 'sha-check.txt'):
         continue
     values = re.findall(r'^([0-9a-f]{64})  /dev/shm/', path.read_text(), re.MULTILINE)
     if values != [expected.hexdigest()]:
         raise SystemExit(f'SHA mismatch: {path.name} {values}')
+    if path.name.startswith('evidence-'):
+        import json
+        record = next(json.loads(line) for line in path.read_text().splitlines()
+                      if line.startswith('{"result":'))
+        if not re.search(rf'^@folio\[{record["device"]}, {record["inode"]}, \d+\]:',
+                         path.read_text(), re.MULTILINE):
+            raise SystemExit(f'Missing folio trace for target: {path.name}')
     print(path.name, values[0])
 PY
