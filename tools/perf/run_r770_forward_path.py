@@ -23,7 +23,8 @@ IRQ_RUNS = (IRQ_OVERLAP, IRQ_RECEIPT, *PAGE_RUNS)
 RUN = os.environ.get("CPNETFLUX_FORWARD_RUN", DIAG)
 if RUN not in (DIAG, AFFINITY, ADMISSION, *IRQ_RUNS):
     raise ValueError("unknown forward-path run")
-os.environ["CPNETFLUX_HEADROOM_RUN"] = RUN
+if __name__ == "__main__":
+    os.environ["CPNETFLUX_HEADROOM_RUN"] = RUN
 
 import run_r770_large_file_headroom as headroom
 
