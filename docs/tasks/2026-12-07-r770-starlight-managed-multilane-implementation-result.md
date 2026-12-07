@@ -23,4 +23,37 @@ ctest --test-dir build --output-on-failure --repeat until-fail:3 -R '^cpnetflux_
 python3 -B tools/perf/test_r770_annual_optimized_runner.py
 ```
 
-后续从[双机复现命令](2026-12-07-r770-cold-thp-continuation-02-result.md#继续验收) 继续。独立窗口先执行 `-resume` 与 `-tls`，两阶段均保留完整原始收据。前向准入通过才执行同版本 `-ab`、`-long` 和单独的 8 GiB 恢复。星光现场晋级需观察双向真实站点四流、长期资源和应用速率。
+## 直连释放后的 5 GiB 实测
+
+Beta 的 holdout 完成 320 条记录，anchors 完成 48 条，随后 ancillary 继续使用直连。跟踪实际进程至退出，18:49:53 观察到链路释放，双端四次空载字节、端口、构建及 runner 内置预检通过。前向运行时提交为 `9c252d6d657bc5aa6d457a328517d36c85c0f165`。两端 RX/TX ring 1024/1024，显式绑定 192.168.100.1/2。两臂实际 RSS 为 q2–q5，R2 应用核 16/18/20/22，RX IRQ 核 4/6/8/10。每个目标为新事务文件，整任务墙钟纳入私有挂载及准备开销，独立 SHA-256 另计。
+
+| R1 → R2 5 GiB | 墙钟 | 诊断 Gbps | 接收 CPU 秒/GiB | 接收 minor faults | 实验 socket 重传 | R2 RX missed / OOB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `huge=never` | 1.3785 s | 31.16 | 0.8813 | 1,328,441 | 11 | 0 / 0 |
+| `huge=within_size` | 1.1259 s | 38.15 | 0.6695 | 20,493 | 542 | +542 / +542 |
+
+两臂通过独立 SHA-256、5,120 个 CRC32C chunk、V3 终态、资源及清理检查。四条 lane 在两个样本的队列包数均接近 93 万，观察器未记录其他直连 TCP 或事件丢失。大页样本的发送端 TCP_INFO `rwnd_limited_us` 占四条 DATA 连接合计 busy time 的 17.1%，对照为 98.4%。墙钟节省 253 ms、接收 CPU 下降 24.0%、minor faults 减少 98.5%，表明本对样本的接收成本下降并伴随更少的接收窗口限制。样本未直接采集实际 PMD 或 folio 覆盖比例，四元组不同但实际队列与 IRQ 核匹配。大页样本的 542 次重传发生在四条 DATA 连接，按 q2–q5 分别为 125/152/196/69，与 R2 的设备 OOB/missed 增量同为 542。该关联支持优先检查 RX 队列，现有时间分辨率无法判定触发时刻或突发机制。对照同样被零重传门拒收。前向 35 Gbps 准入失败，双向 40 Gbps、8 GiB 稳态与断点恢复等待前置条件。
+
+第一次 TLS 在内层隔离预检中观察到约 43.33 MB 的 R1 TX/R2 RX 增量，保留完整预检记录，实验 listener 和 payload 尚未创建。为继续独立双向验证，提交 `9017b88165e43ca7ebd08336cf3829059c8dfa5c` 登记专用 `-tls-resume` 运行 ID。只改实验登记，三个运行时二进制与前向相同。两端同提交同配置构建，三个 SHA-256 一致，39 项 runner 测试通过。复测通过两层隔离预检。负载为 5 GiB tmpfs、V3 四流、buffered inline mmap、256 KiB DATA、1 MiB SO_RCVBUF 请求、每流 1.5 GB/s pacing、CRC32C 1 MiB chunk、每 16 块 checkpoint、token 和控制及数据 TLS。
+
+| 发送方向 | 5 GiB 三次诊断速率（Gbps） | 实验 socket 重传 | 通过网络和正确性门 | 达到 30 Gbps 且过门 |
+| --- | --- | --- | --- | --- |
+| R1 → R2 | 26.37 / 27.36 / 26.61 | 4 / 3 / 4 | 0/3 | 0/3 |
+| R2 → R1 | 28.77 / 30.90 / 29.53 | 2 / 3 / 0 | 1/3 | 0/3 |
+
+TLS 六次均通过控制及数据 TLS 验证、四 DATA 连接、独立 SHA、5,120 个 CRC32C chunk、资源与清理。双端 NIC 错误、OOB/missed 告警增量为零。五次拒收均由所属 DATA socket 的低量重传触发。R2 → R1 的 29.53 Gbps 通过逐 socket 网络门，样本期间 R1 主机全局 TCP 重传增加 1，未归属到本实验 socket。TLS 双向 30 Gbps 未通过。星光受管四流保留显式启用及回环验收结论，生产现场待验收。
+
+### 收据与续验条件
+
+R1 原始数据位于 `/home/Su/experiments/CPNetFlux`。前向 `2026-12-07-r770-cold-thp-admission-01-resume` 与 TLS `2026-12-07-r770-cold-thp-admission-01-tls-resume` 各有 `matching-builds.json`、`preflight.json`、`isolation.json`、逐样本 `r*-baseline.json` 和双方 `*.watch.jsonl`、`postflight.json`。TLS 初次预检目录为 `2026-12-07-r770-cold-thp-admission-01-tls`。各轮原始输出和 Beta 释放时间线位于 `2026-12-07-r770-cold-thp-continuation-02` 的 `window-*.log`、`*-launch-*.log`。两轮有负载的 postflight 均核验 payload、凭据、测试监听清理和生产身份一致。
+
+复现从 R1 项目根按相同构建回执执行，以下为实际命令，历史收据应保留。
+
+```bash
+CPNETFLUX_COLD_THP_RUN=2026-12-07-r770-cold-thp-admission-01-resume \
+  python3 -B tools/perf/run_r770_cold_thp.py run 9c252d6d657bc5aa6d457a328517d36c85c0f165
+CPNETFLUX_COLD_THP_RUN=2026-12-07-r770-cold-thp-admission-01-tls-resume \
+  python3 -B tools/perf/run_r770_cold_thp.py run 9017b88165e43ca7ebd08336cf3829059c8dfa5c
+```
+
+下一步按[现有 RX 隔离方案](2026-12-07-r770-cold-thp-admission-01-result.md#复现及现场依赖)关联接收队列与短窗发送时序，区分大页组设备 OOB 和 TLS 的低量重传。当前轮已完成前向准入和普通 TLS 双向诊断，正式吞吐及其后续矩阵仍需独立准入。TLS 达标还需要前向相对三次诊断中位 26.61 Gbps 减少约 183 ms 的整任务时间，反向相对通过网络门的 29.53 Gbps 减少约 23 ms。
