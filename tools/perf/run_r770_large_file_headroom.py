@@ -11,8 +11,9 @@ import time
 
 INITIAL_RUN = "2026-12-07-r770-large-file-headroom-01"
 DIAGNOSIS_RUN = "2026-12-07-r770-large-file-headroom-02"
+COMPARISON_RUN = "2026-12-07-r770-large-file-headroom-ab"
 RUN = os.environ.get("CPNETFLUX_HEADROOM_RUN", DIAGNOSIS_RUN)
-if RUN not in (INITIAL_RUN, DIAGNOSIS_RUN):
+if RUN not in (INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN):
     raise ValueError("unexpected headroom run ID")
 os.environ["CPNETFLUX_ANNUAL_RUN"] = RUN
 
@@ -25,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).with_name("diagnostics") /
                        "cpnetflux_rss_queue_control_66"))
 import rss
 
-ARMS = ("baseline", "cold", "resident", "raw")
+ARMS = ("baseline", "cold", "resident", "raw", "shared")
 ORIGINAL_ENV = node.env
 ORIGINAL_ARGS = node.cp_client_args
 DATA_PORT = 45596
@@ -46,7 +47,9 @@ def profile_env(mode, role=None):
     env = ORIGINAL_ENV(mode, role)
     arm = os.environ.get("CPNETFLUX_HEADROOM_ARM", "baseline")
     profile = arm in ("cold", "resident")
-    env.update(CPNETFLUX_EXPERIMENTAL_DIRECT_MMAP_RECEIVE="off",
+    env.update(CPNETFLUX_EXPERIMENTAL_SENDER_PACING_SCOPE=(
+                   "task" if arm == "shared" and role == "sender" else "lane"),
+               CPNETFLUX_EXPERIMENTAL_DIRECT_MMAP_RECEIVE="off",
                CPNETFLUX_RECEIVER_PROFILE="1" if profile else "0",
                CPNETFLUX_RECEIVER_CPU_PROFILE="1" if profile else "0",
                CPNETFLUX_SENDER_CPU_PROFILE="1" if profile else "0",
@@ -207,6 +210,23 @@ def sample(index, arm, sender, initial, source=None):
                     lane["rate_bytes_per_second"] != 1500000000 or lane["spacing_violations"]
                     for lane in receipt["pacing"]):
                 raise ValueError("sender pacing profile mismatch")
+            if RUN == COMPARISON_RUN:
+                pacing = receipt["pacing"]
+                want_scope = "task" if arm == "shared" else "lane"
+                total_rate = 6000000000 if arm == "shared" else 0
+                burst = 262212 if arm == "shared" else 0
+                frame_count = node.SIZE // 262144
+                if (result["summary"].get("data_frame_logical_bytes") != 262144
+                        or result["summary"].get("phase_timing_schema") is not None
+                        or result["summary"].get("checksum_algorithm") != "crc32c"
+                        or {lane["lane"] for lane in pacing} != set(range(4))
+                        or sum(lane["frames"] for lane in pacing) != frame_count
+                        or sum(lane["wire_bytes"] for lane in pacing) != node.SIZE + frame_count * 68
+                        or any(lane["scope"] != want_scope
+                               or lane["task_rate_bytes_per_second"] != total_rate
+                               or lane["burst_bytes"] != burst
+                               or lane["frames"] == 0 for lane in pacing)):
+                    raise ValueError("A/B pacing coverage or profile mismatch")
             if arm == "resident":
                 row["prepare"] = validate_residency(label, receiver, target)
             cpu = result["controller_cpu"]
@@ -256,6 +276,11 @@ def main(commit):
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
         schedule = ((2, ("raw", "cold", "resident")),) if RUN == DIAGNOSIS_RUN else (
             (1, ("baseline",)), (2, ("baseline", "raw", "cold", "resident")))
+        if RUN == COMPARISON_RUN:
+            pairs = tuple(arm for pair in range(5)
+                          for arm in (("baseline", "shared") if pair % 2 == 0
+                                      else ("shared", "baseline")))
+            schedule = ((1, pairs), (2, pairs))
         for sender, arms in schedule:
             source = annual.call(sender, "seed", node.SIZE)
             annual.record(f"source-r{sender}", source)

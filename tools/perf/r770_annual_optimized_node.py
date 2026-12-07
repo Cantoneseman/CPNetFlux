@@ -72,6 +72,7 @@ RUN_SIZES = {
     COMFORT_DIAG_RUN: 128 * 2**20,
     "2026-12-07-r770-large-file-headroom-01": 5 * 2**30,
     "2026-12-07-r770-large-file-headroom-02": 5 * 2**30,
+    "2026-12-07-r770-large-file-headroom-ab": 5 * 2**30,
     COMFORT_SECURITY_RUN: 2**30,
     COMFORT_FORWARD_RUN: 2**30,
     COMFORT_REVERSE_RUN: 2**30,

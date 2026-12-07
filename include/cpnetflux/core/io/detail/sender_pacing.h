@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cerrno>
+#include <mutex>
 #include <type_traits>
 #include <sys/timerfd.h>
 #include <unistd.h>
@@ -20,9 +21,20 @@ class SenderPacer {
     using Clock = std::chrono::steady_clock;
     static constexpr std::uint64_t kRate = 1500000000;
     static constexpr std::size_t kMaximumAdmissionBytes = 262212;
+    static constexpr std::uint64_t kTaskRate = 4 * kRate;
+
+    // Owned by the V3 work queue and shared across its lanes and reconnects.
+    class TaskBudget {
+     private:
+        friend class SenderPacer;
+        std::mutex mutex_;
+        Clock::time_point next_ = Clock::time_point::min();
+    };
+
     explicit SenderPacer(std::uint64_t rate = 0,
-                         Clock::duration firstAdmissionDelay = Clock::duration::zero())
-        : rate_(rate), firstAdmissionDelay_(firstAdmissionDelay) {}
+                         Clock::duration firstAdmissionDelay = Clock::duration::zero(),
+                         TaskBudget* taskBudget = nullptr)
+        : rate_(rate), firstAdmissionDelay_(firstAdmissionDelay), taskBudget_(taskBudget) {}
 
     static Clock::duration lanePhaseOffset(std::uint32_t laneIndex, std::uint32_t laneCount) {
         if (laneCount <= 1 || laneIndex >= laneCount) return Clock::duration::zero();
@@ -40,6 +52,7 @@ class SenderPacer {
         if (!rate_) return common::Status::ok();
         if (!bytes || bytes > kMaximumAdmissionBytes || rate_ > kRate)
             return common::Status::invalidArgument("invalid sender pacing admission");
+        if (taskBudget_) return beforeSharedSend(bytes, cancel, now, sleep);
         auto status = cancel();
         if (!status.isOk()) return status;
         auto current = now();
@@ -85,6 +98,48 @@ class SenderPacer {
     }
 
  private:
+    template<class Cancel, class Now, class Sleep>
+    common::Status beforeSharedSend(std::size_t bytes, Cancel& cancel, Now& now, Sleep& sleep) {
+        const auto began = now();
+        const auto interval = (bytes * 1000000000ULL + kTaskRate - 1) / kTaskRate;
+        bool waited = false;
+        while (true) {
+            auto status = cancel();
+            if (!status.isOk()) return status;
+            Clock::duration delay;
+            {
+                std::lock_guard lock(taskBudget_->mutex_);
+                const auto current = now();
+                if (current >= taskBudget_->next_) {
+                    // A late sender starts from this admission. Idle time cannot accumulate credit.
+                    taskBudget_->next_ = current + std::chrono::nanoseconds(interval);
+                    if (waited) {
+                        ++waits;
+                        waitNanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            current - began).count();
+                    }
+                    const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        current.time_since_epoch()).count();
+                    if (!frames) firstAdmissionNanoseconds = stamp;
+                    lastAdmissionNanoseconds = stamp;
+                    ++frames;
+                    wireBytes += bytes;
+                    requiredSpacingNanoseconds += interval;
+                    return common::Status::ok();
+                }
+                delay = taskBudget_->next_ - current;
+            }
+            waited = true;
+            ++sleepCalls;
+            if constexpr (std::is_void_v<std::invoke_result_t<Sleep, Clock::duration>>) {
+                sleep(delay);
+            } else {
+                status = sleep(delay);
+                if (!status.isOk()) return status;
+            }
+        }
+    }
+
     template<class Cancel>
     common::Status waitTimer(Clock::duration delay, Cancel cancel) {
         // One lazy, blocking timer per lane. No task/thread timer-slack changes.
@@ -122,6 +177,7 @@ class SenderPacer {
     UniqueFd timer_;
     std::uint64_t rate_, previousInterval_ = 0;
     Clock::duration firstAdmissionDelay_;
+    TaskBudget* taskBudget_;
     Clock::time_point next_{};
 };
 

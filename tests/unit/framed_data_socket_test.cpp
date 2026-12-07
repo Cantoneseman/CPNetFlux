@@ -756,6 +756,49 @@ TEST(SenderPacerTest, AdmissionSpacingAndNoCatchupAfterPause) {
     EXPECT_EQ(pacer.waits, 2U);
     EXPECT_EQ(pacer.spacingViolations, 0U);
 }
+TEST(SenderPacerTest, FourLanesShareOneFrameBudgetAndDoNotBankIdleCredit) {
+    using P = cpnetflux::core::io::detail::SenderPacer;
+    P::TaskBudget budget;
+    P lanes[] = {P(P::kRate, {}, &budget), P(P::kRate, {}, &budget),
+                 P(P::kRate, {}, &budget), P(P::kRate, {}, &budget)};
+    auto current = P::Clock::time_point(std::chrono::seconds(1));
+    const auto now = [&] { return current; };
+    const auto sleep = [&](P::Clock::duration delay) { current += delay; };
+    const auto ok = [] { return Status::ok(); };
+    constexpr auto frame = P::kMaximumAdmissionBytes;
+    constexpr auto interval = std::chrono::nanoseconds(43702);
+    for (auto& lane : lanes) {
+        const auto before = current;
+        ASSERT_TRUE(lane.beforeSend(frame, ok, now, sleep).isOk());
+        EXPECT_EQ(current - before, &lane == &lanes[0] ? P::Clock::duration{} : interval);
+    }
+
+    current += std::chrono::seconds(1);
+    const auto afterPause = current;
+    ASSERT_TRUE(lanes[3].beforeSend(frame, ok, now, sleep).isOk());
+    EXPECT_EQ(current, afterPause);
+    ASSERT_TRUE(lanes[0].beforeSend(frame, ok, now, sleep).isOk());
+    EXPECT_EQ(current, afterPause + interval);
+}
+
+TEST(SenderPacerTest, CancelledWaitDoesNotConsumeSharedBudget) {
+    using P = cpnetflux::core::io::detail::SenderPacer;
+    P::TaskBudget budget;
+    P first(P::kRate, {}, &budget), second(P::kRate, {}, &budget);
+    auto current = P::Clock::time_point(std::chrono::seconds(1));
+    const auto now = [&] { return current; };
+    const auto ok = [] { return Status::ok(); };
+    bool cancelled = false;
+    const auto cancel = [&] { return cancelled ? Status::runtimeError("cancelled") : Status::ok(); };
+    const auto sleep = [&](P::Clock::duration delay) { current += delay; cancelled = true; };
+    ASSERT_TRUE(first.beforeSend(262212, ok, now, sleep).isOk());
+    EXPECT_FALSE(second.beforeSend(262212, cancel, now, sleep).isOk());
+    EXPECT_EQ(second.frames, 0U);
+    const auto afterWait = current;
+    ASSERT_TRUE(first.beforeSend(262212, ok, now, sleep).isOk());
+    EXPECT_EQ(afterWait, current);
+}
+
 TEST(SenderPacerTest, LanePhaseOffsetsSpreadFirstFrameAdmissions) {
     using P = cpnetflux::core::io::detail::SenderPacer;
     for (std::uint32_t lane = 0; lane < 4; ++lane) {

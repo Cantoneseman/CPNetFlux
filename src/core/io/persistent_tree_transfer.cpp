@@ -1599,6 +1599,13 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     if (pacing != "off" && pacing != "1500000000")
         return Status::invalidArgument("CPNETFLUX_SENDER_PACING_BYTES_PER_SECOND must be off or 1500000000");
     const bool paced = pacing != "off";
+    const char* scopeValue = std::getenv("CPNETFLUX_EXPERIMENTAL_SENDER_PACING_SCOPE");
+    const std::string_view pacingScope = scopeValue ? scopeValue : "lane";
+    if (pacingScope != "lane" && pacingScope != "task")
+        return Status::invalidArgument("experimental sender pacing scope must be lane or task");
+    const bool taskPaced = pacingScope == "task";
+    if (taskPaced && (!paced || !ready || channelCount != 4 || socket->tlsEnabled()))
+        return Status::invalidArgument("task pacing requires a shared V3 queue and four paced plain TCP lanes");
     if (paced && (socket->transport() != DataTransport::Tcp ||
         channelCount > 4 || (transferOptions && transferOptions->hotPathCompression.enabled)))
         return Status::invalidArgument("sender pacing requires uncompressed V3 TCP and at most four lanes");
@@ -1629,9 +1636,10 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     const auto pacingPhase = paced
         ? detail::SenderPacer::lanePhaseOffset(channelIndex, channelCount)
         : detail::SenderPacer::Clock::duration::zero();
-    detail::SenderPacer pacer(paced ? detail::SenderPacer::kRate : 0, pacingPhase);
+    detail::SenderPacer pacer(paced ? detail::SenderPacer::kRate : 0, pacingPhase,
+                              taskPaced ? &ready->senderBudget() : nullptr);
     struct PacingReceipt {
-        bool enabled; std::uint32_t lane; detail::SenderPacer& p;
+        bool enabled; bool taskPaced; std::uint32_t lane; detail::SenderPacer& p;
         ~PacingReceipt() {
             if (!enabled) return;
             emitStderrObservation(
@@ -1640,16 +1648,19 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 "\"wait_ns\":%llu,\"required_spacing_ns\":%llu,\"spacing_violations\":%llu,"
                 "\"first_admission_ns\":%lld,\"last_admission_ns\":%lld,"
                 "\"wait_backend\":\"timerfd\",\"timer_fd_creates\":%llu,"
-                "\"timer_arm_calls\":%llu,\"timer_read_calls\":%llu}\n",
+                "\"timer_arm_calls\":%llu,\"timer_read_calls\":%llu,"
+                "\"scope\":\"%s\",\"task_rate_bytes_per_second\":%llu,\"burst_bytes\":%llu}\n",
                 lane, (unsigned long long)p.frames, (unsigned long long)p.wireBytes,
                 (unsigned long long)p.waits, (unsigned long long)p.sleepCalls,
                 (unsigned long long)p.waitNanoseconds, (unsigned long long)p.requiredSpacingNanoseconds,
                 (unsigned long long)p.spacingViolations,
                 (long long)p.firstAdmissionNanoseconds, (long long)p.lastAdmissionNanoseconds,
                 (unsigned long long)p.timerFdCreates, (unsigned long long)p.timerArmCalls,
-                (unsigned long long)p.timerReadCalls);
+                (unsigned long long)p.timerReadCalls, taskPaced ? "task" : "lane",
+                taskPaced ? static_cast<unsigned long long>(detail::SenderPacer::kTaskRate) : 0ULL,
+                taskPaced ? static_cast<unsigned long long>(detail::SenderPacer::kMaximumAdmissionBytes) : 0ULL);
         }
-    } pacingReceipt{paced, channelIndex, pacer};
+    } pacingReceipt{paced, taskPaced, channelIndex, pacer};
     const auto pipelineDepth = diagnosticPipelineDepth();
     if (!pipelineDepth.isOk()) return pipelineDepth.status();
     const auto senderInline = diagnosticSenderInlinePayload();

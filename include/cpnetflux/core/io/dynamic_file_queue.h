@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cpnetflux/core/io/work_execution.h"
+#include "cpnetflux/core/io/detail/sender_pacing.h"
 
 namespace cpnetflux::core::scheduler { class GlobalScheduler; }
 namespace cpnetflux::core::io {
@@ -74,6 +75,7 @@ class DynamicFileQueue {
         const WorkerContext&, const std::vector<WorkRecoveryDecision>& reconciled,
         std::uint32_t maxRetries = 3, WorkClock::time_point now = WorkClock::now());
     void cancel(const common::Status& reason);
+    detail::SenderPacer::TaskBudget& senderBudget() noexcept { return senderBudget_; }
     [[nodiscard]] std::size_t highWatermark() const;
     [[nodiscard]] std::size_t outstanding() const;
     // Positive remaining work proves preceding readiness only while monotone.
@@ -96,6 +98,7 @@ class DynamicFileQueue {
     [[nodiscard]] common::Status schedulerEvent(const WorkLease&, const char* event);
     [[nodiscard]] common::Status schedulerFeedback();
     std::shared_ptr<TransferStages> stages_;
+    detail::SenderPacer::TaskBudget senderBudget_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
     scheduler::GlobalScheduler* scheduler_ = nullptr;
