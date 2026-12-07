@@ -18,8 +18,8 @@ from generate_cpnetflux_tcp_source_plan import generate
 
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
-FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS = headroom.COLD_THP_RUNS
-TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS)
+FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT, SHORT_TLS, SHORT_EGRESS, EGRESS, TLS_PAGES = headroom.COLD_THP_RUNS
+TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS)
 SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
@@ -247,6 +247,12 @@ def execute_sample(label, mode, sender, before, source, plan):
 def stage_pass(run, rows):
     if run in SHORT_RUNS:
         return False
+    if run == TLS_PAGES:
+        return len(rows) == 8 and all(
+            len(candidates) == 2 and all(row["target_pass"] for row in candidates)
+            for sender in annual.HOSTS
+            if (candidates := [row for row in rows if row["sender"] == sender and row["choice"] == "within"])
+        ) and sum(row["choice"] == "within" for row in rows) == 4
     if run == EGRESS:
         from statistics import median
 
@@ -320,7 +326,7 @@ def main(commit):
                 choices = ("never", "within", "unphased", "unphased", "within", "never")
             elif RUN in (SHORT_EGRESS, EGRESS):
                 choices = ("within", "egress", "egress", "within")
-            elif RUN == SHORT_TLS:
+            elif RUN in (SHORT_TLS, TLS_PAGES):
                 choices = ("never", "within", "within", "never")
             elif RUN in TLS_RUNS:
                 choices = ("tls", "tls", "tls")
