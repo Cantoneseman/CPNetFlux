@@ -13,7 +13,9 @@ INITIAL_RUN = "2026-12-07-r770-large-file-headroom-01"
 DIAGNOSIS_RUN = "2026-12-07-r770-large-file-headroom-02"
 COMPARISON_RUN = "2026-12-07-r770-large-file-headroom-ab"
 RUN = os.environ.get("CPNETFLUX_HEADROOM_RUN", DIAGNOSIS_RUN)
-if RUN not in (INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls", "2026-12-07-r770-large-file-headroom-mtls-02"):
+if RUN not in (INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
+               "2026-12-07-r770-large-file-headroom-mtls-02", "2026-12-07-r770-forward-path-02",
+               "2026-12-07-r770-forward-path-affinity"):
     raise ValueError("unexpected headroom run ID")
 os.environ["CPNETFLUX_ANNUAL_RUN"] = RUN
 
@@ -157,9 +159,9 @@ def validate_residency(label, receiver, target):
     return note
 
 
-def sample(index, arm, sender, initial, source=None):
+def sample(index, arm, sender, initial, source=None, label=None):
     receiver = 3 - sender
-    label = f"headroom-{index:02d}-{arm}"
+    label = label or f"headroom-{index:02d}-{arm}"
     row = dict(arm=arm, sender=sender, receiver=receiver, decision="rejected",
                expected_bytes=node.SIZE)
     mkdir = False

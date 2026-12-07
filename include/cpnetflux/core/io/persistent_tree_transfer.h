@@ -118,6 +118,7 @@ struct ReceiverCpuObservation {
 struct PersistentFileTiming {
     PersistentFileIdentity file;
     std::uint32_t channel = 0;
+    int laneTid = 0, producerTid = 0;
     bool sender = false;
     SenderCpuObservation senderCpuObservation;
     ReceiverCpuObservation receiverCpuObservation;

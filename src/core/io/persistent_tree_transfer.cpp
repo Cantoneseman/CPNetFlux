@@ -1998,6 +1998,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
             : std::min<std::size_t>(std::max<std::size_t>(options.bufferSize, 1), PersistentDataSession::kMaxPayload - 4);
         const auto kPipelineChunks = pipelineDepth.value();
         timing.rangeObservationEnabled = observeRanges(*stats);
+        if (timing.rangeObservationEnabled) timing.laneTid = ::gettid();
         auto& senderCpu = timing.senderCpuObservation;
         const auto* senderProfile = std::getenv("CPNETFLUX_SENDER_PROFILE");
         senderCpu.enabled = timing.rangeObservationEnabled && senderProfile && std::string_view(senderProfile) == "1";
@@ -2091,6 +2092,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         double producerEntered = 0, producerLoopExit = 0;
         const auto producerCreateStarted = observeSender && pipeline ? memberWorkNow() : 0;
         if (pipeline) producer = std::thread([&]() {
+            if (timing.rangeObservationEnabled) timing.producerTid = ::gettid();
             if (observeSender) producerEntered = memberWorkNow();
             const auto cpuStarted = threadCpuSeconds(timing.rangeObservationEnabled);
             struct CpuSample { PersistentFileTiming& timing; double started;
@@ -2682,6 +2684,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         timing.rangeObservationEnabled = observeRanges(*stats);
         const auto* receiverProfile = std::getenv("CPNETFLUX_RECEIVER_PROFILE");
         auto& receiverCpu = timing.receiverCpuObservation;
+        if (timing.rangeObservationEnabled) timing.laneTid = ::gettid();
         const auto* receiverCpuProfile = std::getenv("CPNETFLUX_RECEIVER_CPU_PROFILE");
         receiverCpu.enabled = timing.rangeObservationEnabled && receiverCpuProfile &&
             std::string_view(receiverCpuProfile) == "1";
@@ -3360,6 +3363,7 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"gathered_write_bytes\":" << t.gatheredWriteBytes;
         out << ",\"range_observation_enabled\":" << (t.rangeObservationEnabled ? "true" : "false")
             << ",\"range_observation_scope\":\"local_range_begin_write_complete_subintervals_overlap_not_wall\""
+            << ",\"lane_tid\":" << t.laneTid << ",\"producer_tid\":" << t.producerTid
             << ",\"lane_thread_cpu_seconds\":" << t.laneThreadCpuSeconds
             << ",\"lane_thread_cpu_scope\":\"" << (t.sender ? "payload_prepare_send_and_join" : "file_begin_through_result") << "\""
             << ",\"receiver_payload_execution\":\"" << (t.sender ? "not_receiver" : t.receiverInlinePayload ? "inline" : "queued") << "\""

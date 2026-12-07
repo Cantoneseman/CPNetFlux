@@ -70,6 +70,8 @@ RUN_SIZES = {
     ANNUAL_5G_REJECTED_REVERSE_RUN: 5 * 2**30,
     ANNUAL_5G_REJECTED_REVERSE_PARTIAL_RUN: 5 * 2**30,
     COMFORT_DIAG_RUN: 128 * 2**20,
+    "2026-12-07-r770-forward-path-02": 5 * 2**30,
+    "2026-12-07-r770-forward-path-affinity": 5 * 2**30,
     "2026-12-07-r770-large-file-headroom-01": 5 * 2**30,
     "2026-12-07-r770-large-file-headroom-02": 5 * 2**30,
     "2026-12-07-r770-large-file-headroom-ab": 5 * 2**30,
@@ -541,7 +543,7 @@ def request_watch_stop(label):
     return {"stop_requested": True, "path": str(path)}
 
 
-def run_socket_watcher(label):
+def run_socket_watcher(label, extra_sample=None):
     stop_path = watch_stop_path(label)
     observer = None
     observer_id = "R{}:{}:{}".format(HOST, os.getpid(), time.time_ns())
@@ -556,7 +558,8 @@ def run_socket_watcher(label):
         observed_at_ns = time.time_ns()
         emit({"kind": "sample", "host": HOST, "run_id": RUN, "label": label,
               "observer_id": observer_id, "observed_at_ns": observed_at_ns,
-              "resource": rx.resource_sample(), "sockets": rows})
+              "resource": rx.resource_sample(), "sockets": rows,
+              **(extra_sample() if extra_sample is not None else {})})
 
         snapshot_count += 1
         selected_socket_count += len(rows)
@@ -614,7 +617,8 @@ def run_socket_watcher(label):
                           "event_loss_count": 0, "drain_grace_seconds": 0.5,
                           "stopped_at_ns": time.time_ns()})
                     return 0
-            time.sleep(0.02 if RUN.startswith("2026-12-07-r770-large-file-headroom-") else 0.1)
+            fast = RUN.startswith(("2026-12-07-r770-large-file-headroom-", "2026-12-07-r770-forward-path-"))
+            time.sleep(0.02 if fast else 0.1)
     except Exception as error:
         emit({"kind": "observer_error", "host": HOST, "run_id": RUN, "label": label,
               "observer_id": observer_id, "error": "{}: {}".format(type(error).__name__, error),

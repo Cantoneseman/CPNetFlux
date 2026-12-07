@@ -107,6 +107,12 @@ def parse_inet_diag_message(payload, observed_at_ns=None, source="snapshot"):
     cookie = "".join("{:08x}".format(word) for word in cookie_words)
     attrs = _parse_attributes(payload[SOCKET_DIAG_HEADER_BYTES:])
     info = attrs.get(INET_DIAG_INFO, b"")
+    def tcp_u32(offset):
+        return struct.unpack_from("=I", info, offset)[0] if len(info) >= offset + 4 else None
+
+    def tcp_u64(offset):
+        return struct.unpack_from("=Q", info, offset)[0] if len(info) >= offset + 8 else None
+
     has_tcp_info = len(info) >= TCP_INFO_MIN_BYTES
     retrans_total = struct.unpack_from("=I", info, 100)[0] if has_tcp_info else None
     bytes_retrans = struct.unpack_from("=Q", info, 208)[0] if has_tcp_info else None
@@ -133,7 +139,18 @@ def parse_inet_diag_message(payload, observed_at_ns=None, source="snapshot"):
         # Linux tcp_info optional extensions, independently length checked.
         "bytes_acked": struct.unpack_from("=Q", info, 120)[0] if len(info) >= 128 else None,
         "bytes_received": struct.unpack_from("=Q", info, 128)[0] if len(info) >= 136 else None,
-        "bytes_sent": struct.unpack_from("=Q", info, 200)[0] if len(info) >= 208 else None,
+        "bytes_sent": tcp_u64(200),
+        "snd_mss": tcp_u32(16),
+        "unacked": tcp_u32(24),
+        "rtt_us": tcp_u32(68),
+        "snd_cwnd": tcp_u32(80),
+        "rcv_space": tcp_u32(96),
+        "notsent_bytes": tcp_u32(144),
+        "busy_time_us": tcp_u64(168),
+        "rwnd_limited_us": tcp_u64(176),
+        "sndbuf_limited_us": tcp_u64(184),
+        "snd_wnd": tcp_u32(228),
+        "rcv_wnd": tcp_u32(232),
     }
 
 
