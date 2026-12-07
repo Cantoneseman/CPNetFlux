@@ -762,7 +762,10 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
          options.tls.expectedPeerSpkiSha256.empty() ||
          options.dataTlsMode != core::io::DataTlsMode::Required ||
          options.dataTransport != core::io::DataTransport::Tcp ||
-         options.connections != 1 || options.linkSetLinks != 1 ||
+         (options.fileParallelism != 1 &&
+          (options.fileParallelism != 4 || !options.dynamicFileScheduling ||
+           !options.reuseDataSession || options.checksumAlgorithm != checksum::ChecksumAlgorithm::Crc32c)) ||
+         options.connections != options.fileParallelism || options.linkSetLinks != 1 ||
          options.localBindAddresses.size() != 1 || options.siteDataPortBase == 0))
         return common::Status::invalidArgument("V3 site binding requires pinned control/data mTLS, TCP and explicit local bind");
     if (options.siteManaged) {

@@ -1006,6 +1006,27 @@ struct DirectoryLifetime {
     std::mutex terminalMutex;
     common::Status terminalStatus;
 };
+struct ManagedGrantIdentity {
+    std::string revision;
+    std::string root;
+    dev_t device;
+    ino_t inode;
+    bool overwrite;
+    bool operator==(const ManagedGrantIdentity&) const = default;
+};
+
+common::Result<ManagedGrantIdentity> managedGrantIdentity(
+    const std::string& path, const std::string& boundary, const std::string& pin,
+    bool upload, const std::string& alias) {
+    auto grant = findSiteGrant(path, pin, upload, alias, boundary);
+    if (!grant.isOk()) return grant.status();
+    struct stat info {};
+    if (::lstat(grant.value().root.c_str(), &info) != 0 || !S_ISDIR(info.st_mode))
+        return common::Status::invalidArgument("V3 site directory is unavailable");
+    return ManagedGrantIdentity{grant.value().revision, grant.value().root,
+                                info.st_dev, info.st_ino, grant.value().overwrite};
+}
+
 struct DynamicDirectory {
     std::shared_ptr<DirectoryLifetime> lifetime = std::make_shared<DirectoryLifetime>();
     ~DynamicDirectory() {
@@ -1014,7 +1035,8 @@ struct DynamicDirectory {
         lifetime->released.store(true, std::memory_order_release);
     }
     std::string destination;
-    std::string siteGrantRevision;
+    std::uint32_t dataBytes = 0;
+    bool directoryMetadata = false;
     bool upload;
     std::uint32_t compressionCodecs = 0;
     std::uint32_t channels, window, total;
@@ -1045,15 +1067,19 @@ struct DynamicDirectory {
 struct DirectoryRegistration {
     std::shared_ptr<DynamicDirectory> directory;
     std::shared_ptr<DirectoryLifetime> lifetime;
+    std::optional<ManagedGrantIdentity> managedGrant;
 };
 std::mutex directoryRegistryMutex;
 std::unordered_map<std::string, DirectoryRegistration> directoryRegistry;
 struct DirectoryDrainResult { bool drained = true; common::Status terminalStatus; };
-DirectoryDrainResult drainDynamicDirectory(const std::string& key) {
+DirectoryDrainResult drainDynamicDirectory(const std::string& key,
+                                          const std::optional<ManagedGrantIdentity>& grant) {
     std::lock_guard lock(directoryRegistryMutex);
     const auto found = directoryRegistry.find(key);
     if (found == directoryRegistry.end()) return {};
     auto& registration = found->second;
+    if (registration.managedGrant != grant)
+        return {true, common::Status::invalidArgument("V3 site batch authorization changed")};
     if (registration.lifetime->released.load(std::memory_order_acquire))
         return {true, registration.lifetime->terminal()};
     if (!registration.directory) {
@@ -1086,7 +1112,9 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
     std::uint32_t channels, std::uint32_t window, std::uint32_t requestedTotal,
     std::uint32_t channelIndex, std::uint64_t chunkSize,
     checksum::ChecksumAlgorithm checksumAlgorithm,
-    const ControlServerOptions& policyOptions, std::uint32_t compressionCodecs) {
+    const ControlServerOptions& policyOptions, std::uint32_t compressionCodecs,
+    const std::optional<ManagedGrantIdentity>& managedGrant, std::uint32_t dataBytes,
+    bool directoryMetadata) {
     std::lock_guard lock(directoryRegistryMutex);
     for (auto i = directoryRegistry.begin(); i != directoryRegistry.end();)
         if (i->second.lifetime->released.load(std::memory_order_acquire))
@@ -1095,14 +1123,16 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
     const auto found = directoryRegistry.find(key);
     if (found != directoryRegistry.end() && found->second.directory) {
         auto existing = found->second.directory;
-        if (existing->siteGrantRevision != policyOptions.siteGrantRevision)
+        if (found->second.managedGrant != managedGrant)
             return common::Status::invalidArgument("V3 site authorization changed");
         if (existing->destination != destination || existing->upload != upload ||
             existing->compressionCodecs != compressionCodecs ||
             existing->channels != channels || existing->window != window ||
+            (managedGrant && (existing->dataBytes != dataBytes || existing->directoryMetadata != directoryMetadata)) ||
             (upload && existing->total != requestedTotal)) {
-            existing->batch->cancel(common::Status::invalidArgument("dynamic batch parameters changed"));
-            return common::Status::invalidArgument("dynamic batch parameters changed");
+            auto error = common::Status::invalidArgument("dynamic batch parameters changed");
+            if (!managedGrant) existing->batch->cancel(error);
+            return error;
         }
         auto attached = existing->batch->attach(channelIndex);
         if (!attached.isOk()) return attached;
@@ -1114,7 +1144,8 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
     created->transactions=core::io::makePersistentTransferContext(
         persistentPolicy(policyOptions,false,compressionCodecs));
     created->destination = destination; created->upload = upload;
-    created->siteGrantRevision = policyOptions.siteGrantRevision;
+    created->dataBytes = dataBytes;
+    created->directoryMetadata = directoryMetadata;
     created->compressionCodecs = compressionCodecs;
     created->channels = channels; created->window = window; created->total = requestedTotal;
     if (!upload) {
@@ -1136,10 +1167,11 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
         created->queue = std::make_unique<core::io::DynamicFileQueue>(
             std::move(expanded.value()),channels,window,channels*window*2);
     }
-    created->batch = std::make_shared<core::io::PersistentDirectoryBatch>(created->total,channels);
+    created->batch = std::make_shared<core::io::PersistentDirectoryBatch>(
+        created->total, channels, managedGrant.has_value());
     auto attached = created->batch->attach(channelIndex);
     if (!attached.isOk()) return attached;
-    directoryRegistry[key] = {created, created->lifetime};
+    directoryRegistry[key] = {created, created->lifetime, managedGrant};
     return created;
 }
 struct DynamicDirectoryGuard {
@@ -1173,7 +1205,8 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     const std::string& requested, std::uint32_t pendingWindow, std::uint32_t channelIndex,
     std::uint32_t channelCount, std::uint32_t requestedTotalFiles, const std::string& batchId = {},
     bool resume = false, std::uint32_t dataBytes = 65532, bool directoryMetadata = false,
-    std::uint32_t compressionCodecs = 0, const std::string& managedBatchPrefix = {}) {
+    std::uint32_t compressionCodecs = 0, const std::string& managedBatchPrefix = {},
+    const std::optional<ManagedGrantIdentity>& managedGrant = std::nullopt) {
     namespace fs = std::filesystem;
     if (channelCount == 0 || channelCount > core::io::kPersistentTreeMaxChannels ||
         channelIndex >= channelCount)
@@ -1216,13 +1249,15 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
             : managedBatchPrefix + batchId;
         auto group = acquireDynamicDirectory(guard.key, destination.string(),
             upload, channelCount, pendingWindow, requestedTotalFiles, channelIndex, options.chunkSize,
-            options.checksumAlgorithm, options, compressionCodecs);
+            options.checksumAlgorithm, options, compressionCodecs, managedGrant, dataBytes, directoryMetadata);
         if (!group.isOk()) return sendLine(control, formatReply(550, group.status().message()));
         guard.directory = group.value();
         guard.attached = true;
-        guard.directory->batch->bind(channelIndex, control->fd(), -1, false,
-            [&data] { data.shutdown(); });
-        guard.controlFd = control->fd();
+        if (!siteManaged) {
+            guard.directory->batch->bind(channelIndex, control->fd(), -1, false,
+                [&data] { data.shutdown(); });
+            guard.controlFd = control->fd();
+        }
     }
     std::vector<core::io::PersistentFileIdentity> files;
     std::uint32_t totalFiles = guard.directory ? guard.directory->total : requestedTotalFiles;
@@ -1306,6 +1341,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     status = data.configureDataFrameBytes(dataBytes);
     if (!status.isOk()) return status;
     if (guard.directory) {
+        if (siteManaged) guard.controlFd = control->fd();
         guard.directory->batch->bind(channelIndex, control->fd(), data.fd(), true,
             [&data] { data.shutdown(); });
         status = guard.directory->batch->waitReady(channelIndex,std::chrono::seconds(30));
@@ -1330,6 +1366,11 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
         guard.directory->batch->markDataActive(channelIndex);
     }
     core::io::PersistentDirectoryTransfer directoryTransfer;
+    if (directoryMetadata && upload && options.siteAuthorizePublication) {
+        directoryTransfer.callback = [&](const auto&, bool complete) {
+            return complete ? common::Status::ok() : options.siteAuthorizePublication();
+        };
+    }
     if (directoryMetadata && !upload) {
         auto directories = core::tree::scanLocalDirectories(destination.string());
         if (!directories.isOk()) return sendLine(control,formatReply(550,directories.status().message()));
@@ -1490,15 +1531,21 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             }
             std::string id = line.value().substr(17);
             std::string managedPrefix;
+            std::optional<ManagedGrantIdentity> managedGrant;
             if (siteManaged) {
                 std::istringstream fields(id);
                 std::string operation, alias, extra;
                 if (!(fields >> id >> operation >> alias) || (fields >> extra) ||
-                    (operation != "PUT" && operation != "GET") ||
-                    !findSiteGrant(options.sitePolicyPath, peerPin, operation == "PUT", alias, options.root).isOk()) {
+                    (operation != "PUT" && operation != "GET")) {
                     (void)sendLine(&control, formatReply(550, "V3 site batch authorization denied"));
                     continue;
                 }
+                auto grant = managedGrantIdentity(options.sitePolicyPath, options.root, peerPin, operation == "PUT", alias);
+                if (!grant.isOk()) {
+                    (void)sendLine(&control, formatReply(550, "V3 site batch authorization denied"));
+                    continue;
+                }
+                managedGrant = std::move(grant.value());
                 managedPrefix = siteBatchPrefix(options, peerPin, operation == "PUT", alias);
             }
             if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string::npos) {
@@ -1510,7 +1557,7 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             const auto key = managedPrefix.empty()
                 ? options.host + ":" + std::to_string(options.port) + ":" + root.value().fullPath + "/" + id
                 : managedPrefix + id;
-            const auto drain = drainDynamicDirectory(key);
+            const auto drain = drainDynamicDirectory(key, managedGrant);
             const bool drained = drain.drained;
             const bool terminal = drained && !drain.terminalStatus.isOk();
             (void)sendLine(&control, formatReply(terminal ? 550 : (drained ? 200 : 450),
@@ -1648,6 +1695,9 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                     if (!valid) break;
                 }
                 persistentNegotiated = valid && requestedSiteBinding == siteManaged &&
+                    (!siteManaged || requestedChannels == 1 ||
+                     (requestedChannels == 4 && options.siteMaxLanes == 4 && requestedDynamic &&
+                      checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c)) &&
                     checksumAlgorithm == options.checksumAlgorithm &&
                     (!hasDataBytes || (requestedDataTransport == core::io::DataTransport::Tcp &&
                         checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
@@ -1733,23 +1783,23 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             }
             auto transferOptions = options;
             std::string managedPrefix;
+            std::optional<ManagedGrantIdentity> managedGrant;
             if (siteManaged) {
-                auto grant = findSiteGrant(options.sitePolicyPath, peerPin, upload, requested, options.root);
+                auto grant = managedGrantIdentity(options.sitePolicyPath, options.root, peerPin, upload, requested);
                 if (!grant.isOk()) {
                     passive.reset();
                     session.clearPassiveReady();
                     (void)sendLine(&control, formatReply(550, "V3 site directory authorization denied"));
                     continue;
                 }
-                const auto revision = grant.value().revision;
+                managedGrant = std::move(grant.value());
                 managedPrefix = siteBatchPrefix(options, peerPin, upload, requested);
-                transferOptions.root = grant.value().root;
-                transferOptions.siteOverwrite = grant.value().overwrite;
-                transferOptions.siteGrantRevision = revision;
+                transferOptions.root = managedGrant->root;
+                transferOptions.siteOverwrite = managedGrant->overwrite;
                 transferOptions.siteAuthorizePublication = [path = options.sitePolicyPath, peerPin,
-                    upload, alias = requested, boundary = options.root, revision] {
-                    auto current = findSiteGrant(path, peerPin, upload, alias, boundary);
-                    if (!current.isOk() || current.value().revision != revision)
+                    upload, alias = requested, boundary = options.root, expected = *managedGrant] {
+                    auto current = managedGrantIdentity(path, boundary, peerPin, upload, alias);
+                    if (!current.isOk() || current.value() != expected)
                         return common::Status::invalidArgument("V3 site grant ended");
                     return common::Status::ok();
                 };
@@ -1757,7 +1807,8 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             }
             auto status = runPersistentDirectory(&control, &session, &passive, transferOptions,
                 upload, requested, persistentWindow, channelIndex, channelCount, totalFiles, batchId,
-                persistentResume, persistentDataBytes, persistentDirectories, persistentCodecs, managedPrefix);
+                persistentResume, persistentDataBytes, persistentDirectories, persistentCodecs,
+                managedPrefix, managedGrant);
             if (!status.isOk()) return;
             continue;
         }

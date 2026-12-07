@@ -177,6 +177,23 @@ TEST(PersistentDirectoryBatchTest, RejectsDuplicatePathsForeignAndStaleCompletio
     ASSERT_TRUE(batch.fileEvent(0,files[0],Status::ok(),true).isOk());
     EXPECT_FALSE(batch.fileEvent(0,files[0],Status::ok(),true).isOk());
 }
+TEST(PersistentDirectoryBatchTest, ManagedLaneRetainsOwnershipUntilItsWorkerDetaches) {
+    PersistentDirectoryBatch batch(0, 1, true);
+    ASSERT_TRUE(batch.attach(0).isOk());
+    batch.bind(0, -1, -1);
+    ASSERT_TRUE(batch.failChannel(0, Status::transportError("data disconnected")).isOk());
+    EXPECT_FALSE(batch.allChannelsDetached());
+    EXPECT_FALSE(batch.attach(0).isOk());
+    EXPECT_TRUE(batch.status().isOk());
+    batch.unbind(0);
+    EXPECT_TRUE(batch.allChannelsDetached());
+    ASSERT_TRUE(batch.attach(0).isOk());
+    batch.bind(0, -1, -1);
+    EXPECT_TRUE(batch.waitReady(0, std::chrono::milliseconds(10)).isOk());
+    EXPECT_TRUE(batch.finish(0, std::chrono::milliseconds(10)).isOk());
+    batch.unbind(0);
+    EXPECT_TRUE(batch.completeAndDetached());
+}
 TEST(PersistentDirectoryBatchTest, MissingParticipantTimesOutAndReleasesSockets) {
     int fds[2]; ASSERT_EQ(::socketpair(AF_UNIX,SOCK_STREAM,0,fds),0);
     PersistentDirectoryBatch batch(0,2);ASSERT_TRUE(batch.attach(0).isOk());batch.bind(0,fds[0],-1);

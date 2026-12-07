@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise station management using two independently initialized TLS agents."""
 
+import hashlib
+import json
 import os
 import socket
 import ssl
@@ -180,7 +182,7 @@ class AgentTest(SitePairingTest):
                     "--bin-dir", build, "--v3-key", str(self.root / f"{name}-v3.key"), *args]
 
         with (self.root / "v3.log").open("w") as log:
-            server = subprocess.Popen(command("guangzhou", "start-v3", "--root", str(root)),
+            server = subprocess.Popen(command("guangzhou", "start-v3", "--root", str(root), "--site-lanes", "4"),
                                       stdout=log, stderr=subprocess.STDOUT)
             try:
                 for _ in range(100):
@@ -213,6 +215,30 @@ class AgentTest(SitePairingTest):
                 self.assertEqual((destination / "file").read_bytes(), payload)
                 code, output = transfer("download", "results", destination, "--resume")
                 self.assertEqual(code, 0, output)
+                multi_source = self.root / "source-multilane"
+                multi_source.mkdir()
+                multi_target = root / "multilane"
+                multi_target.mkdir()
+                for direction in ("upload", "download"):
+                    self.cli("guangzhou", "grant", sz, "--direction", direction, "--alias", "multi",
+                             "--root", str(multi_target), "--valid-for", "3600")
+                for index in range(8):
+                    (multi_source / f"lane-{index}").write_bytes(bytes([index]) + payload)
+                for direction, local in (("upload", multi_source),
+                                         ("download", self.root / "download-multilane")):
+                    receipt = self.root / f"{direction}-multilane.json"
+                    code, output = transfer(direction, "multi", local, "--site-lanes", "4",
+                                            "--json-summary", str(receipt))
+                    self.assertEqual(code, 0, output + (self.root / "v3.log").read_text()[-6000:])
+                    actual = json.loads(receipt.read_text())
+                    self.assertEqual(actual["result"], "pass", actual)
+                    self.assertEqual(actual["data_connect_count"], 4, actual)
+                    self.assertTrue(actual["control_tls_verified"] and actual["data_tls_verified"], actual)
+                    published = multi_target if direction == "upload" else local
+                    for index in range(8):
+                        name = f"lane-{index}"
+                        self.assertEqual(hashlib.sha256((published / name).read_bytes()).digest(),
+                                         hashlib.sha256((multi_source / name).read_bytes()).digest(), name)
                 replacement = b"overwrite"
                 (source / "file").write_bytes(replacement)
                 code, output = transfer("upload", "inbox", source)
@@ -290,6 +316,13 @@ class AgentTest(SitePairingTest):
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertEqual((self.root / "repaired" / "file").read_bytes(), replacement)
+                default_refused = cmd + ["--site-lanes", "4"]
+                target_index = default_refused.index("--local-dir") + 1
+                target = self.root / "four-lanes-disabled"
+                default_refused[target_index] = str(target)
+                proc = subprocess.run(default_refused, capture_output=True, text=True, timeout=12)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertFalse((target / "file").exists())
             finally:
                 if server.poll() is None:
                     server.terminate()

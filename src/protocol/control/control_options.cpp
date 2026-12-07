@@ -359,6 +359,11 @@ common::Result<ControlServerOptions> parseControlServerOptions(int argc, const c
                 return parsed.status();
             }
             options.tls.clientAuth = parsed.value();
+        } else if (option == "--site-max-lanes") {
+            auto parsed = parseUnsigned(value, option);
+            if (!parsed.isOk() || (parsed.value() != 1 && parsed.value() != 4))
+                return common::Status::invalidArgument("--site-max-lanes must be 1 or 4");
+            options.siteMaxLanes = static_cast<std::uint32_t>(parsed.value());
         } else if (option == "--site-policy") {
             if (!std::filesystem::path(value).is_absolute())
                 return common::Status::invalidArgument("--site-policy requires an absolute path");
@@ -426,6 +431,8 @@ common::Result<ControlServerOptions> parseControlServerOptions(int argc, const c
          options.dataTransport != core::io::DataTransport::Tcp ||
          options.connections != 1))
         return common::Status::invalidArgument("V3 site binding requires control/data mTLS, TCP and one connection per lane");
+    if (options.siteMaxLanes > 1 && options.sitePolicyPath.empty())
+        return common::Status::invalidArgument("--site-max-lanes requires --site-policy");
     options.tls.trustSiteLeaves = !options.sitePolicyPath.empty();
     if (options.tls.trustSiteLeaves) {
         in_addr ip{};
@@ -471,7 +478,7 @@ std::string controlServerUsage(const char* programName) {
               "[--user <name>] [--password <password>] [--event-log <path>] [--link-set-capabilities <bits>] "
               "[--tls-mode off|explicit|required] [--tls-cert-file <path>] "
               "[--tls-key-file <path>] [--tls-ca-file <path>] "
-              "[--tls-client-auth none|required] [--data-tls-mode off|required] [--site-policy <absolute-path>] "
+              "[--tls-client-auth none|required] [--data-tls-mode off|required] [--site-policy <absolute-path>] [--site-max-lanes 1|4] "
               "[--data-transport tcp|rdma]";
     return output.str();
 }

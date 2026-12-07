@@ -7,6 +7,7 @@
   "web_dir": "/usr/share/cpnetflux/starlight",
   "public_origin": "https://starlight.example.org",
   "timeout_seconds": 300,
+  "site_lanes": 1,
   "locations": {
     "project": {"label": "平台项目目录", "root": "/srv/starlight/project"},
     "peer-inbox": {"label": "对端接收目录", "site_id": "replace-with-peer-id", "alias": "inbox"},

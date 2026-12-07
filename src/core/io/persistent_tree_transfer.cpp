@@ -397,6 +397,10 @@ class FileTransaction {
         download_ = download;
         auto valid = tree::validateTreeRelativePath(id.relativePath);
         if (!valid.isOk()) return valid;
+        if (policy_.authorizePublication) {
+            auto authorized = policy_.authorizePublication();
+            if (!authorized.isOk()) return authorized;
+        }
         std::error_code error;
         fs::path parent = fs::canonical(root, error);
         if (error) return Status::runtimeError("invalid persistent destination root");
@@ -414,8 +418,6 @@ class FileTransaction {
         }
         output_ = policy_.outputPath.empty() ? (parent / relative.filename()).string() : policy_.outputPath;
         if (policy_.authorizePublication) {
-            auto authorized = policy_.authorizePublication();
-            if (!authorized.isOk()) return authorized;
             const auto name = relative.filename().string();
             if (name.find(".part.") != std::string::npos || name.ends_with(".manifest"))
                 return Status::invalidArgument("managed upload uses a reserved file name");

@@ -25,6 +25,7 @@ p = argparse.ArgumentParser()
 p.add_argument('--state-dir')
 p.add_argument('action')
 p.add_argument('site')
+p.add_argument('--site-lanes', type=int, default=1)
 for name in ('direction', 'alias', 'local-dir', 'timeout-ms', 'bin-dir', 'v3-key', 'json-summary'):
     p.add_argument('--' + name)
 a = p.parse_args()
@@ -40,7 +41,9 @@ Path(a.json_summary).write_text(json.dumps(dict(
     control_tls_verified=True, data_tls_verified=True, checksum_algorithm='crc32c',
     file_count=2, completed_files=2, failed_files=0, changed_files=0,
     directory_count=1, completed_directories=1, failed_directories=0,
-    bytes_total=17, tree_hash='crc32c:b1ce0077')))
+    bytes_total=17, tree_hash='crc32c:b1ce0077',
+    lane_endpoints=[dict(channel_index=index, data_connections=1) for index in
+                    range(1 if Path(a.local_dir).name == 'partial-lanes' else a.site_lanes)])))
 """
 
 class UnixHttp(http.client.HTTPConnection):
@@ -181,6 +184,20 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(self.post("first")[1], done)
         self.assertEqual(self.call("GET", path)[1]["state"], "cancelled")
         self.assertEqual(len((self.root / "launches").read_text().splitlines()), 1)
+
+    def test_deployment_opt_in_requires_summary_for_all_lanes(self):
+        self.stop(self.proc)
+        cfg = json.loads(self.config.read_text())
+        cfg["site_lanes"] = 4
+        self.config.write_text(json.dumps(cfg))
+        (self.root / "data/partial-lanes").mkdir()
+        self.start()
+        status, task = self.post("four-lanes")
+        self.assertEqual(status, 202)
+        self.terminal(task, "succeeded")
+        status, task = self.post("partial-lanes", source_path="partial-lanes")
+        self.assertEqual(status, 202)
+        self.assertEqual(self.terminal(task, "failed")["error"]["code"], "invalid_summary")
 
     def test_exit_without_evidence_fails(self):
         status, task = self.post("missing", source_path="missing-summary")

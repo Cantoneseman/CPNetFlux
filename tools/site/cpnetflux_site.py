@@ -553,6 +553,8 @@ def runtime_command(args, path, state):
                    "--port", str(local["port"]), "--data-port-base", str(local["data_port_base"]),
                    "--root", str(root), "--tls-client-auth", "required",
                    "--site-policy", str(path.parent / "v3-policy")]
+        if args.site_lanes == 4:
+            command.extend(("--site-max-lanes", "4"))
     else:
         profile = peer_profile(state, args.site_id)
         require(NAME.fullmatch(args.alias), "invalid directory alias")
@@ -570,6 +572,10 @@ def runtime_command(args, path, state):
                    "--transfer-timeout-ms", str(args.timeout_ms)]
         if args.json_summary is not None:
             command.extend(("--json-summary", str(args.json_summary.absolute())))
+        if args.site_lanes == 4:
+            command.extend(("--connections", "4", "--file-parallelism", "4", "--control-reuse", "worker",
+                            "--data-session-reuse", "tree", "--file-scheduling", "dynamic",
+                            "--reconnect-attempts", "2"))
         if args.resume:
             command.append("--resume")
     return command + ["--tls-mode", "required", "--data-tls-mode", "required", "--data-transport", "tcp",
@@ -739,6 +745,7 @@ def parser():
     transfer.add_argument("--resume", action="store_true")
     transfer.add_argument("--json-summary", type=Path)
     for operation in (start, transfer):
+        operation.add_argument("--site-lanes", type=int, choices=(1, 4), default=1)
         operation.add_argument("--bin-dir", type=Path, required=True)
         operation.add_argument("--v3-key", type=Path, required=True)
     commands.add_parser("confirm-peer").add_argument("site_id")

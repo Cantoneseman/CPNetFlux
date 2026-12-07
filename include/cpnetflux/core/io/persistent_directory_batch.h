@@ -12,7 +12,8 @@ namespace cpnetflux::core::io {
 // One authenticated directory batch; channel sockets remain owned by their connection threads.
 class PersistentDirectoryBatch {
  public:
-    PersistentDirectoryBatch(std::uint32_t total, std::uint32_t channels);
+    PersistentDirectoryBatch(std::uint32_t total, std::uint32_t channels,
+                             bool managedOwnership = false);
     ~PersistentDirectoryBatch();
     [[nodiscard]] common::Status attach(std::uint32_t channel);
     void bind(std::uint32_t channel, int controlFd, int dataFd, bool ready = true,
@@ -54,11 +55,13 @@ class PersistentDirectoryBatch {
     common::Status wait(bool finishing, std::chrono::milliseconds timeout, std::uint32_t observingChannel);
     void failLocked(const common::Status& status);
     void failChannelLocked(std::uint32_t channel, const common::Status& status);
+    void releaseChannelLeasesLocked(std::uint32_t channel);
     void checkConnectionsLocked();
     std::mutex mutex_;
     std::condition_variable changed_;
     std::thread monitor_;
     bool stopped_ = false, finished_ = false;
+    const bool managedOwnership_;
     std::vector<Channel> channels_;
     std::unordered_map<std::uint32_t, File> files_;
     std::unordered_set<std::string> paths_, transfers_;

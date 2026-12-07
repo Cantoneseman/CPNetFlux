@@ -88,6 +88,9 @@ class Config:
         self.bin_dir = config_path(cfg["bin_dir"])
         self.key = config_path(cfg["v3_key"])
         self.web = config_path(cfg["web_dir"]) if "web_dir" in cfg else None
+        self.site_lanes = cfg.get("site_lanes", 1)
+        if type(self.site_lanes) is not int or self.site_lanes not in (1, 4):
+            raise ValueError("site_lanes must be 1 or 4")
         self.timeout = cfg.get("timeout_seconds", 300)
         if type(self.timeout) is not int or not 1 <= self.timeout <= 86400:
             raise ValueError("timeout_seconds outside 1–86400")
@@ -151,8 +154,11 @@ class Config:
             fail(400, "invalid_path")
         direction = "upload" if upload else "download"
         directory = local_directory(Path(local["root"]), request[local_field], direction)
-        return {"direction": direction, "directory": str(directory), "site": remote["site_id"],
+        plan = {"direction": direction, "directory": str(directory), "site": remote["site_id"],
                 "alias": remote["alias"]}
+        if self.site_lanes > 1:
+            plan["site_lanes"] = self.site_lanes
+        return plan
 
 
 def normalized_request(body):
@@ -364,6 +370,8 @@ class Jobs:
             "--v3-key", str(self.cfg.key), "--timeout-ms", str(self.cfg.timeout * 1000),
             "--json-summary", str(summary),
         ]
+        if "site_lanes" in plan:
+            args.extend(("--site-lanes", str(plan["site_lanes"])))
         try:
             with (run / "worker.log").open("xb") as log:
                 with subprocess.Popen(args, cwd=run, env=self.cfg.worker_env, stdin=subprocess.DEVNULL,
@@ -435,6 +443,16 @@ def valid_summary(data, plan):
                 "failed_files", "failed_directories", "changed_files", "bytes_total"):
         value = data.get(key)
         if type(value) is not int or not 0 <= value < (1 << 53):
+            return False
+    if "site_lanes" in plan:
+        lanes = data.get("lane_endpoints")
+        if not isinstance(lanes, list) or len(lanes) != plan["site_lanes"]:
+            return False
+        if any(not isinstance(lane, dict) or type(lane.get("channel_index")) is not int or
+               type(lane.get("data_connections")) is not int or lane["data_connections"] < 1
+               for lane in lanes):
+            return False
+        if {lane["channel_index"] for lane in lanes} != set(range(plan["site_lanes"])):
             return False
     tree_hash = data.get("tree_hash")
     return (data["completed_files"] == data["file_count"]

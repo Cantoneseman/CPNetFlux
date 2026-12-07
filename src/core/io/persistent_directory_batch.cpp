@@ -6,8 +6,9 @@
 #include <sys/socket.h>
 #include "cpnetflux/core/tree/tree_scan.h"
 namespace cpnetflux::core::io {
-PersistentDirectoryBatch::PersistentDirectoryBatch(std::uint32_t total, std::uint32_t channels)
-    : total_(total) {
+PersistentDirectoryBatch::PersistentDirectoryBatch(std::uint32_t total, std::uint32_t channels,
+                                                   bool managedOwnership)
+    : managedOwnership_(managedOwnership), total_(total) {
     if (!channels || channels > kPersistentTreeMaxChannels) status_ = common::Status::invalidArgument("invalid batch channels");
     else {
         channels_.resize(channels);
@@ -29,7 +30,8 @@ common::Status PersistentDirectoryBatch::attach(std::uint32_t channel) {
     if (!status_.isOk()) return status_;
     if (channel >= channels_.size() || channels_[channel].attached || finished_) {
         auto error = common::Status::invalidArgument("duplicate or invalid batch channel");
-        failLocked(error); return error;
+        if (!managedOwnership_) failLocked(error);
+        return error;
     }
     channels_[channel].attached = true;
     channels_[channel].ready = false;
@@ -41,8 +43,10 @@ common::Status PersistentDirectoryBatch::attach(std::uint32_t channel) {
 void PersistentDirectoryBatch::bind(std::uint32_t channel, int controlFd, int dataFd, bool ready,
                                     std::function<void()> dataShutdown) {
     std::lock_guard lock(mutex_);
-    channels_.at(channel).control = controlFd;
-    channels_.at(channel).data = dataFd;
+    auto& owner = channels_.at(channel);
+    if (managedOwnership_ && owner.failed) return;
+    owner.control = controlFd;
+    owner.data = dataFd;
     channels_.at(channel).ready = ready;
     channels_.at(channel).dataDisconnected = false;
     channels_.at(channel).dataActive = false;
@@ -68,6 +72,7 @@ void PersistentDirectoryBatch::unbind(std::uint32_t channel, int expectedControl
     // Preserve done=true for a healthy lane that finished before a sibling
     // retries. The retry must wait only for the failed lane to reattach.
     state.attached = false;
+    if (managedOwnership_ && state.failed) releaseChannelLeasesLocked(channel);
     changed_.notify_all();
 }
 void PersistentDirectoryBatch::failChannelLocked(std::uint32_t channel, const common::Status& status) {
@@ -76,21 +81,27 @@ void PersistentDirectoryBatch::failChannelLocked(std::uint32_t channel, const co
         return;
     }
     auto& state = channels_[channel];
-    const int controlFd = state.control;
     const int dataFd = state.data;
     auto dataShutdown = std::move(state.dataShutdown);
     state.ready = false;
     state.done = false;
     state.failed = true;
-    state.attached = false;
-    state.control = state.data = -1;
+    // A managed channel keeps its slot until the control thread has stopped using it.
+    if (!managedOwnership_) {
+        state.attached = false;
+        state.control = -1;
+    }
+    state.data = -1;
     // A control-side disconnect must interrupt the paired data accept/worker.
     // A data-side failure keeps the control session alive for the lane retry.
     if (status.message().find("control") != std::string::npos && dataFd >= 0)
         (void)::shutdown(dataFd, SHUT_RDWR);
     else if (status.message().find("control") != std::string::npos && dataShutdown)
         dataShutdown();
-    (void)controlFd;
+    if (!managedOwnership_) releaseChannelLeasesLocked(channel);
+    changed_.notify_all();
+}
+void PersistentDirectoryBatch::releaseChannelLeasesLocked(std::uint32_t channel) {
     for (auto& [fileId, file] : files_) {
         (void)fileId;
         for (auto lease = file.leases.begin(); lease != file.leases.end();) {
@@ -98,8 +109,6 @@ void PersistentDirectoryBatch::failChannelLocked(std::uint32_t channel, const co
             else ++lease;
         }
     }
-    changed_.notify_all();
-    (void)status;
 }
 common::Status PersistentDirectoryBatch::failChannel(
     std::uint32_t channel, const common::Status& status) {

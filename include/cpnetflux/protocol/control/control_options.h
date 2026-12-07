@@ -31,8 +31,8 @@ struct ControlServerOptions {
     std::uint16_t port = 2121;
     std::string root;
     std::string sitePolicyPath;
+    std::uint32_t siteMaxLanes = 1;
     bool siteOverwrite = false;
-    std::string siteGrantRevision;
     std::function<common::Status()> siteAuthorizePublication;
     std::uint16_t dataPortBase = 20200;
     std::uint32_t connections = 1;
