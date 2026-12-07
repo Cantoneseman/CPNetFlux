@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-os.environ["CPNETFLUX_HEADROOM_RUN"] = "2026-12-07-r770-large-file-headroom-mtls"
+os.environ["CPNETFLUX_HEADROOM_RUN"] = "2026-12-07-r770-large-file-headroom-mtls-02"
 import run_r770_large_file_headroom as headroom
 
 annual, node, rx, diag = headroom.annual, headroom.node, headroom.rx, headroom.diag
@@ -79,7 +79,11 @@ def make_identity():
 def import_card(identity):
     card = node.CRED / "peer-card.json"
     card.write_text(identity["card"])
-    return json.loads(command(*site("import-card", card, "--fingerprint", identity["fingerprint"])))
+    result = json.loads(command(*site("import-card", card, "--fingerprint", identity["fingerprint"])))
+    if result["site_id"] != identity["site_id"]:
+        raise ValueError("verified site identity does not match the exchanged receipt")
+    (node.CRED / "peer-id").write_text(result["site_id"])
+    return result
 
 
 def client(mode, label, peer):
@@ -87,7 +91,7 @@ def client(mode, label, peer):
         raise ValueError("unexpected transfer peer")
     destination = node.slot(label)
     summary = node.OUT / (label + ".summary.json")
-    other = json.loads((node.CRED / "peer-card.json").read_text())["site_id"]
+    other = (node.CRED / "peer-id").read_text()
     upload = mode == "managed-upload"
     argv = site("transfer", other, "--direction", "upload" if upload else "download",
                 "--alias", "inbox" if upload else "results",
@@ -144,7 +148,7 @@ def sample(initiator, mode, sources):
     receiver = 3 - sender
     label = f"r{initiator}-{mode}"
     row = {"label": label, "sender": sender, "receiver": receiver, "decision": "rejected"}
-    before = annual.both("snapshot")
+    row["before"] = before = annual.both("snapshot")
     try:
         result = annual.transfer(label, mode, sender, receiver)
         after = annual.both("snapshot")

@@ -13,7 +13,7 @@ INITIAL_RUN = "2026-12-07-r770-large-file-headroom-01"
 DIAGNOSIS_RUN = "2026-12-07-r770-large-file-headroom-02"
 COMPARISON_RUN = "2026-12-07-r770-large-file-headroom-ab"
 RUN = os.environ.get("CPNETFLUX_HEADROOM_RUN", DIAGNOSIS_RUN)
-if RUN not in (INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls"):
+if RUN not in (INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls", "2026-12-07-r770-large-file-headroom-mtls-02"):
     raise ValueError("unexpected headroom run ID")
 os.environ["CPNETFLUX_ANNUAL_RUN"] = RUN
 
