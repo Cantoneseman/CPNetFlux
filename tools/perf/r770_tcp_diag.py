@@ -130,6 +130,10 @@ def parse_inet_diag_message(payload, observed_at_ns=None, source="snapshot"):
         "tcp_info_present": has_tcp_info,
         "retrans_total": retrans_total,
         "bytes_retrans": bytes_retrans,
+        # Linux tcp_info optional extensions, independently length checked.
+        "bytes_acked": struct.unpack_from("=Q", info, 120)[0] if len(info) >= 128 else None,
+        "bytes_received": struct.unpack_from("=Q", info, 128)[0] if len(info) >= 136 else None,
+        "bytes_sent": struct.unpack_from("=Q", info, 200)[0] if len(info) >= 208 else None,
     }
 
 

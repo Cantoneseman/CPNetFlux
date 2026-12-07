@@ -14,6 +14,8 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -330,6 +332,43 @@ class ScopedManifestObservation {
  private:
     Session& session_;
 };
+// R770 diagnostic: populate backing pages of the actual transaction inode.
+Status prepareDiagnosticTargetPages(const storage::PosixFile& file, std::uint64_t size) {
+    constexpr std::size_t kDiagnosticBytes = 5ULL << 30;
+    constexpr long kTmpfsMagic = 0x01021994;
+    struct statfs filesystem{};
+    struct stat identity{};
+    const long pageSize = ::sysconf(_SC_PAGESIZE);
+    if (size != kDiagnosticBytes || pageSize <= 0 || ::fstatfs(file.fd(), &filesystem) != 0 ||
+        filesystem.f_type != kTmpfsMagic || ::fstat(file.fd(), &identity) != 0 ||
+        !S_ISREG(identity.st_mode) || identity.st_size != static_cast<off_t>(size))
+        return Status::invalidArgument("diagnostic target preparation requires a fresh 5 GiB tmpfs inode");
+    const auto started = Clock::now();
+    const double startedCpu = threadCpuSeconds(true);
+    auto allocated = file.preallocate(size);
+    if (!allocated.isOk()) return allocated;
+    const double allocationSeconds = secondsSince(started);
+    const double allocationCpu = threadCpuSeconds(true) - startedCpu;
+    void* mapping = ::mmap(nullptr, size, PROT_READ, MAP_SHARED, file.fd(), 0);
+    if (mapping == MAP_FAILED) return Status::runtimeError("diagnostic mincore mapping failed");
+    const std::size_t pages = (size + pageSize - 1) / pageSize;
+    std::vector<unsigned char> residency(pages);
+    const int result = ::mincore(mapping, size, residency.data());
+    const int unmapped = ::munmap(mapping, size);
+    const auto resident = std::count_if(residency.begin(), residency.end(),
+                                        [](unsigned char page) { return (page & 1U) != 0; });
+    if (result != 0 || unmapped != 0 || resident != static_cast<std::ptrdiff_t>(pages))
+        return Status::runtimeError("diagnostic transaction pages were not fully resident");
+    emitStderrObservation(
+        "CPNETFLUX_TARGET_RESIDENCY {\"inode\":%llu,\"device\":%llu,\"bytes\":%llu,"
+        "\"resident_pages\":%zu,\"page_bytes\":%ld,\"allocation_seconds\":%.9f,"
+        "\"allocation_cpu_seconds\":%.9f,\"prepare_seconds\":%.9f}\n",
+        static_cast<unsigned long long>(identity.st_ino), static_cast<unsigned long long>(identity.st_dev),
+        static_cast<unsigned long long>(size), pages, pageSize, allocationSeconds, allocationCpu,
+        secondsSince(started));
+    return Status::ok();
+}
+
 // Managed uploads across batches must serialize checkpoint ownership per output path.
 std::mutex managedOutputMutex;
 std::unordered_set<std::string> managedOutputs;
@@ -580,6 +619,14 @@ class FileTransaction {
         }
         auto resized = file_.resize(id.totalSize);
         if (!resized.isOk()) return resized;
+        if (const auto* resident = std::getenv("CPNETFLUX_DIAGNOSTIC_RESIDENT_TARGET");
+            resident && std::string_view(resident) != "off") {
+            if (std::string_view(resident) != "on" || !download || resume ||
+                !policy_.experimentalMappedDownload || policy_.authorizePublication)
+                return Status::invalidArgument("unsupported diagnostic target residency path");
+            auto prepared = prepareDiagnosticTargetPages(file_, id.totalSize);
+            if (!prepared.isOk()) return prepared;
+        }
         if (policy_.options.preallocateMode == storage::PreallocateMode::Full) {
             const auto started = Clock::now();
             const auto cpu = threadCpuSeconds(timing_ != nullptr);

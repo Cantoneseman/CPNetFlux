@@ -70,6 +70,7 @@ RUN_SIZES = {
     ANNUAL_5G_REJECTED_REVERSE_RUN: 5 * 2**30,
     ANNUAL_5G_REJECTED_REVERSE_PARTIAL_RUN: 5 * 2**30,
     COMFORT_DIAG_RUN: 128 * 2**20,
+    "2026-12-07-r770-large-file-headroom-01": 5 * 2**30,
     COMFORT_SECURITY_RUN: 2**30,
     COMFORT_FORWARD_RUN: 2**30,
     COMFORT_REVERSE_RUN: 2**30,
@@ -609,7 +610,7 @@ def run_socket_watcher(label):
                           "event_loss_count": 0, "drain_grace_seconds": 0.5,
                           "stopped_at_ns": time.time_ns()})
                     return 0
-            time.sleep(0.1)
+            time.sleep(0.02 if RUN == "2026-12-07-r770-large-file-headroom-01" else 0.1)
     except Exception as error:
         emit({"kind": "observer_error", "host": HOST, "run_id": RUN, "label": label,
               "observer_id": observer_id, "error": "{}: {}".format(type(error).__name__, error),

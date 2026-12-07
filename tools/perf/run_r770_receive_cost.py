@@ -296,7 +296,9 @@ def server(sample, profile):
 
 def cpu_usage(before, after):
     return {"user_s": after.ru_utime - before.ru_utime,
-            "system_s": after.ru_stime - before.ru_stime, "peak_rss_kib": after.ru_maxrss}
+            "system_s": after.ru_stime - before.ru_stime, "peak_rss_kib": after.ru_maxrss,
+            "minor_faults": after.ru_minflt - before.ru_minflt,
+            "major_faults": after.ru_majflt - before.ru_majflt}
 
 
 def transfer(sample, arm, profile, target):
