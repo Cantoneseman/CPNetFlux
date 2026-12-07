@@ -15,7 +15,9 @@ AFFINITY = "2026-12-07-r770-forward-path-affinity"
 ADMISSION = "2026-12-07-r770-forward-path-admission"
 IRQ_OVERLAP = "2026-12-07-r770-rx-irq-overlap-01"
 IRQ_RECEIPT = "2026-12-07-r770-rx-irq-overlap-01-receipt"
-IRQ_RUNS = (IRQ_OVERLAP, IRQ_RECEIPT)
+PAGE_PROFILE = "2026-12-07-r770-rx-page-profile-01"
+PAGE_LABEL = "r1-avoid-perf-cold"
+IRQ_RUNS = (IRQ_OVERLAP, IRQ_RECEIPT, PAGE_PROFILE)
 RUN = os.environ.get("CPNETFLUX_FORWARD_RUN", DIAG)
 if RUN not in (DIAG, AFFINITY, ADMISSION, *IRQ_RUNS):
     raise ValueError("unknown forward-path run")
@@ -123,9 +125,10 @@ def irq_plan():
 
 def owned_threads(receipt):
     processes = []
-    if not receipt.exists():
+    try:
+        owned = json.loads(receipt.read_text())
+    except FileNotFoundError:
         return processes
-    owned = json.loads(receipt.read_text())
     parent = PROC / str(owned["pid"])
     try:
         if rx.baseline.proc_info(owned["pid"])["start_ticks"] != owned["start"]:
@@ -210,6 +213,45 @@ def run_observed_client(args, env, label):
                     "controller_cpu": rx.cpu_usage(before, after)}
 
 
+def perf_client(args, env, label):
+    # Limit perf to this workload tree. The time command and transfer run as Su.
+    receipt = node.OUT / (label + ".client-pid.json")
+    timing = node.OUT / (label + ".perf-client-time.txt")
+    data = node.OUT / (label + ".perf.data")
+    variables = [f"{key}={value}" for key, value in env.items() if key.startswith("CPNETFLUX_")]
+    child = """
+import json, os, pathlib, sys
+receipt = pathlib.Path(sys.argv[1])
+fields = pathlib.Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+temporary = receipt.with_suffix(".tmp")
+temporary.write_text(json.dumps(dict(pid=os.getpid(), start=int(fields[19]), uid=os.getuid())))
+temporary.replace(receipt)
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+    command = ["/usr/bin/sudo", "-n", "/usr/bin/perf", "record", "-e", "cycles", "-F", "997",
+               "--call-graph", "dwarf,8192", "--sample-cpu", "-k", "MONOTONIC",
+               "--switch-events", "--no-buildid-cache", "-o", str(data), "--",
+               "/usr/bin/setpriv", "--reuid", str(os.getuid()), "--regid", str(os.getgid()),
+               "--init-groups", "--no-new-privs", "--",
+               "/usr/bin/env", "LC_ALL=C", *variables,
+               "/usr/bin/timeout", "--kill-after=4", "55s",
+               "/usr/bin/time", "-o", str(timing), "-f", "%e %U %S %M %R %F",
+               "/usr/bin/python3", "-I", "-c", child, str(receipt), *args]
+    start = time.monotonic()
+    proc = subprocess.run(command, capture_output=True, text=True)
+    wrapper_seconds = time.monotonic() - start
+    (node.OUT / (label + ".client.log")).write_text(proc.stdout + "\n" + proc.stderr)
+    identity = json.loads(receipt.read_text()) if receipt.exists() else {}
+    if proc.returncode != 0 or identity.get("uid") != os.getuid() or not data.is_file():
+        raise RuntimeError(f"scoped perf client failed: exit {proc.returncode}, see {label}.client.log")
+    elapsed, user, system, peak, minor, major = timing.read_text().split()
+    usage = dict(user_s=float(user), system_s=float(system), peak_rss_kib=int(peak),
+                 minor_faults=int(minor), major_faults=int(major))
+    return dict(seconds=float(elapsed), perf_wrapper_seconds=wrapper_seconds, returncode=proc.returncode,
+                command=args, perf_command=command, profile_pid=identity["pid"], profile_uid=identity["uid"],
+                controller_cpu=usage)
+
+
 def raw_client(label, peer):
     seconds = {"short": 1, "long": 8}[label.split("-")[-2]]
     args = ["iperf3", "-c", f"192.168.100.{peer}", "-B", node.IP, "-p", str(headroom.DATA_PORT),
@@ -234,12 +276,15 @@ def client(label, peer):
             raise ValueError("unexpected receiver affinity sample")
         args = ["taskset", "-c", "4,6,8,12,14,16,20,24", *args]
     if RUN in IRQ_RUNS:
-        if node.HOST != 2 or not any(label in pair for pair in IRQ_CAUSAL_CASES):
+        if node.HOST != 2 or (label != PAGE_LABEL and not any(label in pair for pair in IRQ_CAUSAL_CASES)):
             raise ValueError("unexpected RX IRQ overlap sample")
         args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
         cpus = IRQ_CPUS if label.startswith("r1-overlap-") else AVOID_CPUS
         args = ["taskset", "-c", ",".join(map(str, cpus)), *args]
-    _, row = run_observed_client(args, env, label)
+    if RUN == PAGE_PROFILE:
+        row = perf_client(args, env, label)
+    else:
+        _, row = run_observed_client(args, env, label)
     summary = node.OUT / (label + ".summary.json")
     row["summary"] = json.loads(summary.read_text()) if summary.exists() else {}
     return row
@@ -295,7 +340,8 @@ def main(commit):
             cases = ((1, ("r1-v3-cold",)), (2, ("r2-v3-cold",)))
         elif RUN in IRQ_RUNS:
             annual.record("receiver-source-plan", annual.call(2, "irq-plan"))
-            pairs = IRQ_CAUSAL_CASES if RUN == IRQ_OVERLAP else IRQ_CAUSAL_CASES[:1]
+            pairs = {IRQ_OVERLAP: IRQ_CAUSAL_CASES, IRQ_RECEIPT: IRQ_CAUSAL_CASES[:1],
+                     PAGE_PROFILE: ((PAGE_LABEL,),)}[RUN]
             cases = ((1, tuple(label for pair in pairs for label in pair)),)
         elif RUN == AFFINITY:
             cases = ((1, ("r1-unpinned-cold", "r1-pinned-cold")),)
