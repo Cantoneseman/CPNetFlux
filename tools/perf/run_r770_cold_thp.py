@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Admit a cold target mount policy with scoped, fixed-RSS R770 transfers."""
+
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+os.environ["CPNETFLUX_HEADROOM_RUN"] = os.environ["CPNETFLUX_COLD_THP_RUN"]
+import run_r770_forward_path as forward
+from generate_cpnetflux_tcp_source_plan import generate
+
+headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
+RUN = node.RUN
+ADMISSION, TLS, MATRIX, LONG = headroom.COLD_THP_RUNS
+node.IS_COMFORT = RUN == TLS
+POLICIES = {"never": "never", "within": "within_size"}
+QUEUES = (2, 3, 4, 5)
+CORES = {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)}
+
+
+def argv(host, *args):
+    command = ["env", f"CPNETFLUX_COLD_THP_RUN={RUN}", "python3", "-B",
+               str(Path(__file__).resolve()), "node", *map(str, args)]
+    if host == 1:
+        return command
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "r770-2", shlex.join(command)]
+
+
+def idle_window():
+    direct_sockets = [row for row in node.cmd(["ss", "-Htn", "state", "established"]).splitlines()
+                      if "192.168.100." in row]
+    snapshots = []
+    for index in range(3):
+        snapshots.append({"utc_ns": time.time_ns(), "counters": rx.snapshot()})
+        if index < 2:
+            time.sleep(1)
+    return {"established": direct_sockets, "snapshots": snapshots,
+            "end_established": [row for row in node.cmd(["ss", "-Htn", "state", "established"]).splitlines()
+                                if "192.168.100." in row]}
+
+
+def prepare_plan():
+    inventory = forward.inventory()
+    locations = {cpu: (numa, socket, core)
+                 for cpu, numa, socket, core in (
+                     map(int, row.split(",")) for row in inventory["cpu_layout"].splitlines()
+                     if not row.startswith("#"))}
+    cores = CORES[node.HOST]
+    physical = {locations[cpu] for cpu in cores}
+    if not set(cores) <= os.sched_getaffinity(0) or len(physical) != 4 or any(
+            numa != int(inventory["nic_numa"]) for numa, _, _ in physical):
+        raise RuntimeError("receiver affinity is no longer on four distinct NIC-local cores")
+    irq_bindings = {}
+    for queue in QUEUES:
+        suffix = f"mlx5_comp{queue}@pci:{inventory['nic_pci']}"
+        irqs = [row for row in inventory["irqs"].values() if row["description"] == suffix]
+        if len(irqs) != 1 or not irqs[0]["effective_cpus"].isdigit():
+            raise RuntimeError(f"queue {queue} needs a single observed IRQ CPU")
+        irq_cpu = int(irqs[0]["effective_cpus"])
+        rps = forward.NIC.parent / "queues" / f"rx-{queue}" / "rps_cpus"
+        if locations[irq_cpu] in physical or int(rps.read_text().strip().replace(",", ""), 16):
+            raise RuntimeError(f"queue {queue} overlaps the application or has active RPS")
+        irq_bindings[queue] = irq_cpu
+    identity = rx.identity()
+    text, report = generate(identity["nic"]["rss"], identity["rss_fields"], node.IP,
+                            f"192.168.100.{3-node.HOST}", QUEUES, range(61350, 61358),
+                            candidates=16, minimum=20000, maximum=32767)
+    with (node.OUT / "receiver-source-plan.txt").open("x") as stream:
+        stream.write(text)
+    return {"irq_bindings": irq_bindings, "receiver_cpus": cores,
+            "rss_plan": report, "irq_inventory": inventory["irqs"]}
+
+
+def result_client(mode, label, peer):
+    args, env = headroom.client_args(mode, label, peer)
+    args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
+    args = ["/usr/bin/taskset", "-c", ",".join(map(str, CORES[node.HOST])), *args]
+    _, result = forward.run_observed_client(args, env, label)
+    summary = node.OUT / (label + ".summary.json")
+    result["summary"] = json.loads(summary.read_text()) if summary.is_file() else {}
+    return result
+
+
+def validate_target(mode, label):
+    result = node.target_sha("mmap", label, node.SIZE)
+    target = node.slot(label) / "dataset/f000000.bin"
+    result.update(inode=target.stat().st_ino, device=target.stat().st_dev)
+    return result
+
+
+def receiver_in_namespace(mode, label, peer, mount_options, started):
+    result = result_client(mode, label, peer)
+    result["client_seconds"] = result["seconds"]
+    result["seconds"] = (time.monotonic_ns() - int(started)) / 1e9
+    result["mount_options"] = mount_options
+    if result["returncode"] == 0:
+        result["checked_target"] = validate_target(mode, label)
+    return result
+
+
+def receive(mode, label, peer):
+    if RUN == TLS:
+        return result_client(mode, label, peer)
+    slot = node.slot(label)
+    if not slot.is_dir() or any(slot.iterdir()) or slot.is_mount():
+        raise RuntimeError("private mount requires the empty owned target slot")
+    policy = POLICIES[label.split("-")[-2]]
+    namespace = os.readlink("/proc/self/ns/mnt")
+    script = Path(__file__).with_name("run_r770_cold_thp_receiver.sh")
+    started = time.monotonic_ns()
+    command = ["/usr/bin/sudo", "-n", "--", "/usr/bin/unshare", "--mount",
+               "--propagation", "private", "/usr/bin/bash", str(script),
+               str(slot), namespace, policy, str(node.SIZE), mode, label, peer,
+               RUN, str(started)]
+    proc = subprocess.run(command, check=True, capture_output=True, text=True, timeout=85)
+    if any(slot.iterdir()) or slot.is_mount():
+        raise RuntimeError("private receiver slot was not cleared")
+    (node.OUT / (label + ".mount.log")).write_text(proc.stderr)
+    result = json.loads(proc.stdout)
+    result["mount_cleanup"] = True
+    return result
+
+
+def node_main(action, *args):
+    if action == "idle-window":
+        node.emit(idle_window())
+    elif action == "rss-plan":
+        node.emit(prepare_plan())
+    elif action == "irq-inventory":
+        node.emit(forward.inventory()["irqs"])
+    elif action == "cp-client":
+        node.emit(receive(*args))
+    elif action == "ns-client":
+        node.emit(receiver_in_namespace(*args))
+    elif action == "watch":
+        return node.run_socket_watcher(args[0], forward.host_sampler(args[0]))
+    elif action == "sha":
+        mode, label, _ = args
+        if RUN == TLS:
+            node.emit(validate_target(mode, label))
+        else:
+            raise ValueError("readback occurs inside the private mount")
+    else:
+        return forward.node_main(action, args)
+    return 0
+
+
+def tls_credentials():
+    work = node.CRED
+    requests = annual.both("request-cert")
+    ca, key = work / "ca.pem", work / "ca.key"
+    node.cmd(["openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1",
+              "-subj", "/CN=CPNetFlux isolated R770 TLS test", "-addext", "basicConstraints=critical,CA:TRUE",
+              "-keyout", str(key), "-out", str(ca)])
+    token = secrets.token_urlsafe(32)
+    installed = {}
+    for host, csr in requests.items():
+        with tempfile.TemporaryDirectory(dir=work) as directory:
+            scratch = Path(directory)
+            request, cert, extensions = (scratch / name for name in ("host.csr", "host.pem", "ext"))
+            request.write_text(csr)
+            extensions.write_text(f"subjectAltName=IP:192.168.100.{host}\nextendedKeyUsage=serverAuth\n")
+            node.cmd(["openssl", "x509", "-req", "-in", str(request), "-CA", str(ca), "-CAkey", str(key),
+                      "-set_serial", str(secrets.randbits(127) + 1), "-days", "1",
+                      "-extfile", str(extensions), "-out", str(cert)])
+            installed[host] = annual.call(host, "install-cert", data={
+                "ca.pem": ca.read_text(), "host.pem": cert.read_text(),
+                "gridmap": "", "policy": "", "token": token})
+    annual.record("authentication", installed)
+
+
+def assert_idle():
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        checks = {host: pool.submit(annual.call, host, "idle-window") for host in annual.HOSTS}
+        receipt = {host: check.result() for host, check in checks.items()}
+    annual.record("isolation", receipt)
+    for row in receipt.values():
+        snapshots = [item["counters"] for item in row["snapshots"]]
+        if (row["established"] or row["end_established"]
+                or any(item["counters"] != snapshots[0]["counters"] for item in snapshots[1:])):
+            raise RuntimeError("other traffic or errors observed in the direct-link idle window")
+
+
+def execute_sample(label, mode, sender, before, source, plan):
+    size = node.SIZE
+    result = headroom.sample(0, "baseline", sender, before, source, label, mode=mode)
+    row_path = node.OUT / (label + ".json")
+    row = json.loads(row_path.read_text())
+    flows = row.get("receiver_rss", {}).get("flows", [])
+    errors = []
+    summary = row.get("result", {}).get("summary", {})
+    endpoints = summary.get("lane_endpoints", [])
+    if len(flows) != 4 or {flow["rss"]["queue"] for flow in flows} != set(QUEUES):
+        errors.append("four distinct planned RSS queues not observed")
+    if len(endpoints) != 4 or {item["tcp_last_incoming_cpu"] for item in endpoints} != set(
+            plan["irq_bindings"].values()):
+        errors.append("incoming data CPUs did not match the isolated receiver plan")
+    if row.get("target", {}).get("verified_chunks") != size // 2**20:
+        errors.append("verified chunk total did not match payload")
+    if RUN != TLS and not row.get("result", {}).get("mount_cleanup"):
+        errors.append("private mount cleanup receipt missing")
+    if any(summary.get(key) != value for key, value in {
+            "checksum_algorithm": "crc32c", "data_frame_logical_bytes": 262144,
+            "recovery_attempts_used": 0}.items()):
+        errors.append("checksum, DATA, or recovery summary mismatch")
+    result = dict(result, mode=mode, acceptance_errors=errors,
+                  target_gbps=30 if RUN == TLS else 35 if RUN == ADMISSION else 40)
+    result["network_and_correctness_pass"] = result["decision"] == "accepted" and not errors
+    result["target_pass"] = (result["network_and_correctness_pass"] and
+                             result["diagnostic_task_gbps"] >= result["target_gbps"])
+    annual.record(label + "-acceptance", result)
+    print(json.dumps(result), flush=True)
+    return result
+
+
+def main(commit):
+    annual.argv = argv
+    initial = annual.prepare_preflight(commit)
+    prepared, cleanup, rows = [], {}, []
+    try:
+        assert_idle()
+        for host in annual.HOSTS:
+            annual.call(host, "prepare")
+            prepared.append(host)
+        annual.record("socket-diag-loopback", annual.both("diag-selftest"))
+        if RUN == TLS:
+            tls_credentials()
+        directions = (1,) if RUN == ADMISSION else (1, 2)
+        for sender in directions:
+            receiver = 3 - sender
+            plan = annual.call(receiver, "rss-plan")
+            annual.record(f"r{receiver}-rss-plan", plan)
+            source = annual.call(sender, "seed", node.SIZE)
+            annual.record(f"r{sender}-source", source)
+            if source["bytes"] != node.SIZE or source["violations"]:
+                raise RuntimeError("source and memory preflight failed")
+            if RUN == ADMISSION:
+                choices = ("never", "within")
+            elif RUN == TLS:
+                choices = ("tls", "tls", "tls")
+            elif RUN == MATRIX:
+                choices = ("never", "within", "within", "never") * 2 + ("never", "within")
+            else:
+                choices = ("within",)
+            try:
+                for index, choice in enumerate(choices, 1):
+                    label = f"r{sender}-{index:02d}-{choice}-baseline"
+                    row = execute_sample(label, "tls" if RUN == TLS else "mmap",
+                                         sender, initial, source, plan)
+                    rows.append(row)
+                    if row.get("cleanup") != "pass":
+                        raise RuntimeError("owned receiver or service failed to clean up")
+                    if RUN in (MATRIX, LONG) and not row["network_and_correctness_pass"]:
+                        raise RuntimeError("formal strict network or correctness gate rejected")
+            finally:
+                if not annual.call(sender, "remove", "source"):
+                    raise RuntimeError("source file was not removed")
+            if annual.call(receiver, "irq-inventory") != plan["irq_inventory"]:
+                raise RuntimeError("receiver IRQ affinity changed")
+    finally:
+        for host in prepared:
+            try:
+                cleanup[host] = annual.call(host, "clean")
+                cleanup[host]["identity_unchanged"] = annual.call(host, "identity") == initial[host]
+            except Exception as error:
+                cleanup[host] = {"error": str(error)}
+        annual.record("postflight", {"rows": rows, "cleanup": cleanup})
+        if any(not all(result.get(key) for key in (
+                "payload_removed", "credential_removed", "listeners_empty", "identity_unchanged"))
+               for result in cleanup.values()):
+            raise RuntimeError("cleanup or original endpoint identity gate failed")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if len(sys.argv) >= 3 and sys.argv[1] == "node":
+        sys.exit(node_main(sys.argv[2], *sys.argv[3:]))
+    if len(sys.argv) != 3 or sys.argv[1] != "run" or not re.fullmatch("[0-9a-f]{40}", sys.argv[2]):
+        sys.exit("usage: CPNETFLUX_COLD_THP_RUN=RUN python3 run_r770_cold_thp.py run COMMIT")
+    main(sys.argv[2])

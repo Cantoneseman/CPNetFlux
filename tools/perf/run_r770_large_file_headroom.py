@@ -13,7 +13,9 @@ INITIAL_RUN = "2026-12-07-r770-large-file-headroom-01"
 DIAGNOSIS_RUN = "2026-12-07-r770-large-file-headroom-02"
 COMPARISON_RUN = "2026-12-07-r770-large-file-headroom-ab"
 RUN = os.environ.get("CPNETFLUX_HEADROOM_RUN", DIAGNOSIS_RUN)
-if RUN not in (INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
+COLD_THP_RUNS = tuple("2026-12-07-r770-cold-thp-admission-01" + suffix
+                      for suffix in ("", "-tls", "-ab", "-long"))
+if RUN not in (*COLD_THP_RUNS, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
                "2026-12-07-r770-large-file-headroom-mtls-02", "2026-12-07-r770-forward-path-02",
                "2026-12-07-r770-forward-path-affinity", "2026-12-07-r770-forward-path-admission",
                "2026-12-07-r770-rx-irq-overlap-01", "2026-12-07-r770-rx-irq-overlap-01-receipt",
@@ -161,7 +163,7 @@ def validate_residency(label, receiver, target):
     return note
 
 
-def sample(index, arm, sender, initial, source=None, label=None):
+def sample(index, arm, sender, initial, source=None, label=None, mode="mmap"):
     receiver = 3 - sender
     label = label or f"headroom-{index:02d}-{arm}"
     row = dict(arm=arm, sender=sender, receiver=receiver, decision="rejected",
@@ -172,9 +174,9 @@ def sample(index, arm, sender, initial, source=None, label=None):
             rx.require_capacity(annual.call(receiver, "snapshot"), node.SIZE)
             annual.call(receiver, "mkdir", label)
             mkdir = True
-        row["service"] = annual.call(sender, "service", "mmap", label)
+        row["service"] = annual.call(sender, "service", mode, label)
         row["before"] = before = annual.both("snapshot")
-        row["result"] = result = annual.transfer(label, "mmap", sender, receiver)
+        row["result"] = result = annual.transfer(label, mode, sender, receiver)
         time.sleep(0.4)
         row["after"] = after = annual.both("snapshot")
         records = {host: samples_for(label, host) for host in annual.HOSTS}
@@ -205,8 +207,8 @@ def sample(index, arm, sender, initial, source=None, label=None):
         if arm != "raw":
             receipt = annual.call(sender, "cp-receipt", label)
             row["sender_receipt"] = receipt
-            annual.validate_cp(result, receipt, "mmap", sender, receiver, node.SIZE)
-            target = annual.call(receiver, "sha", "mmap", label, node.SIZE)
+            annual.validate_cp(result, receipt, mode, sender, receiver, node.SIZE)
+            target = result.get("checked_target") or annual.call(receiver, "sha", mode, label, node.SIZE)
             row["target"] = target
             if (target["bytes"], target["sha256"]) != (source["bytes"], source["sha256"]):
                 raise ValueError("independent target SHA or byte count mismatch")
@@ -234,7 +236,7 @@ def sample(index, arm, sender, initial, source=None, label=None):
             if arm == "resident":
                 row["prepare"] = validate_residency(label, receiver, target)
             cpu = result["controller_cpu"]
-            row["receiver_cpu_s_per_gib"] = (cpu["user_s"] + cpu["system_s"]) / 5
+            row["receiver_cpu_s_per_gib"] = (cpu["user_s"] + cpu["system_s"]) / (node.SIZE / 2**30)
             row["diagnostic_task_gbps"] = node.SIZE * 8e-9 / result["seconds"]
         else:
             end = result["summary"]["end"]
