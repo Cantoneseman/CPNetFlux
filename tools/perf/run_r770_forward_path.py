@@ -175,6 +175,10 @@ def profile_env(mode, role=None):
 
 def client(label, peer):
     args, env = headroom.client_args("mmap", label, peer)
+    if label == "r1-pinned-cold":
+        if node.HOST != 2 or RUN != AFFINITY:
+            raise ValueError("unexpected receiver affinity sample")
+        args = ["taskset", "-c", "4,6,8,12,14,16,20,24", *args]
     _, row = run_observed_client(args, env, label)
     summary = node.OUT / (label + ".summary.json")
     row["summary"] = json.loads(summary.read_text()) if summary.exists() else {}
@@ -218,20 +222,26 @@ def main(commit):
             annual.call(host, "prepare")
             prepared.append(host)
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
-        for sender in (1, 2):
-            for window in ("short", "long"):
-                label = f"r{sender}-{window}-raw"
-                samples[label] = headroom.sample(0, "raw", sender, initial, label=label)
-                print(label, json.dumps(samples[label]), flush=True)
-        for sender in (1, 2):
-            label = f"r{sender}-v3-cold"
+        if RUN == DIAG:
+            for sender in (1, 2):
+                for window in ("short", "long"):
+                    label = f"r{sender}-{window}-raw"
+                    samples[label] = headroom.sample(0, "raw", sender, initial, label=label)
+                    print(label, json.dumps(samples[label]), flush=True)
+            cases = ((1, ("r1-v3-cold",)), (2, ("r2-v3-cold",)))
+        else:
+            cases = ((1, ("r1-unpinned-cold", "r1-pinned-cold")),)
+        for sender, labels in cases:
             source = annual.call(sender, "seed", node.SIZE)
             annual.record(f"source-r{sender}", source)
             if source["bytes"] != node.SIZE or source["violations"]:
                 raise RuntimeError(f"R{sender} source admission failed")
             try:
-                samples[label] = headroom.sample(0, "cold", sender, initial, source, label)
-                print(label, json.dumps(samples[label]), flush=True)
+                for label in labels:
+                    samples[label] = headroom.sample(0, "cold", sender, initial, source, label)
+                    print(label, json.dumps(samples[label]), flush=True)
+                    if samples[label]["cleanup"] != "pass":
+                        raise RuntimeError("sample cleanup failed")
             finally:
                 if not annual.call(sender, "remove", "source"):
                     raise RuntimeError("seed cleanup failed")
