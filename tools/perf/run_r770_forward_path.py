@@ -16,8 +16,10 @@ ADMISSION = "2026-12-07-r770-forward-path-admission"
 IRQ_OVERLAP = "2026-12-07-r770-rx-irq-overlap-01"
 IRQ_RECEIPT = "2026-12-07-r770-rx-irq-overlap-01-receipt"
 PAGE_PROFILE = "2026-12-07-r770-rx-page-profile-01"
+PAGE_RETRY = "2026-12-07-r770-rx-page-profile-01-retry"
+PAGE_RUNS = (PAGE_PROFILE, PAGE_RETRY)
 PAGE_LABEL = "r1-avoid-perf-cold"
-IRQ_RUNS = (IRQ_OVERLAP, IRQ_RECEIPT, PAGE_PROFILE)
+IRQ_RUNS = (IRQ_OVERLAP, IRQ_RECEIPT, *PAGE_RUNS)
 RUN = os.environ.get("CPNETFLUX_FORWARD_RUN", DIAG)
 if RUN not in (DIAG, AFFINITY, ADMISSION, *IRQ_RUNS):
     raise ValueError("unknown forward-path run")
@@ -280,8 +282,8 @@ def client(label, peer):
             raise ValueError("unexpected RX IRQ overlap sample")
         args += ["--tcp-data-source-port-plan", str(node.OUT / "receiver-source-plan.txt")]
         cpus = IRQ_CPUS if label.startswith("r1-overlap-") else AVOID_CPUS
-        args = ["taskset", "-c", ",".join(map(str, cpus)), *args]
-    if RUN == PAGE_PROFILE:
+        args = ["/usr/bin/taskset", "-c", ",".join(map(str, cpus)), *args]
+    if RUN in PAGE_RUNS:
         row = perf_client(args, env, label)
     else:
         _, row = run_observed_client(args, env, label)
@@ -341,7 +343,7 @@ def main(commit):
         elif RUN in IRQ_RUNS:
             annual.record("receiver-source-plan", annual.call(2, "irq-plan"))
             pairs = {IRQ_OVERLAP: IRQ_CAUSAL_CASES, IRQ_RECEIPT: IRQ_CAUSAL_CASES[:1],
-                     PAGE_PROFILE: ((PAGE_LABEL,),)}[RUN]
+                     PAGE_PROFILE: ((PAGE_LABEL,),), PAGE_RETRY: ((PAGE_LABEL,),)}[RUN]
             cases = ((1, tuple(label for pair in pairs for label in pair)),)
         elif RUN == AFFINITY:
             cases = ((1, ("r1-unpinned-cold", "r1-pinned-cold")),)
