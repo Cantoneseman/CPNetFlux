@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -114,9 +115,23 @@ def managed_sha(label):
     return result
 
 
+def remove_download_manifest(label):
+    rx.baseline.owned(node.ROOT, label)
+    path = node.ROOT / (label + ".cpnetflux.tree.download.manifest")
+    try:
+        mode = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode.st_mode) or mode.st_uid != os.getuid() or mode.st_nlink != 1:
+        raise RuntimeError("foreign managed tree manifest")
+    path.unlink()
+
+
 def managed_clean():
     if not all(node.stop(label) for label in ("managed", "agent")):
         raise RuntimeError("managed listener cleanup failed")
+    if node.ROOT.exists():
+        remove_download_manifest(f"r{node.HOST}-managed-download")
     result = node.clean()
     result["managed_ports_empty"] = not {
         int(line.split()[3].rsplit(":", 1)[-1]) for line in command("ss", "-Hltn").splitlines()
@@ -130,6 +145,7 @@ def node_main(action, args):
         "import-card": lambda value: import_card(json.loads(value)),
         "site": lambda *parts: json.loads(command(*site(*parts))),
         "managed-sha": managed_sha,
+        "remove-download-manifest": remove_download_manifest,
         "managed-clean": managed_clean,
     }
     if action in actions:
@@ -189,7 +205,12 @@ def sample(initiator, mode, sources):
         row["error"] = str(exc)
     finally:
         if not upload:
-            row["target_removed"] = annual.call(receiver, "remove", label)
+            try:
+                row["target_removed"] = annual.call(receiver, "remove", label)
+                annual.call(receiver, "remove-download-manifest", label)
+            except Exception as error:
+                row["decision"] = "rejected"
+                row["cleanup"] = str(error)
         annual.record(label, row)
     return {key: row[key] for key in ("label", "decision", "gbps", "errors", "error") if key in row}
 
