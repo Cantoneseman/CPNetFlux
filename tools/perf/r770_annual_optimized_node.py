@@ -74,6 +74,7 @@ RUN_SIZES = {
     "2026-12-07-r770-cold-thp-admission-01-retry": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-resume": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tls": 5 * 2**30,
+    "2026-12-07-r770-cold-thp-admission-01-tls-resume": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-ab": 5 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-long": 8 * 2**30,
     "2026-12-07-r770-forward-path-02": 5 * 2**30,

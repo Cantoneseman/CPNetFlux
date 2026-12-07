@@ -18,10 +18,11 @@ from generate_cpnetflux_tcp_source_plan import generate
 
 headroom, annual, node, rx = forward.headroom, forward.annual, forward.node, forward.rx
 RUN = node.RUN
-FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION = headroom.COLD_THP_RUNS
+FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME = headroom.COLD_THP_RUNS
+TLS_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61354)}
-node.IS_COMFORT = RUN == TLS
+node.IS_COMFORT = RUN in TLS_RUNS
 POLICIES = {"never": "never", "within": "within_size"}
 QUEUES = (2, 3, 4, 5)
 CORES = {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)}
@@ -108,7 +109,7 @@ def receiver_in_namespace(mode, label, peer, mount_options, started):
 
 
 def receive(mode, label, peer):
-    if RUN == TLS:
+    if RUN in TLS_RUNS:
         return result_client(mode, label, peer)
     slot = node.slot(label)
     if not slot.is_dir() or any(slot.iterdir()) or slot.is_mount():
@@ -145,7 +146,7 @@ def node_main(action, *args):
         return node.run_socket_watcher(args[0], forward.host_sampler(args[0]), SCOPED_PORTS)
     elif action == "sha":
         mode, label, _ = args
-        if RUN == TLS:
+        if RUN in TLS_RUNS:
             node.emit(validate_target(mode, label))
         else:
             raise ValueError("readback occurs inside the private mount")
@@ -212,14 +213,14 @@ def execute_sample(label, mode, sender, before, source, plan):
         errors.append("external direct-link TCP observed during sample")
     if row.get("target", {}).get("verified_chunks") != size // 2**20:
         errors.append("verified chunk total did not match payload")
-    if RUN != TLS and not row.get("result", {}).get("mount_cleanup"):
+    if RUN not in TLS_RUNS and not row.get("result", {}).get("mount_cleanup"):
         errors.append("private mount cleanup receipt missing")
     if any(summary.get(key) != value for key, value in {
             "checksum_algorithm": "crc32c", "data_frame_logical_bytes": 262144,
             "recovery_attempts_used": 0}.items()):
         errors.append("checksum, DATA, or recovery summary mismatch")
     result = dict(result, mode=mode, acceptance_errors=errors,
-                  target_gbps=30 if RUN == TLS else 35 if RUN in ADMISSION_RUNS else 40)
+                  target_gbps=30 if RUN in TLS_RUNS else 35 if RUN in ADMISSION_RUNS else 40)
     result["network_and_correctness_pass"] = result["decision"] == "accepted" and not errors
     result["target_pass"] = (result["network_and_correctness_pass"] and
                              result["diagnostic_task_gbps"] >= result["target_gbps"])
@@ -273,7 +274,7 @@ def main(commit):
             annual.call(host, "prepare")
             prepared.append(host)
         annual.record("socket-diag-loopback", annual.both("diag-selftest"))
-        if RUN == TLS:
+        if RUN in TLS_RUNS:
             tls_credentials()
         directions = (1,) if RUN in ADMISSION_RUNS else (1, 2)
         for sender in directions:
@@ -286,7 +287,7 @@ def main(commit):
                 raise RuntimeError("source and memory preflight failed")
             if RUN in ADMISSION_RUNS:
                 choices = ("never", "within")
-            elif RUN == TLS:
+            elif RUN in TLS_RUNS:
                 choices = ("tls", "tls", "tls")
             elif RUN == MATRIX:
                 choices = ("never", "within", "within", "never") * 2 + ("never", "within")
@@ -295,7 +296,7 @@ def main(commit):
             try:
                 for index, choice in enumerate(choices, 1):
                     label = f"r{sender}-{index:02d}-{choice}-baseline"
-                    row = execute_sample(label, "tls" if RUN == TLS else "mmap",
+                    row = execute_sample(label, "tls" if RUN in TLS_RUNS else "mmap",
                                          sender, initial, source, plan)
                     rows.append(dict(row, choice=choice))
                     if row.get("cleanup") != "pass":
