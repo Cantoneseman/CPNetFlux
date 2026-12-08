@@ -109,6 +109,16 @@ def set_socket_retransmission(records, index, events, byte_count):
 
 
 class AnnualComfortRunnerTests(unittest.TestCase):
+    def test_pacing_run_and_socket_watcher_use_the_same_lane_count(self):
+        prefix = "2026-12-08-r770-45g-pacing-clock"
+        for suffix, lanes in (("", 4), ("-retry", 4), ("-ab-02", 4), ("-08", 4),
+                              ("-eight-01", 8), ("-eight-ab-01", 8), ("-eight-850-01", 8),
+                              ("-eight-800-01", 8), ("-eight-850-profile-02", 8)):
+            with self.subTest(suffix=suffix):
+                self.assertTrue(node.is_pacing_clock_run(prefix + suffix))
+                self.assertEqual(diag.cp_lane_count(prefix + suffix), lanes)
+        self.assertFalse(node.is_pacing_clock_run(prefix + "-eight-850-profile-old"))
+
     def test_scoped_watcher_records_other_direct_link_flows(self):
         expected = flow_row(1, 0)
         foreign = dict(expected, local_port=41621, peer_port=46080)

@@ -115,7 +115,7 @@ RUN_SIZES = {
     COMFORT_REVERSE_RUN: 2**30,
 }
 def is_pacing_clock_run(run):
-    return re.fullmatch(r"2026-12-08-r770-45g-pacing-clock(?:-retry|-(?:ab-|eight-(?:ab-|850-(?:profile-)?|800-)?)?[0-9]{2})?", run) is not None
+    return diag.PACING_CLOCK_RUN.fullmatch(run) is not None
 
 
 RUN = os.environ.get("CPNETFLUX_ANNUAL_RUN", "2026-11-24-r770-annual-optimized-5g-01")
@@ -123,7 +123,7 @@ if is_pacing_clock_run(RUN):
     RUN_SIZES[RUN] = 8 * 2**30
 if RUN not in RUN_SIZES:
     raise ValueError("unknown annual run directory")
-LANES = 8 if is_pacing_clock_run(RUN) and "-pacing-clock-eight-" in RUN else 4
+LANES = diag.CP_LANES
 SENDER_PACING_RATE = 1_500_000_000
 if LANES == 8:
     SENDER_PACING_RATE = 800_000_000 if "-eight-800-" in RUN else 750_000_000

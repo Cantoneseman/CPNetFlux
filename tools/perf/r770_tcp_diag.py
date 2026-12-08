@@ -31,10 +31,18 @@ GRID_DATA_PORTS = frozenset(
     (*range(45730, 45755), *range(45760, 45785),
      *range(45830, 45855), *range(45860, 45885))
 )
-CP_LANES = 8 if re.fullmatch(
-    r"2026-12-08-r770-45g-pacing-clock-eight-(?:ab-|850-|800-)?[0-9]{2}",
-    os.environ.get("CPNETFLUX_ANNUAL_RUN", ""),
-) else 4
+PACING_CLOCK_RUN = re.compile(
+    r"2026-12-08-r770-45g-pacing-clock"
+    r"(?:-retry|-(?:ab-|(?P<eight>eight-(?:ab-|850-(?:profile-)?|800-)?))?[0-9]{2})?"
+)
+
+
+def cp_lane_count(run):
+    match = PACING_CLOCK_RUN.fullmatch(run)
+    return 8 if match and match.group("eight") else 4
+
+
+CP_LANES = cp_lane_count(os.environ.get("CPNETFLUX_ANNUAL_RUN", ""))
 CP_DATA_PORTS = frozenset(range(61350, 61350 + CP_LANES))
 DATA_PORTS = GRID_DATA_PORTS | CP_DATA_PORTS
 EXPERIMENT_PORTS = CONTROL_PORTS | DATA_PORTS
