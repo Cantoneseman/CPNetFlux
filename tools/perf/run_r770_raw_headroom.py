@@ -270,10 +270,10 @@ def grade(case, reports):
             "data_tuples": sorted(data_tuples), "pass": not errors, "errors": errors}
 
 
-def case_run(root, inventory, index, sender, gbps, count, seconds, socket_bps):
+def case_run(root, inventory, index, sender, gbps, count, seconds, socket_bps, source_port_case):
     label = f"{index:02d}-r{sender}-{gbps:g}g-{count}flows-{seconds}s"
     case = {"sender": sender, "gbps": gbps, "seconds": seconds, "socket_bps": socket_bps,
-            "lanes": pick_ports(inventory[3 - sender]["rss"], sender, range(2, 2 + count), index)}
+            "lanes": pick_ports(inventory[3 - sender]["rss"], sender, range(2, 2 + count), source_port_case)}
     case_path = root / f"{label}.json"
     print(label, flush=True)
     try:
@@ -337,7 +337,10 @@ def main():
     def run(sender, rate, flows=4, duration=8):
         nonlocal idx
         idx += 1
-        return case_run(root, inventory, idx, sender, rate, flows, duration, args.socket_bps)
+        # Smoke and formal runs may start back to back while data sockets are in TIME_WAIT.
+        source_port_case = idx + 24 if args.smoke else idx
+        return case_run(root, inventory, idx, sender, rate, flows, duration,
+                        args.socket_bps, source_port_case)
 
     if args.smoke:
         for h in HOSTS:
