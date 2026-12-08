@@ -27,8 +27,9 @@ FIRST_ATTEMPT, TLS, MATRIX, LONG, PRIOR_ADMISSION, ADMISSION, TLS_RESUME, SHORT,
 TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, TLS_SMOOTHING, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG, CHECKPOINT_ENCODING = headroom.TAIL_RUNS
 CHECKPOINT_RUNS = (CHECKPOINT_ENCODING, *headroom.CHECKPOINT_REVERSE_RUNS)
 CHECKPOINT_CHOICES = ("startup", "cache", "cache", "startup")
+PACING_CLOCK = headroom.PACING_CLOCK
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
-TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG, *CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY)
+TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG, *CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY, PACING_CLOCK)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
 TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, TLS_SMOOTHING, *PROFILE_RUNS)
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
@@ -117,7 +118,7 @@ def client_command(mode, label, peer):
         args[args.index("--phase-timing") + 1] = "on"
         env.update(CPNETFLUX_RX_RANGE_BUCKETS="windows", CPNETFLUX_RANGE_TIMING="on",
                    CPNETFLUX_RECEIVER_CPU_PROFILE="1", CPNETFLUX_MAPPED_WRITE_PROFILE="1")
-    if RUN in (*CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY):
+    if RUN in (*CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY, PACING_CLOCK):
         args[args.index("--phase-timing") + 1] = "off"
         env["CPNETFLUX_EXPERIMENTAL_RANGE_CHECKPOINT_ENCODING_CACHE"] = (
             "1" if label.split("-")[-2] == "cache" else "0")
@@ -193,9 +194,9 @@ def receive(mode, label, peer):
     if any(slot.iterdir()) or slot.is_mount():
         raise RuntimeError("private receiver slot was not cleared")
     result = json.loads(proc.stdout)
-    if RUN in CHECKPOINT_RUNS:
+    if RUN in (*CHECKPOINT_RUNS, PACING_CLOCK):
         result["checkpoint_encoding_cache_requested"] = label.split("-")[-2] == "cache"
-    if RUN in headroom.TAIL_RUNS:
+    if RUN in (*headroom.TAIL_RUNS, PACING_CLOCK):
         marks = dict(re.findall(r"^stamp_(\w+)=([0-9.]+)$", proc.stderr, re.MULTILINE))
         result["startup_trace"] = {
             "outer_started_ns": started, "outer_wall_ns": anchor_wall,
@@ -312,6 +313,21 @@ def execute_sample(label, mode, sender, before, source, plan):
             "checksum_algorithm": "crc32c", "data_frame_logical_bytes": 262144,
             "recovery_attempts_used": 0}.items()):
         errors.append("checksum, DATA, or recovery summary mismatch")
+    if RUN == PACING_CLOCK:
+        pacing = row.get("sender_receipt", {}).get("pacing", [])
+        excess = {}
+        for lane in pacing:
+            arrival = lane.get("late_arrival_ns", -1)
+            wake = lane.get("late_wake_ns", -1)
+            span = lane["last_admission_ns"] - lane["first_admission_ns"]
+            if min(arrival, wake) < 0 or span != lane["required_spacing_ns"] + arrival + wake:
+                errors.append(f"lane {lane['lane']} lacks a consistent pacing clock breakdown")
+            excess[lane["lane"]] = {"span_ms": span / 1e6, "late_arrival_ms": arrival / 1e6,
+                                    "late_wake_ms": wake / 1e6}
+        if (set(excess) != set(range(4)) or
+                sum(lane["frames"] for lane in pacing) != size // 262144):
+            errors.append("pacing clock did not cover the four payload lanes")
+        result["sender_pacing_clock"] = excess
     if RUN == TLS_SMOOTHING:
         pacing = row.get("sender_receipt", {}).get("kernel_pacing", [])
         if label.split("-")[-2] == "startup":
@@ -361,6 +377,8 @@ def stage_pass(run, rows):
     if run == STEADY_RECHECK:
         return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
                 and all(row["target_pass"] for row in rows))
+    if run == PACING_CLOCK:
+        return len(rows) == 2 and all(row["network_and_correctness_pass"] for row in rows)
     if run in CHECKPOINT_RUNS:
         senders = annual.HOSTS if run == CHECKPOINT_ENCODING else (2,)
         return [(row["sender"], row["choice"]) for row in rows] == [
@@ -460,6 +478,8 @@ def main(commit):
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
             elif RUN in CHECKPOINT_RUNS:
                 choices = CHECKPOINT_CHOICES
+            elif RUN == PACING_CLOCK:
+                choices = ("cache",)
             elif RUN in (TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG):
                 choices = ("startup",)
             elif RUN == TLS_SMOOTHING:

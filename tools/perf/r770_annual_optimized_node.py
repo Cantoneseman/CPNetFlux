@@ -98,6 +98,7 @@ RUN_SIZES = {
     "2026-12-07-r770-cold-thp-admission-01-tail-checkpoint-reverse-retry": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-checkpoint-recovery": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-tls-smoothing": 5 * 2**30,
+    "2026-12-08-r770-45g-pacing-clock": 8 * 2**30,
     "2026-12-07-r770-forward-path-02": 5 * 2**30,
     "2026-12-07-r770-forward-path-affinity": 5 * 2**30,
     "2026-12-07-r770-forward-path-admission": 5 * 2**30,

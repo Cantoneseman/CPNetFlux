@@ -19,8 +19,9 @@ TAIL_RUNS = tuple(COLD_THP_RUNS[0] + "-tail-" + phase
                   for phase in ("admission", "matrix", "steady", "tls", "admission-retry", "steady-profile", "tls-smoothing", "steady-recheck", "range-diag", "target-vma-diag", "checkpoint-encoding"))
 CHECKPOINT_REVERSE_RUNS = tuple(COLD_THP_RUNS[0] + "-tail-checkpoint-reverse" + suffix
                                 for suffix in ("", "-retry"))
+PACING_CLOCK = "2026-12-08-r770-45g-pacing-clock"
 CHECKPOINT_RECOVERY = COLD_THP_RUNS[0] + "-tail-checkpoint-recovery"
-if RUN not in (*COLD_THP_RUNS, *TAIL_RUNS, *CHECKPOINT_REVERSE_RUNS, CHECKPOINT_RECOVERY, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
+if RUN not in (*COLD_THP_RUNS, *TAIL_RUNS, *CHECKPOINT_REVERSE_RUNS, CHECKPOINT_RECOVERY, PACING_CLOCK, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
                "2026-12-07-r770-large-file-headroom-mtls-02", "2026-12-07-r770-forward-path-02",
                "2026-12-07-r770-forward-path-affinity", "2026-12-07-r770-forward-path-admission",
                "2026-12-07-r770-rx-irq-overlap-01", "2026-12-07-r770-rx-irq-overlap-01-receipt",
