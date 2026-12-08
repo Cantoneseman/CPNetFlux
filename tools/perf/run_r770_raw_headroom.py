@@ -110,7 +110,7 @@ def launch(host, role, case, folder, children):
             per_lane = round(case["gbps"] * 1e9 / len(case["lanes"]))
             command += ["-c", IP[3 - host], "--cport", str(client_port), "-l", "256K",
                         "-w", "1M", "-b", str(per_lane), "--pacing-timer", "175",
-                        "-O", "1", "-t", str(case["seconds"]), "--get-server-output"]
+                        "-O", "1", "-t", str(case["seconds"])]
             if case["socket_bps"]:
                 command += ["--fq-rate", str(case["socket_bps"])]
         stem = folder / f"lane-{index}-q{queue}"
@@ -265,7 +265,10 @@ def grade(case, reports):
         errors.append("actual TCP receive rate below 99% of target")
     if actual_packets and sum(actual_packets) < 0.98 * sum(queue_packets.values()):
         errors.append("unplanned queues account for more than 2% of RX packets")
+    isolated = not any(item["listeners"] or item["foreign"] or any(item["returns"])
+                       for item in reports.values())
     return {"rate_gbps": rate, "per_flow_gbps": rates, "queue_packets": queue_packets,
+            "isolated": isolated,
             "receiver_start_skew_ms": start_skew_ms, "receiver_durations_seconds": receiver_durations,
             "data_tuples": sorted(data_tuples), "pass": not errors, "errors": errors}
 
@@ -278,7 +281,9 @@ def case_run(root, inventory, index, sender, gbps, count, seconds, socket_bps, s
     print(label, flush=True)
     try:
         for host in HOSTS:
-            output(remote_argv(host, "idle"))
+            idle_result = subprocess.run(remote_argv(host, "idle"), text=True, capture_output=True, timeout=8)
+            if idle_result.returncode:
+                raise RuntimeError(f"R{host} idle preflight failed: {idle_result.stderr.splitlines()[-1:]}")
         argv = lambda host, role: remote_argv(host, "transfer", role, root.name, label, json.dumps(case))
         with (root / f"{label}-recv.stderr").open("xb") as receiver_errors:
             receiver = subprocess.Popen(argv(3 - sender, "receive"), stdout=subprocess.PIPE,
@@ -311,6 +316,12 @@ def case_run(root, inventory, index, sender, gbps, count, seconds, socket_bps, s
     case_path.write_text(json.dumps({**case, **row}, indent=2) + "\n")
     print(json.dumps(summary), flush=True)
     return row
+
+
+def needs_queue_comparison(row):
+    return not row["pass"] and row.get("isolated", False) and any(
+        "rx_missed_errors" in error or "rx_out_of_buffer" in error or "terminal TCP retransmission" in error
+        for error in row["errors"])
 
 
 def main():
@@ -352,16 +363,23 @@ def main():
             parser.error("single-case scope outside R770 limits")
         run(h, r, n, t)
     else:
+        short = {host: {rate: run(host, rate) for rate in (44, 46, 48)} for host in HOSTS}
         for host in HOSTS:
-            runs = {rate: run(host, rate) for rate in (44, 46, 48)}
+            for rate in (46, 48):
+                if needs_queue_comparison(short[host][rate]):
+                    short[host][rate]["eight_flow"] = run(host, rate, flows=8)
+        for host in HOSTS:
             for rate in (48, 46, 44):
-                if runs[rate]["pass"] and run(host, rate, duration=30)["pass"]:
+                sample = short[host][rate]
+                if sample["pass"]:
+                    sustained = run(host, rate, duration=30)
+                    if sustained["pass"]:
+                        break
+                    if needs_queue_comparison(sustained) and rate >= 46:
+                        if run(host, rate, flows=8, duration=30)["pass"]:
+                            break
+                elif sample.get("eight_flow", {}).get("pass") and run(host, rate, flows=8, duration=30)["pass"]:
                     break
-            if any(not runs[rate]["pass"] for rate in (46, 48)):
-                for rate in (46, 48):
-                    if not runs[rate]["pass"] and "reports" in runs[rate]:
-                        if run(host, rate, flows=8)["pass"]:
-                            run(host, rate, flows=8, duration=30)
     after = {h: json.loads(output(remote_argv(h, "inspect"))) for h in HOSTS}
     if any(after[h]["identity"] != inventory[h]["identity"] for h in HOSTS):
         raise RuntimeError("baseline network or service identity changed")
