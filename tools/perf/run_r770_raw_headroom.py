@@ -23,7 +23,9 @@ HOSTS = (1, 2)
 PORTS = tuple(range(46370, 46378))
 IP = {node: f"192.168.100.{node}" for node in HOSTS}
 APP_CPUS = {1: tuple(range(10, 16)), 2: tuple(range(20, 32, 2))}
+EIGHT_APP_CPUS = {1: (0, 1, *APP_CPUS[1]), 2: (0, 2, *APP_CPUS[2])}
 BASE_RATE_ERROR = 0.01
+EIGHT_BASELINE_FQ_BITS_PER_SECOND = 850_000_000 * 8
 
 
 def output(args):
@@ -58,10 +60,10 @@ def preflight(host):
         if int(rps.replace(",", ""), 16):
             raise RuntimeError(f"queue {queue} has active RPS")
         irq_cpus[queue] = int(affinity)
-    app = {layout[cpu] for cpu in APP_CPUS[host]}
+    app = {layout[cpu] for cpu in EIGHT_APP_CPUS[host]}
     irq_cores = {layout[cpu] for cpu in irq_cpus.values()}
     numa = int((interface / "device" / "numa_node").read_text())
-    if (app & irq_cores or len(irq_cores) != len(PORTS)
+    if (app & irq_cores or len(app) != len(PORTS) or len(irq_cores) != len(PORTS)
             or not all(item[0] == numa for item in app | irq_cores)):
         raise RuntimeError("network and application CPU groups no longer match the plan")
     return {"commit": output(["git", "-C", str(REPO), "rev-parse", "HEAD"]).strip(),
@@ -69,7 +71,9 @@ def preflight(host):
                 "cpnetflux-gridftp-server", "cpnetflux-tree-download-client",
                 "cpnetflux-tree-upload-client"))]).splitlines(),
             "identity": identity, "rss": config, "irq_cpus": irq_cpus,
-            "app_cpus": APP_CPUS[host], "iperf": output(["iperf3", "--version"]).splitlines()[0],
+            "app_cpus": APP_CPUS[host], "eight_app_cpus": EIGHT_APP_CPUS[host],
+            "iperf": output(["iperf3", "--version"]).splitlines()[0],
+            "iperf_sha256": output(["sha256sum", "/usr/bin/iperf3"]).split()[0],
             "diag_selftest": diag.loopback_destroy_selftest()}
 
 
@@ -101,8 +105,9 @@ def idle():
 
 def launch(host, role, case, folder, children):
     local = IP[host]
+    cpus = EIGHT_APP_CPUS if case.get("match_v3_cpus") else APP_CPUS
     for index, (queue, port, client_port) in enumerate(case["lanes"]):
-        command = ["taskset", "-c", ",".join(map(str, APP_CPUS[host])), "iperf3",
+        command = ["taskset", "-c", ",".join(map(str, cpus[host])), "iperf3",
                    "-B", local, "-p", str(port), "-J", "-i", "0.1"]
         if role == "receive":
             command += ["-s", "-1"]
@@ -118,12 +123,29 @@ def launch(host, role, case, folder, children):
             children.append(subprocess.Popen(command, stdout=log, stderr=err))
 
 
+def ingress_snapshot():
+    mlx = rx.network.parse_ethtool(output(["ethtool", "-S", rx.IFACE]))
+    softnet = [line.split() for line in Path("/proc/net/softnet_stat").read_text().splitlines()]
+    return {
+        "mlx": {key: value for key, value in mlx.items()
+                if re.match(r"(?:rx|tx)_prio\d+_|rx_global_pause|rx_buffer_passed_thres_phy|"
+                            r"rx\d+_(?:wqe_err|buff_alloc_err|pp_alloc_(?:empty|refill))", key)},
+        "softnet": {cpu: {key: int(row[index], 16) for index, key in
+                         enumerate(("processed", "dropped", "time_squeeze"))}
+                    for cpu, row in enumerate(softnet)},
+        "net_rx": [int(value) for line in Path("/proc/softirqs").read_text().splitlines()
+                   if line.lstrip().startswith("NET_RX:") for value in line.split()[1:]],
+    }
+
+
 def capture(host, role, case, folder):
     ports = {lane[1] for lane in case["lanes"]}
     children = []
-    terminal, foreign = [], set()
+    terminal, foreign, first_retrans = [], set(), {}
     with closing(diag.SocketDiagObserver()) as observer:
+        ingress_before = ingress_snapshot()
         before = rx.snapshot()
+        before_ns = time.monotonic_ns()
         try:
             launch(host, role, case, folder, children)
             deadline = time.monotonic() + case["seconds"] + 14
@@ -141,8 +163,11 @@ def capture(host, role, case, folder):
                         continue
                     if not {row["local_port"], row["peer_port"]} & ports:
                         foreign.add(diag.socket_key(row))
-                    elif row.get("source") == "destroy_event":
-                        terminal.append(row)
+                    else:
+                        if row.get("retrans_total"):
+                            first_retrans.setdefault(diag.socket_key(row), row)
+                        if row.get("source") == "destroy_event":
+                            terminal.append(row)
                 if not any(p.poll() is None for p in children):
                     # FIN and multicast notifications may arrive after iperf3 exits.
                     if deadline > time.monotonic() + 0.5:
@@ -162,10 +187,15 @@ def capture(host, role, case, folder):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=2)
+        after_ns = time.monotonic_ns()
         after = rx.snapshot()
+        ingress_after = ingress_snapshot()
     streams = [json.loads(path.read_text()) for path in sorted(folder.glob("lane-*.json"))]
     return {"before": before, "after": after, "terminal": terminal,
             "foreign": sorted(map(str, foreign)), "streams": streams,
+            "ingress_before": ingress_before, "ingress_after": ingress_after,
+            "capture_span_seconds": (after_ns - before_ns) * 1e-9,
+            "first_retrans": list(first_retrans.values()),
             "returns": [p.returncode for p in children], "listeners": sorted(direct_ports())}
 
 
@@ -209,11 +239,38 @@ def pick_ports(config, sender, receivers, case_index):
     return lanes
 
 
+def validate_control_terminals(case, reports):
+    sender = case["sender"]
+    receiver = 3 - sender
+    errors = []
+    for queue, port, data_port in case["lanes"]:
+        controls = []
+        for host in (sender, receiver):
+            rows = []
+            for row in reports[host]["terminal"]:
+                if not diag.is_tcp_flow_socket(row):
+                    continue
+                port_pair = (row["local_port"], row["peer_port"])
+                listener, client = port_pair if host == receiver else port_pair[::-1]
+                if listener == port and client != data_port:
+                    rows.append(row)
+            if len(rows) != 1:
+                errors.append(f"R{host} control socket terminal count {len(rows)} on q{queue}")
+                continue
+            row = rows[0]
+            if (row["local_ip"], row["peer_ip"]) != (IP[host], IP[3 - host]):
+                errors.append(f"R{host} control socket IP mismatch on q{queue}")
+            controls.append((row["local_port"], row["peer_port"]))
+        if len(controls) == 2 and controls[0] != controls[1][::-1]:
+            errors.append(f"control socket tuples differ on q{queue}")
+    return errors
+
+
 def grade(case, reports):
     receiver = 3 - case["sender"]
     recv = reports[receiver]
     queue_packets = rx.changes(recv["before"]["rx_queue_packets"], recv["after"]["rx_queue_packets"])
-    errors = []
+    errors = validate_control_terminals(case, reports)
     for host, item in reports.items():
         violations, _ = rx.comparable(item["before"], item["after"], traffic=True)
         errors.extend(f"R{host} {reason}" for reason in violations)
@@ -247,7 +304,9 @@ def grade(case, reports):
             pair = (port, client) if host == receiver else (client, port)
             byte_key = "bytes_received" if host == receiver else "bytes_sent"
             matching = [row for row in report["terminal"]
-                        if (row["local_port"], row["peer_port"]) == pair
+                        if diag.is_tcp_flow_socket(row)
+                        and (row["local_ip"], row["peer_ip"]) == (IP[host], IP[3 - host])
+                        and (row["local_port"], row["peer_port"]) == pair
                         and (row.get(byte_key) or 0) >= 2**20]
             if len(matching) != 1:
                 errors.append(f"R{host} data socket terminal count {len(matching)} on q{queue}")
@@ -273,9 +332,11 @@ def grade(case, reports):
             "data_tuples": sorted(data_tuples), "pass": not errors, "errors": errors}
 
 
-def case_run(root, inventory, index, sender, gbps, count, seconds, socket_bps, source_port_case):
+def case_run(root, inventory, index, sender, gbps, count, seconds, socket_bps, source_port_case,
+             *, match_v3_cpus=False):
     label = f"{index:02d}-r{sender}-{gbps:g}g-{count}flows-{seconds}s"
     case = {"sender": sender, "gbps": gbps, "seconds": seconds, "socket_bps": socket_bps,
+            "match_v3_cpus": match_v3_cpus,
             "lanes": pick_ports(inventory[3 - sender]["rss"], sender, range(2, 2 + count), source_port_case)}
     case_path = root / f"{label}.json"
     print(label, flush=True)
@@ -328,17 +389,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("commit")
     parser.add_argument("receipt")
-    parser.add_argument("--smoke", action="store_true")
-    parser.add_argument("--single", nargs=4, metavar=("SENDER", "GBPS", "FLOWS", "SECONDS"))
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--smoke", action="store_true")
+    cases.add_argument("--eight-46-abba", action="store_true")
+    cases.add_argument("--single", nargs=4, metavar=("SENDER", "GBPS", "FLOWS", "SECONDS"))
     parser.add_argument("--socket-bps", type=int, default=0)
     args = parser.parse_args()
     if (not re.fullmatch(r"[0-9a-f]{40}", args.commit)
             or not re.fullmatch(OUT_NAME + r"-[a-z0-9-]+", args.receipt)):
         parser.error("expected fixed Git SHA and an independent R770 run ID")
+    if args.eight_46_abba and args.socket_bps != EIGHT_BASELINE_FQ_BITS_PER_SECOND:
+        parser.error("46 Gbps eight-lane baseline requires --socket-bps 6800000000 (850 MB/s)")
     inventory = {h: json.loads(output(remote_argv(h, "inspect"))) for h in HOSTS}
     original = inventory[1]
     if any(row["commit"] != args.commit or row["binaries"] != original["binaries"]
-           or row["iperf"] != original["iperf"] for row in inventory.values()):
+           or row["iperf"] != original["iperf"]
+           or row["iperf_sha256"] != original["iperf_sha256"] for row in inventory.values()):
         raise RuntimeError("two-host git, runtime SHA or iperf build mismatch")
     root = ROOT / args.receipt
     root.mkdir(mode=0o700)
@@ -351,11 +417,18 @@ def main():
         # Smoke and formal runs may start back to back while data sockets are in TIME_WAIT.
         source_port_case = idx + 24 if args.smoke else idx
         return case_run(root, inventory, idx, sender, rate, flows, duration,
-                        args.socket_bps, source_port_case)
+                        args.socket_bps, source_port_case, match_v3_cpus=args.eight_46_abba)
 
     if args.smoke:
         for h in HOSTS:
             run(h, 4, duration=2)
+    elif args.eight_46_abba:
+        short = {host: [] for host in HOSTS}
+        for host in (1, 2, 2, 1):
+            short[host].append(run(host, 46, flows=8))
+        for host in HOSTS:
+            if all(row["pass"] for row in short[host]):
+                run(host, 46, flows=8, duration=30)
     elif args.single:
         h, r, n, t = args.single
         h, r, n, t = int(h), float(r), int(n), int(t)
