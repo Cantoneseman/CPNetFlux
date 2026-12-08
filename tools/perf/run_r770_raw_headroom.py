@@ -103,14 +103,14 @@ def launch(host, role, case, folder, children):
     local = IP[host]
     for index, (queue, port, client_port) in enumerate(case["lanes"]):
         command = ["taskset", "-c", ",".join(map(str, APP_CPUS[host])), "iperf3",
-                   "-B", local, "-p", str(port), "-J"]
+                   "-B", local, "-p", str(port), "-J", "-i", "0.1"]
         if role == "receive":
             command += ["-s", "-1"]
         else:
             per_lane = round(case["gbps"] * 1e9 / len(case["lanes"]))
             command += ["-c", IP[3 - host], "--cport", str(client_port), "-l", "256K",
                         "-w", "1M", "-b", str(per_lane), "--pacing-timer", "175",
-                        "-i", "0.1", "-O", "1", "-t", str(case["seconds"]), "--get-server-output"]
+                        "-O", "1", "-t", str(case["seconds"]), "--get-server-output"]
             if case["socket_bps"]:
                 command += ["--fq-rate", str(case["socket_bps"])]
         stem = folder / f"lane-{index}-q{queue}"
@@ -227,6 +227,7 @@ def grade(case, reports):
         if not counts or any(value != 0 for value in counts):
             errors.append(f"R{host} terminal TCP retransmission {counts}")
     rates, actual_packets = [], []
+    receiver_starts, receiver_durations = [], []
     data_tuples = set()
     for (queue, port, client), item in zip(case["lanes"], recv["streams"]):
         connections = item.get("start", {}).get("connected", [])
@@ -235,6 +236,12 @@ def grade(case, reports):
         if (len(connections) != 1 or connections[0]["local_port"] != port or
                 connections[0]["remote_port"] != client or duration < case["seconds"] - 0.2):
             errors.append(f"q{queue} receiver connection or timing mismatch")
+        stamp = item.get("start", {}).get("timestamp", {}).get("timemillisecs")
+        if isinstance(stamp, int):
+            receiver_starts.append(stamp)
+            receiver_durations.append(duration)
+        else:
+            errors.append(f"q{queue} missing receiver start timestamp")
         data_tuples.add((port, client))
         for host, report in reports.items():
             pair = (port, client) if host == receiver else (client, port)
@@ -250,12 +257,16 @@ def grade(case, reports):
             errors.append(f"q{queue} missing expected RX packet volume")
         actual_packets.append(packets)
         rates.append(flow_stats.get("bits_per_second", 0) * 1e-9)
+    start_skew_ms = max(receiver_starts) - min(receiver_starts) if receiver_starts else None
+    if start_skew_ms is not None and start_skew_ms > 100:
+        errors.append(f"receiver test starts differ by {start_skew_ms} ms")
     rate = sum(rates)
     if rate < case["gbps"] * (1 - BASE_RATE_ERROR):
         errors.append("actual TCP receive rate below 99% of target")
     if actual_packets and sum(actual_packets) < 0.98 * sum(queue_packets.values()):
         errors.append("unplanned queues account for more than 2% of RX packets")
     return {"rate_gbps": rate, "per_flow_gbps": rates, "queue_packets": queue_packets,
+            "receiver_start_skew_ms": start_skew_ms, "receiver_durations_seconds": receiver_durations,
             "data_tuples": sorted(data_tuples), "pass": not errors, "errors": errors}
 
 
