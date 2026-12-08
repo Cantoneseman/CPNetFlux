@@ -30,6 +30,7 @@ CHECKPOINT_CHOICES = ("startup", "cache", "cache", "startup")
 PACING_CLOCK = node.is_pacing_clock_run(RUN)
 PACING_COMPARISON = PACING_CLOCK and "-ab-" in RUN
 EIGHT_LANES = node.LANES == 8
+LATE_PROFILE = PACING_CLOCK and "-eight-850-profile-" in RUN
 LOWER_EIGHT_CEILING = EIGHT_LANES and ("-eight-850-" in RUN or "-eight-800-" in RUN)
 EIGHT_CEILING = 850_000_000 if LOWER_EIGHT_CEILING else 1_000_000_000
 PACING_CHOICES = ("cache", "compensated", "compensated", "cache")
@@ -238,6 +239,8 @@ def node_main(action, *args):
             if PACING_CLOCK:
                 env["CPNETFLUX_EXPERIMENTAL_SENDER_TIMER_COMPENSATION"] = (
                     "on" if choice == "compensated" and (PACING_COMPARISON or LOWER_EIGHT_CEILING) else "off")
+            if LATE_PROFILE:
+                env["CPNETFLUX_EXPERIMENTAL_SENDER_LATE_PROFILE"] = "1"
             if RUN == STEADY_PROFILE:
                 env["CPNETFLUX_V3_PROTOCOL_TRACE"] = "1"
             return profile_env(env) if RUN in (*PROFILE_RUNS, STEADY_PROFILE) else env
@@ -342,6 +345,14 @@ def execute_sample(label, mode, sender, before, source, plan):
                 errors.append(f"lane {lane['lane']} lacks a consistent pacing clock breakdown")
             excess[lane["lane"]] = {"span_ms": span / 1e6, "late_arrival_ms": arrival / 1e6,
                                     "late_wake_ms": wake / 1e6, "compensation_ms": correction / 1e6}
+            if LATE_PROFILE:
+                socket_write = lane.get("late_socket_write_ns", -1)
+                outside_socket = lane.get("late_outside_socket_ns", -1)
+                if (not lane.get("late_profile_enabled") or min(socket_write, outside_socket) < 0
+                        or socket_write + outside_socket != arrival):
+                    errors.append(f"lane {lane['lane']} lacks a consistent late socket profile")
+                excess[lane["lane"]].update(late_socket_write_ms=socket_write / 1e6,
+                                            late_outside_socket_ms=outside_socket / 1e6)
         if (set(excess) != set(range(node.LANES)) or
                 sum(lane["frames"] for lane in pacing) != size // 262144):
             errors.append("pacing clock did not cover all payload lanes")
@@ -410,6 +421,9 @@ def stage_pass(run, rows):
     if run == STEADY_RECHECK:
         return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
                 and all(row["target_pass"] for row in rows))
+    if LATE_PROFILE:
+        return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
+                and all(row["network_and_correctness_pass"] for row in rows))
     if EIGHT_LANES and not PACING_COMPARISON:
         for sender in annual.HOSTS:
             direct = [row for row in rows if row["sender"] == sender]
@@ -527,7 +541,7 @@ def main(commit):
             elif RUN in CHECKPOINT_RUNS:
                 choices = CHECKPOINT_CHOICES
             elif LOWER_EIGHT_CEILING:
-                choices = ("compensated",) * 3
+                choices = ("compensated",) * (1 if LATE_PROFILE else 3)
             elif PACING_COMPARISON:
                 choices = PACING_CHOICES
             elif PACING_CLOCK:

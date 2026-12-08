@@ -49,7 +49,13 @@ class SenderPacer {
     std::uint64_t waitNanoseconds = 0, requiredSpacingNanoseconds = 0, spacingViolations = 0;
     std::uint64_t timerFdCreates = 0, timerArmCalls = 0, timerReadCalls = 0;
     std::uint64_t lateArrivalNanoseconds = 0, lateWakeNanoseconds = 0;
+    std::uint64_t lateSocketWriteNanoseconds = 0;
     std::uint64_t appliedCompensationNanoseconds = 0;
+
+    void observeWrite(Clock::time_point began, Clock::time_point ended) {
+        writeBegan_ = began;
+        writeEnded_ = ended;
+    }
     std::int64_t firstAdmissionNanoseconds = 0, lastAdmissionNanoseconds = 0;
 
     template<class Cancel, class Now, class Sleep>
@@ -96,6 +102,12 @@ class SenderPacer {
                     correction = std::chrono::nanoseconds(late);
             } else {
                 lateArrivalNanoseconds += late;
+                const auto overlapStart = std::max(deadline, writeBegan_);
+                const auto overlapEnd = std::min(current, writeEnded_);
+                if (overlapStart < overlapEnd) {
+                    lateSocketWriteNanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        overlapEnd - overlapStart).count();
+                }
             }
         }
         const auto at = std::chrono::duration_cast<std::chrono::nanoseconds>(current.time_since_epoch()).count();
@@ -201,6 +213,8 @@ class SenderPacer {
     bool compensateTimerWake_;
     std::chrono::nanoseconds previousCorrection_{};
     Clock::time_point next_{};
+    Clock::time_point writeBegan_ = Clock::time_point::min();
+    Clock::time_point writeEnded_ = Clock::time_point::min();
 };
 
 } // namespace cpnetflux::core::io::detail

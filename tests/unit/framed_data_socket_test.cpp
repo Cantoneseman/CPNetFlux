@@ -782,6 +782,44 @@ TEST(SenderPacerTest, SeparatesLateWakeFromLateArrival) {
               pacer.requiredSpacingNanoseconds + pacer.lateWakeNanoseconds + pacer.lateArrivalNanoseconds);
 }
 
+TEST(SenderPacerTest, AttributesOnlyTheLatePartOfThePreviousWrite) {
+    using P = cpnetflux::core::io::detail::SenderPacer;
+    using namespace std::chrono_literals;
+    P pacer(P::kRate);
+    const auto frame = P::kMaximumAdmissionBytes;
+    constexpr auto interval = 174808ns;
+    auto current = P::Clock::time_point{};
+    const auto now = [&] { return current; };
+    const auto sleep = [&](P::Clock::duration delay) { current += delay + 7us; };
+    const auto ok = [] { return Status::ok(); };
+    const auto admit = [&] { return pacer.beforeSend(frame, ok, now, sleep); };
+
+    ASSERT_TRUE(admit().isOk());
+    pacer.observeWrite(current + 10us, current + interval + 14us);
+    current += interval + 23us;
+    ASSERT_TRUE(admit().isOk());
+    EXPECT_EQ(pacer.lateArrivalNanoseconds, 23000U);
+    EXPECT_EQ(pacer.lateSocketWriteNanoseconds, 14000U);
+
+    pacer.observeWrite(current + interval + 5us, current + interval + 11us);
+    current += interval + 19us;
+    ASSERT_TRUE(admit().isOk());
+    EXPECT_EQ(pacer.lateArrivalNanoseconds, 42000U);
+    EXPECT_EQ(pacer.lateSocketWriteNanoseconds, 20000U);
+
+    pacer.observeWrite(current + 5us, current + 10us);
+    current += interval + 13us;
+    ASSERT_TRUE(admit().isOk());
+    EXPECT_EQ(pacer.lateArrivalNanoseconds, 55000U);
+    EXPECT_EQ(pacer.lateSocketWriteNanoseconds, 20000U);
+
+    pacer.observeWrite(current + 5us, current + 10us);
+    current += 20us;
+    ASSERT_TRUE(admit().isOk());
+    EXPECT_EQ(pacer.lateWakeNanoseconds, 7000U);
+    EXPECT_EQ(pacer.lateSocketWriteNanoseconds, 20000U);
+}
+
 TEST(SenderPacerTest, CompensatesOnlySmallTimerOvershootsAtTheNextAdmission) {
     using P = cpnetflux::core::io::detail::SenderPacer;
     using namespace std::chrono_literals;

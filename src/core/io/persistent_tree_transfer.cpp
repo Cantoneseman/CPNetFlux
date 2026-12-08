@@ -1692,8 +1692,11 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         : detail::SenderPacer::Clock::duration::zero();
     detail::SenderPacer pacer(paced ? pacingRate : 0, pacingPhase,
                               taskPaced ? &ready->senderBudget() : nullptr, compensateTimerWake);
+    const char* lateProfileValue = std::getenv("CPNETFLUX_EXPERIMENTAL_SENDER_LATE_PROFILE");
+    const bool lateProfile = paced && !taskPaced && lateProfileValue &&
+        std::string_view(lateProfileValue) == "1";
     struct PacingReceipt {
-        bool enabled; bool taskPaced; bool compensated;
+        bool enabled; bool taskPaced; bool compensated; bool lateProfile;
         std::uint32_t lane;
         std::uint64_t rate;
         detail::SenderPacer& p;
@@ -1704,6 +1707,8 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 "\"frames\":%llu,\"wire_bytes\":%llu,\"waits\":%llu,\"sleep_calls\":%llu,"
                 "\"wait_ns\":%llu,\"required_spacing_ns\":%llu,\"spacing_violations\":%llu,"
                 "\"late_arrival_ns\":%llu,\"late_wake_ns\":%llu,"
+                "\"late_profile_enabled\":%s,\"late_socket_write_ns\":%llu,"
+                "\"late_outside_socket_ns\":%llu,"
                 "\"timer_compensation_enabled\":%s,\"applied_timer_compensation_ns\":%llu,"
                 "\"first_admission_ns\":%lld,\"last_admission_ns\":%lld,"
                 "\"wait_backend\":\"timerfd\",\"timer_fd_creates\":%llu,"
@@ -1714,6 +1719,8 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 (unsigned long long)p.waitNanoseconds, (unsigned long long)p.requiredSpacingNanoseconds,
                 (unsigned long long)p.spacingViolations,
                 (unsigned long long)p.lateArrivalNanoseconds, (unsigned long long)p.lateWakeNanoseconds,
+                lateProfile ? "true" : "false", (unsigned long long)p.lateSocketWriteNanoseconds,
+                (unsigned long long)(p.lateArrivalNanoseconds - p.lateSocketWriteNanoseconds),
                 compensated ? "true" : "false", (unsigned long long)p.appliedCompensationNanoseconds,
                 (long long)p.firstAdmissionNanoseconds, (long long)p.lastAdmissionNanoseconds,
                 (unsigned long long)p.timerFdCreates, (unsigned long long)p.timerArmCalls,
@@ -1721,7 +1728,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 taskPaced ? static_cast<unsigned long long>(detail::SenderPacer::kTaskRate) : 0ULL,
                 taskPaced ? static_cast<unsigned long long>(detail::SenderPacer::kMaximumAdmissionBytes) : 0ULL);
         }
-    } pacingReceipt{paced, taskPaced, compensateTimerWake, channelIndex, pacingRate, pacer};
+    } pacingReceipt{paced, taskPaced, compensateTimerWake, lateProfile, channelIndex, pacingRate, pacer};
     const auto pipelineDepth = diagnosticPipelineDepth();
     if (!pipelineDepth.isOk()) return pipelineDepth.status();
     const auto senderInline = diagnosticSenderInlinePayload();
@@ -2321,9 +2328,11 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 if (timing.rangeObservationEnabled) ++timing.socketWriteCalls;
                 OptionalThreadCpuTimer socketCpu(senderCpu.enabled ? &senderCpu.socketCpuSeconds : nullptr);
                 if (senderCpu.enabled) { ++senderCpu.socketCalls; senderCpu.socketLogicalBytes += length; }
+                const auto writeStarted = lateProfile ? Clock::now() : Clock::time_point{};
                 auto written = socket->writeFrameBuffered(
                     encoded.data(), encoded.size(), checksumPrefix.data(), checksumPrefixSize,
                     payload, size);
+                if (lateProfile) pacer.observeWrite(writeStarted, Clock::now());
                 socketCpu.stop();
                 socketWriting.stop();
                 if (traceData)
