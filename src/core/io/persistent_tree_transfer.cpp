@@ -1640,13 +1640,14 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     const char* kernelValue = std::getenv("CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND");
     const std::string_view kernelPacing = kernelValue ? kernelValue : "off";
     const bool tlsKernelPacing = kernelPacing == "layered-tls-2000000000";
-    const bool eightLaneKernelPacing = kernelPacing == "layered-1000000000";
+    const bool lowerEightLaneCeiling = kernelPacing == "layered-850000000";
+    const bool eightLaneKernelPacing = lowerEightLaneCeiling || kernelPacing == "layered-1000000000";
     const bool layeredKernelPacing = kernelPacing == "layered-2000000000" ||
                                       tlsKernelPacing || eightLaneKernelPacing;
     if (kernelPacing != "off" && kernelPacing != "2000000000" && !layeredKernelPacing)
         return Status::invalidArgument("invalid TCP kernel pacing profile");
     if (eightLaneKernelPacing != eightLanePacing)
-        return Status::invalidArgument("eight paced lanes require a 1 GB/s TCP socket ceiling");
+        return Status::invalidArgument("eight paced lanes require the eight-lane TCP socket ceiling");
     const bool kernelPaced = kernelPacing != "off";
     if (kernelPaced && (paced != layeredKernelPacing || (layeredKernelPacing && taskPaced) ||
         (channelCount > 4 && !eightLaneKernelPacing) || (tlsKernelPacing && channelCount != 4) ||
@@ -1661,7 +1662,8 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     if (compensateTimerWake && !eightLaneKernelPacing &&
         (kernelPacing != "layered-2000000000" || channelCount != 4))
         return Status::invalidArgument("sender timer compensation requires four or eight layered plain TCP lanes");
-    const auto kernelCeiling = eightLaneKernelPacing ? 1000000000ULL : 2000000000ULL;
+    auto kernelCeiling = eightLaneKernelPacing ? 1000000000ULL : 2000000000ULL;
+    if (lowerEightLaneCeiling) kernelCeiling = 850000000ULL;
     auto kernelStatus = socket->configureTcpKernelPacing(kernelPaced ? kernelCeiling : 0, tlsKernelPacing);
     if (!kernelStatus.isOk()) return kernelStatus;
     struct KernelPacingReceipt {

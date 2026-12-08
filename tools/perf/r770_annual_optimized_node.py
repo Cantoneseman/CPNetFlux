@@ -115,7 +115,7 @@ RUN_SIZES = {
     COMFORT_REVERSE_RUN: 2**30,
 }
 def is_pacing_clock_run(run):
-    return re.fullmatch(r"2026-12-08-r770-45g-pacing-clock(?:-retry|-(?:ab-|eight-(?:ab-)?)?[0-9]{2})?", run) is not None
+    return re.fullmatch(r"2026-12-08-r770-45g-pacing-clock(?:-retry|-(?:ab-|eight-(?:ab-|850-)?)?[0-9]{2})?", run) is not None
 
 
 RUN = os.environ.get("CPNETFLUX_ANNUAL_RUN", "2026-11-24-r770-annual-optimized-5g-01")

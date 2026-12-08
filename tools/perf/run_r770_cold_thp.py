@@ -30,6 +30,8 @@ CHECKPOINT_CHOICES = ("startup", "cache", "cache", "startup")
 PACING_CLOCK = node.is_pacing_clock_run(RUN)
 PACING_COMPARISON = PACING_CLOCK and "-ab-" in RUN
 EIGHT_LANES = node.LANES == 8
+LOWER_EIGHT_CEILING = EIGHT_LANES and "-eight-850-" in RUN
+EIGHT_CEILING = 850_000_000 if LOWER_EIGHT_CEILING else 1_000_000_000
 PACING_CHOICES = ("cache", "compensated", "compensated", "cache")
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
 TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG, *CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY)
@@ -232,10 +234,10 @@ def node_main(action, *args):
                     "layered-tls-2000000000" if choice == "startup" else "off")
             elif choice in ("egress", "startup", "cache", "compensated"):
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = (
-                    "layered-1000000000" if EIGHT_LANES else "layered-2000000000")
+                    f"layered-{EIGHT_CEILING}" if EIGHT_LANES else "layered-2000000000")
             if PACING_CLOCK:
                 env["CPNETFLUX_EXPERIMENTAL_SENDER_TIMER_COMPENSATION"] = (
-                    "on" if PACING_COMPARISON and choice == "compensated" else "off")
+                    "on" if choice == "compensated" and (PACING_COMPARISON or LOWER_EIGHT_CEILING) else "off")
             if RUN == STEADY_PROFILE:
                 env["CPNETFLUX_V3_PROTOCOL_TRACE"] = "1"
             return profile_env(env) if RUN in (*PROFILE_RUNS, STEADY_PROFILE) else env
@@ -326,7 +328,7 @@ def execute_sample(label, mode, sender, before, source, plan):
     if PACING_CLOCK:
         pacing = row.get("sender_receipt", {}).get("pacing", [])
         excess = {}
-        compensated = PACING_COMPARISON and label.split("-")[-2] == "compensated"
+        compensated = label.split("-")[-2] == "compensated" and (PACING_COMPARISON or LOWER_EIGHT_CEILING)
         for lane in pacing:
             arrival = lane.get("late_arrival_ns", -1)
             wake = lane.get("late_wake_ns", -1)
@@ -348,8 +350,8 @@ def execute_sample(label, mode, sender, before, source, plan):
             if (len(kernel_pacing) != node.LANES or
                     {item["lane"] for item in kernel_pacing} != set(range(node.LANES)) or any(
                         not item["enabled"] or not item["application_pacer_enabled"] or item["tls_enabled"]
-                        or item["requested_bytes_per_second"] != 1_000_000_000
-                        or item["effective_ceiling_bytes_per_second"] != 1_000_000_000
+                        or item["requested_bytes_per_second"] != EIGHT_CEILING
+                        or item["effective_ceiling_bytes_per_second"] != EIGHT_CEILING
                         for item in kernel_pacing)):
                 errors.append("eight layered plaintext TCP ceilings did not match")
         result["sender_pacing_clock"] = excess
@@ -524,6 +526,8 @@ def main(commit):
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
             elif RUN in CHECKPOINT_RUNS:
                 choices = CHECKPOINT_CHOICES
+            elif LOWER_EIGHT_CEILING:
+                choices = ("compensated",) * 3
             elif PACING_COMPARISON:
                 choices = PACING_CHOICES
             elif PACING_CLOCK:
