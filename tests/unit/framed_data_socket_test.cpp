@@ -756,6 +756,32 @@ TEST(SenderPacerTest, AdmissionSpacingAndNoCatchupAfterPause) {
     EXPECT_EQ(pacer.waits, 2U);
     EXPECT_EQ(pacer.spacingViolations, 0U);
 }
+TEST(SenderPacerTest, SeparatesLateWakeFromLateArrival) {
+    using P = cpnetflux::core::io::detail::SenderPacer;
+    using namespace std::chrono_literals;
+    P pacer(P::kRate, 7us);
+    const auto frame = P::kMaximumAdmissionBytes;
+    constexpr auto interval = 174808ns;
+    auto current = P::Clock::time_point{};
+    const auto now = [&] { return current; };
+    const auto sleep = [&](P::Clock::duration delay) { current += delay + 11us; };
+    bool cancelled = false;
+    const auto cancel = [&] { return cancelled ? Status::runtimeError("cancelled") : Status::ok(); };
+
+    ASSERT_TRUE(pacer.beforeSend(frame, cancel, now, sleep).isOk());
+    EXPECT_EQ(pacer.lateWakeNanoseconds, 0U);
+    ASSERT_TRUE(pacer.beforeSend(frame, cancel, now, sleep).isOk());
+    current += interval + 23us;
+    ASSERT_TRUE(pacer.beforeSend(frame, cancel, now, sleep).isOk());
+    cancelled = true;
+    EXPECT_FALSE(pacer.beforeSend(frame, cancel, now, sleep).isOk());
+    EXPECT_EQ(pacer.frames, 3U);
+    EXPECT_EQ(pacer.lateWakeNanoseconds, 11000U);
+    EXPECT_EQ(pacer.lateArrivalNanoseconds, 23000U);
+    EXPECT_EQ(pacer.lastAdmissionNanoseconds - pacer.firstAdmissionNanoseconds,
+              pacer.requiredSpacingNanoseconds + pacer.lateWakeNanoseconds + pacer.lateArrivalNanoseconds);
+}
+
 TEST(SenderPacerTest, FourLanesShareOneFrameBudgetAndDoNotBankIdleCredit) {
     using P = cpnetflux::core::io::detail::SenderPacer;
     P::TaskBudget budget;

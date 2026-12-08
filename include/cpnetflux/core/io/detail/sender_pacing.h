@@ -45,6 +45,7 @@ class SenderPacer {
     std::uint64_t frames = 0, wireBytes = 0, waits = 0, sleepCalls = 0;
     std::uint64_t waitNanoseconds = 0, requiredSpacingNanoseconds = 0, spacingViolations = 0;
     std::uint64_t timerFdCreates = 0, timerArmCalls = 0, timerReadCalls = 0;
+    std::uint64_t lateArrivalNanoseconds = 0, lateWakeNanoseconds = 0;
     std::int64_t firstAdmissionNanoseconds = 0, lastAdmissionNanoseconds = 0;
 
     template<class Cancel, class Now, class Sleep>
@@ -80,6 +81,13 @@ class SenderPacer {
         if (frames) {
             requiredSpacingNanoseconds += previousInterval_;
             if (current < next_) ++spacingViolations;
+            // Classify time beyond the required interval. The first frame has no preceding interval.
+            const auto late = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                current - deadline).count();
+            if (waiting)
+                lateWakeNanoseconds += late;
+            else
+                lateArrivalNanoseconds += late;
         }
         const auto at = std::chrono::duration_cast<std::chrono::nanoseconds>(current.time_since_epoch()).count();
         if (!frames) firstAdmissionNanoseconds = at;

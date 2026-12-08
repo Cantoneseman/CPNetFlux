@@ -1680,6 +1680,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 "CPNETFLUX_SENDER_PACING {\"lane\":%u,\"rate_bytes_per_second\":1500000000,"
                 "\"frames\":%llu,\"wire_bytes\":%llu,\"waits\":%llu,\"sleep_calls\":%llu,"
                 "\"wait_ns\":%llu,\"required_spacing_ns\":%llu,\"spacing_violations\":%llu,"
+                "\"late_arrival_ns\":%llu,\"late_wake_ns\":%llu,"
                 "\"first_admission_ns\":%lld,\"last_admission_ns\":%lld,"
                 "\"wait_backend\":\"timerfd\",\"timer_fd_creates\":%llu,"
                 "\"timer_arm_calls\":%llu,\"timer_read_calls\":%llu,"
@@ -1688,6 +1689,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 (unsigned long long)p.waits, (unsigned long long)p.sleepCalls,
                 (unsigned long long)p.waitNanoseconds, (unsigned long long)p.requiredSpacingNanoseconds,
                 (unsigned long long)p.spacingViolations,
+                (unsigned long long)p.lateArrivalNanoseconds, (unsigned long long)p.lateWakeNanoseconds,
                 (long long)p.firstAdmissionNanoseconds, (long long)p.lastAdmissionNanoseconds,
                 (unsigned long long)p.timerFdCreates, (unsigned long long)p.timerArmCalls,
                 (unsigned long long)p.timerReadCalls, taskPaced ? "task" : "lane",
