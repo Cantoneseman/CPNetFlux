@@ -355,18 +355,18 @@ def validate_cp(row, receipt, mode, sender, receiver, size, service_receipt=None
     s=row["summary"]
     tls=mode=="tls"
     fields = {"result":"pass","bytes_transferred":size,"completed_files":1,"failed_files":0,
-              "actual_transport":"v3","data_transport":"tcp","data_connect_count":4,
+              "actual_transport":"v3","data_transport":"tcp","data_connect_count":node.LANES,
               "compression_policy":"off","control_tls_verified":tls,"data_tls_verified":tls}
     if any(s.get(k)!=v for k,v in fields.items()):
         raise ValueError("CPNetFlux summary policy or terminal mismatch: " + str({k:s.get(k) for k in fields}))
     local, peer = (receiver,sender) if node.cp_download_mode(mode) else (sender,receiver)
     lanes=s.get("lane_endpoints",[])
-    if len(lanes)!=4 or not all(x["data_local_address"]==f"192.168.100.{local}" and
+    if len(lanes)!=node.LANES or not all(x["data_local_address"]==f"192.168.100.{local}" and
             x["data_peer_address"]==f"192.168.100.{peer}" for x in lanes):
         raise ValueError("CPNetFlux endpoint mismatch")
-    if receipt["batch_error"] or sorted(receipt["channels"])!=list(range(4)) or receipt["events"].count("auth_success")!=4:
+    if receipt["batch_error"] or sorted(receipt["channels"])!=list(range(node.LANES)) or receipt["events"].count("auth_success")!=node.LANES:
         raise ValueError("missing CPNetFlux server channel/auth terminal")
-    if receipt["events"].count("tls_handshake_success")!=(4 if tls else 0):
+    if receipt["events"].count("tls_handshake_success")!=(node.LANES if tls else 0):
         raise ValueError("unexpected server TLS mode")
     if mode == "mmap" and (any(x["tcp_receive_buffer_bytes"]!=2097152 for x in lanes) or
             s["receiver_policy"]["range_checkpoint_batch_chunks_effective"]!=16 or

@@ -1456,6 +1456,15 @@ TEST(FramedDataSocketTest, KernelPacingRejectsWrongRateAndDataLimitWithoutChangi
     EXPECT_FALSE(socket.configureTcpKernelPacing(std::numeric_limits<std::uint64_t>::max()).isOk());
     EXPECT_EQ(socketPacingLimit(socket.fd()),initial);
 }
+TEST(FramedDataSocketTest, KernelPacingReadsBackOneGigabyteSocketCeiling) {
+    auto socket = kernelTestSocket();
+    ASSERT_TRUE(socket.configureDataFrameBytes(262144).isOk());
+    const auto initial = socketPacingLimit(socket.fd());
+    ASSERT_TRUE(socket.configureTcpKernelPacing(1000000000ULL).isOk());
+    EXPECT_EQ(socketPacingLimit(socket.fd()), 1000000000ULL);
+    ASSERT_TRUE(socket.configureTcpKernelPacing(0).isOk());
+    EXPECT_EQ(socketPacingLimit(socket.fd()), initial);
+}
 TEST(FramedDataSocketTest, KernelPacingRejectsNonTcpSocket) {
     SocketPair pair;
     ASSERT_TRUE(pair.sender.configureDataFrameBytes(262144).isOk());

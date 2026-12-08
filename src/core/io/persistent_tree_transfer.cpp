@@ -1620,9 +1620,12 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         return Status::invalidArgument("persistent channel index/count is invalid");
     const char* pacingValue = std::getenv("CPNETFLUX_SENDER_PACING_BYTES_PER_SECOND");
     const std::string_view pacing = pacingValue ? pacingValue : "off";
-    if (pacing != "off" && pacing != "1500000000")
-        return Status::invalidArgument("CPNETFLUX_SENDER_PACING_BYTES_PER_SECOND must be off or 1500000000");
+    const bool eightLanePacing = pacing == "750000000";
+    if (pacing != "off" && pacing != "1500000000" && !eightLanePacing)
+        return Status::invalidArgument("sender pacing must be off, 750000000 or 1500000000");
     const bool paced = pacing != "off";
+    const auto pacingRate = eightLanePacing ? detail::SenderPacer::kEightLaneRate
+                                            : detail::SenderPacer::kRate;
     const char* scopeValue = std::getenv("CPNETFLUX_EXPERIMENTAL_SENDER_PACING_SCOPE");
     const std::string_view pacingScope = scopeValue ? scopeValue : "lane";
     if (pacingScope != "lane" && pacingScope != "task")
@@ -1631,20 +1634,25 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     if (taskPaced && (!paced || !ready || channelCount != 4 || socket->tlsEnabled()))
         return Status::invalidArgument("task pacing requires a shared V3 queue and four paced plain TCP lanes");
     if (paced && (socket->transport() != DataTransport::Tcp ||
-        channelCount > 4 || (transferOptions && transferOptions->hotPathCompression.enabled)))
-        return Status::invalidArgument("sender pacing requires uncompressed V3 TCP and at most four lanes");
+        (eightLanePacing ? (channelCount != 8 || socket->tlsEnabled()) : channelCount > 4) ||
+        (transferOptions && transferOptions->hotPathCompression.enabled)))
+        return Status::invalidArgument("sender pacing requires uncompressed V3 TCP and compatible lane count");
     const char* kernelValue = std::getenv("CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND");
     const std::string_view kernelPacing = kernelValue ? kernelValue : "off";
     const bool tlsKernelPacing = kernelPacing == "layered-tls-2000000000";
-    const bool layeredKernelPacing = kernelPacing == "layered-2000000000" || tlsKernelPacing;
+    const bool eightLaneKernelPacing = kernelPacing == "layered-1000000000";
+    const bool layeredKernelPacing = kernelPacing == "layered-2000000000" ||
+                                      tlsKernelPacing || eightLaneKernelPacing;
     if (kernelPacing != "off" && kernelPacing != "2000000000" && !layeredKernelPacing)
-        return Status::invalidArgument("TCP kernel pacing must be off, 2000000000, layered-2000000000 or layered-tls-2000000000");
+        return Status::invalidArgument("invalid TCP kernel pacing profile");
+    if (eightLaneKernelPacing != eightLanePacing)
+        return Status::invalidArgument("eight paced lanes require a 1 GB/s TCP socket ceiling");
     const bool kernelPaced = kernelPacing != "off";
     if (kernelPaced && (paced != layeredKernelPacing || (layeredKernelPacing && taskPaced) ||
-        channelCount > 4 || (tlsKernelPacing && channelCount != 4) ||
+        (channelCount > 4 && !eightLaneKernelPacing) || (tlsKernelPacing && channelCount != 4) ||
         socket->tlsEnabled() != tlsKernelPacing || socket->transport() != DataTransport::Tcp ||
         (transferOptions && transferOptions->hotPathCompression.enabled)))
-        return Status::invalidArgument("kernel pacing requires uncompressed V3 TCP DATA, at most four lanes, and matching application pacing; TLS requires the layered TLS mode and four lanes");
+        return Status::invalidArgument("kernel pacing requires uncompressed V3 TCP DATA, matching application pacing, and at most four lanes outside the eight-lane plaintext profile");
     const char* compensationValue = std::getenv("CPNETFLUX_EXPERIMENTAL_SENDER_TIMER_COMPENSATION");
     const std::string_view compensation = compensationValue ? compensationValue : "off";
     if (compensation != "off" && compensation != "on")
@@ -1652,8 +1660,8 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     const bool compensateTimerWake = compensation == "on";
     if (compensateTimerWake && (kernelPacing != "layered-2000000000" || channelCount != 4))
         return Status::invalidArgument("sender timer compensation requires four layered plain TCP lanes");
-    auto kernelStatus = socket->configureTcpKernelPacing(kernelPaced ? 2000000000ULL : 0,
-        tlsKernelPacing);
+    const auto kernelCeiling = eightLaneKernelPacing ? 1000000000ULL : 2000000000ULL;
+    auto kernelStatus = socket->configureTcpKernelPacing(kernelPaced ? kernelCeiling : 0, tlsKernelPacing);
     if (!kernelStatus.isOk()) return kernelStatus;
     struct KernelPacingReceipt {
         bool enabled; bool applicationPaced; std::uint32_t lane; FramedDataSocket* socket;
@@ -1675,16 +1683,19 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     if (phase != "staggered" && phase != "off")
         return Status::invalidArgument("experimental sender phase must be staggered or off");
     const auto pacingPhase = paced && phase == "staggered"
-        ? detail::SenderPacer::lanePhaseOffset(channelIndex, channelCount)
+        ? detail::SenderPacer::lanePhaseOffset(channelIndex, channelCount, pacingRate)
         : detail::SenderPacer::Clock::duration::zero();
-    detail::SenderPacer pacer(paced ? detail::SenderPacer::kRate : 0, pacingPhase,
+    detail::SenderPacer pacer(paced ? pacingRate : 0, pacingPhase,
                               taskPaced ? &ready->senderBudget() : nullptr, compensateTimerWake);
     struct PacingReceipt {
-        bool enabled; bool taskPaced; bool compensated; std::uint32_t lane; detail::SenderPacer& p;
+        bool enabled; bool taskPaced; bool compensated;
+        std::uint32_t lane;
+        std::uint64_t rate;
+        detail::SenderPacer& p;
         ~PacingReceipt() {
             if (!enabled) return;
             emitStderrObservation(
-                "CPNETFLUX_SENDER_PACING {\"lane\":%u,\"rate_bytes_per_second\":1500000000,"
+                "CPNETFLUX_SENDER_PACING {\"lane\":%u,\"rate_bytes_per_second\":%llu,"
                 "\"frames\":%llu,\"wire_bytes\":%llu,\"waits\":%llu,\"sleep_calls\":%llu,"
                 "\"wait_ns\":%llu,\"required_spacing_ns\":%llu,\"spacing_violations\":%llu,"
                 "\"late_arrival_ns\":%llu,\"late_wake_ns\":%llu,"
@@ -1693,7 +1704,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 "\"wait_backend\":\"timerfd\",\"timer_fd_creates\":%llu,"
                 "\"timer_arm_calls\":%llu,\"timer_read_calls\":%llu,"
                 "\"scope\":\"%s\",\"task_rate_bytes_per_second\":%llu,\"burst_bytes\":%llu}\n",
-                lane, (unsigned long long)p.frames, (unsigned long long)p.wireBytes,
+                lane, (unsigned long long)rate, (unsigned long long)p.frames, (unsigned long long)p.wireBytes,
                 (unsigned long long)p.waits, (unsigned long long)p.sleepCalls,
                 (unsigned long long)p.waitNanoseconds, (unsigned long long)p.requiredSpacingNanoseconds,
                 (unsigned long long)p.spacingViolations,
@@ -1705,7 +1716,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 taskPaced ? static_cast<unsigned long long>(detail::SenderPacer::kTaskRate) : 0ULL,
                 taskPaced ? static_cast<unsigned long long>(detail::SenderPacer::kMaximumAdmissionBytes) : 0ULL);
         }
-    } pacingReceipt{paced, taskPaced, compensateTimerWake, channelIndex, pacer};
+    } pacingReceipt{paced, taskPaced, compensateTimerWake, channelIndex, pacingRate, pacer};
     const auto pipelineDepth = diagnosticPipelineDepth();
     if (!pipelineDepth.isOk()) return pipelineDepth.status();
     const auto senderInline = diagnosticSenderInlinePayload();
@@ -2583,10 +2594,12 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     if (!directMmapReceive.isOk()) return directMmapReceive.status();
     const char* receiveBuffer = std::getenv("CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES");
     const std::string_view receiveBufferMode = receiveBuffer ? receiveBuffer : "off";
-    if (receiveBufferMode != "off" && receiveBufferMode != "1048576")
-        return Status::invalidArgument("CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES must be off or 1048576");
-    if (receiveBufferMode != "off" && channelCount > 4)
-        return Status::invalidArgument("bounded TCP receive buffer supports at most four lanes");
+    const bool eightLaneBuffer = receiveBufferMode == "1048576-eight-lane";
+    if (receiveBufferMode != "off" && receiveBufferMode != "1048576" && !eightLaneBuffer)
+        return Status::invalidArgument("TCP receive buffer must be off, 1048576 or 1048576-eight-lane");
+    if (eightLaneBuffer ? channelCount != 8 || socket->tlsEnabled()
+                        : receiveBufferMode != "off" && channelCount > 4)
+        return Status::invalidArgument("bounded TCP receive buffer lane count or TLS mode mismatch");
     const auto buffered = socket->configureTcpReceiveBuffer(receiveBufferMode == "off" ? 0 : 1048576);
     if (!buffered.isOk()) return buffered;
     const auto* exactRead = std::getenv("CPNETFLUX_TCP_EXACT_READ");

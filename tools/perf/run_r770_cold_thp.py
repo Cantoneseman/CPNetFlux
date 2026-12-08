@@ -29,6 +29,7 @@ CHECKPOINT_RUNS = (CHECKPOINT_ENCODING, *headroom.CHECKPOINT_REVERSE_RUNS)
 CHECKPOINT_CHOICES = ("startup", "cache", "cache", "startup")
 PACING_CLOCK = node.is_pacing_clock_run(RUN)
 PACING_COMPARISON = PACING_CLOCK and "-pacing-clock-ab-" in RUN
+EIGHT_LANES = node.LANES == 8
 PACING_CHOICES = ("cache", "compensated", "compensated", "cache")
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
 TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG, *CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY)
@@ -37,12 +38,14 @@ TLS_RUNS = (TLS, TLS_RESUME, SHORT_TLS, TLS_PAGES, TAIL_TLS, TLS_SMOOTHING, *PRO
 SHORT_RUNS = (SHORT, SHORT_TLS, SHORT_EGRESS, *PROFILE_RUNS)
 SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
-SCOPED_PORTS = {45596, *range(61350, 61354)}
+SCOPED_PORTS = {45596, *range(61350, 61350 + node.LANES)}
 node.IS_COMFORT = RUN in TLS_RUNS
 POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size", "startup": "within_size", "tlscontrol": "within_size", "cache": "within_size", "compensated": "within_size"}
 LEAN_RECEIVER_CHOICES = ("startup", "tlscontrol", "cache", "compensated")
-QUEUES = (2, 3, 4, 5)
-CORES = {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)}
+QUEUES = tuple(range(2, 2 + node.LANES))
+CORES = ({1: (0, 1, 10, 11, 12, 13, 14, 15),
+          2: (0, 2, 20, 22, 24, 26, 28, 30)} if EIGHT_LANES else
+         {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)})
 
 
 def argv(host, *args):
@@ -74,9 +77,9 @@ def prepare_plan():
                      if not row.startswith("#"))}
     cores = CORES[node.HOST]
     physical = {locations[cpu] for cpu in cores}
-    if not set(cores) <= os.sched_getaffinity(0) or len(physical) != 4 or any(
+    if not set(cores) <= os.sched_getaffinity(0) or len(physical) != node.LANES or any(
             numa != int(inventory["nic_numa"]) for numa, _, _ in physical):
-        raise RuntimeError("receiver affinity is no longer on four distinct NIC-local cores")
+        raise RuntimeError("receiver affinity is no longer on the required distinct NIC-local cores")
     irq_bindings = {}
     for queue in QUEUES:
         suffix = f"mlx5_comp{queue}@pci:{inventory['nic_pci']}"
@@ -228,7 +231,8 @@ def node_main(action, *args):
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = (
                     "layered-tls-2000000000" if choice == "startup" else "off")
             elif choice in ("egress", "startup", "cache", "compensated"):
-                env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = "layered-2000000000"
+                env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = (
+                    "layered-1000000000" if EIGHT_LANES else "layered-2000000000")
             if PACING_CLOCK:
                 env["CPNETFLUX_EXPERIMENTAL_SENDER_TIMER_COMPENSATION"] = (
                     "on" if PACING_COMPARISON and choice == "compensated" else "off")
@@ -302,9 +306,9 @@ def execute_sample(label, mode, sender, before, source, plan):
     errors = []
     summary = row.get("result", {}).get("summary", {})
     endpoints = summary.get("lane_endpoints", [])
-    if len(flows) != 4 or {flow["rss"]["queue"] for flow in flows} != set(QUEUES):
-        errors.append("four distinct planned RSS queues not observed")
-    if len(endpoints) != 4 or {item["tcp_last_incoming_cpu"] for item in endpoints} != set(
+    if len(flows) != node.LANES or {flow["rss"]["queue"] for flow in flows} != set(QUEUES):
+        errors.append("distinct planned RSS queues not observed for every lane")
+    if len(endpoints) != node.LANES or {item["tcp_last_incoming_cpu"] for item in endpoints} != set(
             plan["irq_bindings"].values()):
         errors.append("incoming data CPUs did not match the isolated receiver plan")
     if any(item.get("foreign_direct_sockets") for host in annual.HOSTS
@@ -336,9 +340,18 @@ def execute_sample(label, mode, sender, before, source, plan):
                 errors.append(f"lane {lane['lane']} lacks a consistent pacing clock breakdown")
             excess[lane["lane"]] = {"span_ms": span / 1e6, "late_arrival_ms": arrival / 1e6,
                                     "late_wake_ms": wake / 1e6, "compensation_ms": correction / 1e6}
-        if (set(excess) != set(range(4)) or
+        if (set(excess) != set(range(node.LANES)) or
                 sum(lane["frames"] for lane in pacing) != size // 262144):
-            errors.append("pacing clock did not cover the four payload lanes")
+            errors.append("pacing clock did not cover all payload lanes")
+        if EIGHT_LANES:
+            kernel_pacing = row.get("sender_receipt", {}).get("kernel_pacing", [])
+            if (len(kernel_pacing) != node.LANES or
+                    {item["lane"] for item in kernel_pacing} != set(range(node.LANES)) or any(
+                        not item["enabled"] or not item["application_pacer_enabled"] or item["tls_enabled"]
+                        or item["requested_bytes_per_second"] != 1_000_000_000
+                        or item["effective_ceiling_bytes_per_second"] != 1_000_000_000
+                        for item in kernel_pacing)):
+                errors.append("eight layered plaintext TCP ceilings did not match")
         result["sender_pacing_clock"] = excess
     if RUN == TLS_SMOOTHING:
         pacing = row.get("sender_receipt", {}).get("kernel_pacing", [])
@@ -355,7 +368,7 @@ def execute_sample(label, mode, sender, before, source, plan):
         target = 30
     elif RUN in (*ADMISSION_RUNS, EGRESS):
         target = 35
-    elif PACING_COMPARISON and compensated:
+    elif EIGHT_LANES or (PACING_COMPARISON and compensated):
         target = 45
     result = dict(result, mode=mode, acceptance_errors=errors, target_gbps=target)
     result["network_and_correctness_pass"] = result["decision"] == "accepted" and not errors
@@ -395,6 +408,13 @@ def stage_pass(run, rows):
     if run == STEADY_RECHECK:
         return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
                 and all(row["target_pass"] for row in rows))
+    if EIGHT_LANES:
+        for sender in annual.HOSTS:
+            direct = [row for row in rows if row["sender"] == sender]
+            if (len(direct) != 3 or not all(row["network_and_correctness_pass"] for row in direct)
+                    or median(row["diagnostic_task_gbps"] for row in direct) < 45):
+                return False
+        return len(rows) == 6
     if PACING_COMPARISON:
         if [(row["sender"], row["choice"]) for row in rows] != [
                 (sender, choice) for sender in annual.HOSTS for choice in PACING_CHOICES
@@ -504,6 +524,8 @@ def main(commit):
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
             elif RUN in CHECKPOINT_RUNS:
                 choices = CHECKPOINT_CHOICES
+            elif EIGHT_LANES:
+                choices = ("cache",) * 3
             elif PACING_CLOCK:
                 choices = PACING_CHOICES if PACING_COMPARISON else ("cache",)
             elif RUN in (TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG):

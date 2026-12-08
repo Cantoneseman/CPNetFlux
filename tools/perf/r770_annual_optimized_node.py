@@ -115,7 +115,7 @@ RUN_SIZES = {
     COMFORT_REVERSE_RUN: 2**30,
 }
 def is_pacing_clock_run(run):
-    return re.fullmatch(r"2026-12-08-r770-45g-pacing-clock(?:-retry|-(?:ab-)?[0-9]{2})?", run) is not None
+    return re.fullmatch(r"2026-12-08-r770-45g-pacing-clock(?:-retry|-(?:ab-|eight-)?[0-9]{2})?", run) is not None
 
 
 RUN = os.environ.get("CPNETFLUX_ANNUAL_RUN", "2026-11-24-r770-annual-optimized-5g-01")
@@ -123,6 +123,8 @@ if is_pacing_clock_run(RUN):
     RUN_SIZES[RUN] = 8 * 2**30
 if RUN not in RUN_SIZES:
     raise ValueError("unknown annual run directory")
+LANES = 8 if is_pacing_clock_run(RUN) and "-pacing-clock-eight-" in RUN else 4
+SENDER_PACING_RATE = 750_000_000 if LANES == 8 else 1_500_000_000
 OUT = Path("/home/Su/experiments/CPNetFlux") / RUN
 ROOT = Path("/dev/shm") / ("cpnetflux-s0-" + RUN)
 CRED = OUT / "credentials"
@@ -266,6 +268,11 @@ def env(mode, role=None):
     elif mode != "mmap":
         value.update(CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES="off",
                      CPNETFLUX_SENDER_PACING_BYTES_PER_SECOND="off")
+    if LANES == 8:
+        if role == "sender":
+            value["CPNETFLUX_SENDER_PACING_BYTES_PER_SECOND"] = str(SENDER_PACING_RATE)
+        elif role == "receiver":
+            value["CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES"] = "1048576-eight-lane"
     return value
 
 
@@ -346,7 +353,7 @@ def service_args(mode, label):
     directory = ROOT if download else slot(label)
     auth = "anonymous" if mode == "mmap" else "token"
     argv = [str(BUILD/"cpnetflux-gridftp-server"), "--root", str(directory), "--host", IP,
-            "--port", "45596", "--data-port-base", "61350", "--connections", "4",
+            "--port", "45596", "--data-port-base", "61350", "--connections", str(LANES),
             "--checksum", "crc32c", "--chunk-size", "1048576", "--buffer-size", "65536",
             "--manifest-flush-policy", "every_n_chunks", "--manifest-flush-interval-chunks", "16",
             "--data-transport", "tcp", "--final-verify-policy", "verified_chunks",
@@ -432,7 +439,7 @@ def clean():
         if CRED.parent != OUT or CRED.is_symlink() or CRED.stat().st_uid != os.getuid():
             raise RuntimeError("foreign credential directory")
         shutil.rmtree(CRED)
-    ports = {45582,45583,45592,45593,45596,61350,61351,61352,61353,
+    ports = {45582,45583,45592,45593,45596,*range(61350, 61350 + LANES),
              *range(45730,45755), *range(45760,45785),
              *range(45830,45855), *range(45860,45885)}
     bound = {int(line.split()[3].rsplit(":", 1)[-1]) for line in cmd(["ss", "-Hltn"]).splitlines()}
@@ -505,7 +512,7 @@ def cp_client_args(mode, label, server_host):
             "--host", peer, "--port", "45596", "--local-bind-address", IP,
             "--source-dir", "source" if download else str(slot("source")),
             "--dest-dir", str(slot(label)/"dataset") if download else "dataset",
-            "--connections", "4", "--file-parallelism", "4", "--control-reuse", "worker",
+            "--connections", str(LANES), "--file-parallelism", str(LANES), "--control-reuse", "worker",
             "--data-session-reuse", "tree", "--file-scheduling", "dynamic", "--data-pending-window", "2",
             "--checksum", "crc32c", "--chunk-size", "1048576", "--buffer-size", "65536",
             "--data-frame-bytes", str(data_frame_bytes), "--data-transport", "tcp",

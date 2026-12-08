@@ -20,6 +20,7 @@ class SenderPacer {
  public:
     using Clock = std::chrono::steady_clock;
     static constexpr std::uint64_t kRate = 1500000000;
+    static constexpr std::uint64_t kEightLaneRate = kRate / 2;
     static constexpr std::size_t kMaximumAdmissionBytes = 262212;
     static constexpr std::uint64_t kTaskRate = 4 * kRate;
 
@@ -37,10 +38,11 @@ class SenderPacer {
         : rate_(rate), firstAdmissionDelay_(firstAdmissionDelay), taskBudget_(taskBudget),
           compensateTimerWake_(compensateTimerWake) {}
 
-    static Clock::duration lanePhaseOffset(std::uint32_t laneIndex, std::uint32_t laneCount) {
-        if (laneCount <= 1 || laneIndex >= laneCount) return Clock::duration::zero();
+    static Clock::duration lanePhaseOffset(std::uint32_t laneIndex, std::uint32_t laneCount,
+                                          std::uint64_t rate = kRate) {
+        if (!rate || laneCount <= 1 || laneIndex >= laneCount) return Clock::duration::zero();
         const auto intervalNanoseconds =
-            (kMaximumAdmissionBytes * 1000000000ULL + kRate - 1) / kRate;
+            (kMaximumAdmissionBytes * 1000000000ULL + rate - 1) / rate;
         return std::chrono::nanoseconds(intervalNanoseconds * laneIndex / laneCount);
     }
     std::uint64_t frames = 0, wireBytes = 0, waits = 0, sleepCalls = 0;

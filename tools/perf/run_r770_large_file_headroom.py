@@ -193,7 +193,7 @@ def sample(index, arm, sender, initial, source=None, label=None, mode="mmap"):
             if arm == "raw":
                 gate = raw_socket_gate(records[host], host, label)
             else:
-                gate = annual.socket_gate(records[host], host, label)
+                gate = annual.socket_gate(records[host], host, label, expected_data_streams=node.LANES)
             reading = [entry["resource"] for entry in records[host] if entry["kind"] == "sample"]
             if not reading:
                 raise ValueError("resource samples unavailable")
@@ -220,8 +220,8 @@ def sample(index, arm, sender, initial, source=None, label=None, mode="mmap"):
             row["target"] = target
             if (target["bytes"], target["sha256"]) != (source["bytes"], source["sha256"]):
                 raise ValueError("independent target SHA or byte count mismatch")
-            if len(receipt["pacing"]) != 4 or any(
-                    lane["rate_bytes_per_second"] != 1500000000 or lane["spacing_violations"]
+            if len(receipt["pacing"]) != node.LANES or any(
+                    lane["rate_bytes_per_second"] != node.SENDER_PACING_RATE or lane["spacing_violations"]
                     for lane in receipt["pacing"]):
                 raise ValueError("sender pacing profile mismatch")
             if RUN == COMPARISON_RUN:
