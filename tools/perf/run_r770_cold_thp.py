@@ -30,7 +30,7 @@ CHECKPOINT_CHOICES = ("startup", "cache", "cache", "startup")
 PACING_CLOCK = node.is_pacing_clock_run(RUN)
 PACING_COMPARISON = PACING_CLOCK and "-ab-" in RUN
 EIGHT_LANES = node.LANES == 8
-LOWER_EIGHT_CEILING = EIGHT_LANES and "-eight-850-" in RUN
+LOWER_EIGHT_CEILING = EIGHT_LANES and ("-eight-850-" in RUN or "-eight-800-" in RUN)
 EIGHT_CEILING = 850_000_000 if LOWER_EIGHT_CEILING else 1_000_000_000
 PACING_CHOICES = ("cache", "compensated", "compensated", "cache")
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)

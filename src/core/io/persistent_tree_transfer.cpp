@@ -1620,12 +1620,14 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         return Status::invalidArgument("persistent channel index/count is invalid");
     const char* pacingValue = std::getenv("CPNETFLUX_SENDER_PACING_BYTES_PER_SECOND");
     const std::string_view pacing = pacingValue ? pacingValue : "off";
-    const bool eightLanePacing = pacing == "750000000";
+    const bool raisedEightLanePacing = pacing == "800000000";
+    const bool eightLanePacing = raisedEightLanePacing || pacing == "750000000";
     if (pacing != "off" && pacing != "1500000000" && !eightLanePacing)
-        return Status::invalidArgument("sender pacing must be off, 750000000 or 1500000000");
+        return Status::invalidArgument("sender pacing must be off, 750000000, 800000000 or 1500000000");
     const bool paced = pacing != "off";
-    const auto pacingRate = eightLanePacing ? detail::SenderPacer::kEightLaneRate
-                                            : detail::SenderPacer::kRate;
+    auto pacingRate = eightLanePacing ? detail::SenderPacer::kEightLaneRate
+                                     : detail::SenderPacer::kRate;
+    if (raisedEightLanePacing) pacingRate = 800000000;
     const char* scopeValue = std::getenv("CPNETFLUX_EXPERIMENTAL_SENDER_PACING_SCOPE");
     const std::string_view pacingScope = scopeValue ? scopeValue : "lane";
     if (pacingScope != "lane" && pacingScope != "task")
@@ -1646,7 +1648,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                                       tlsKernelPacing || eightLaneKernelPacing;
     if (kernelPacing != "off" && kernelPacing != "2000000000" && !layeredKernelPacing)
         return Status::invalidArgument("invalid TCP kernel pacing profile");
-    if (eightLaneKernelPacing != eightLanePacing)
+    if (eightLaneKernelPacing != eightLanePacing || (raisedEightLanePacing && !lowerEightLaneCeiling))
         return Status::invalidArgument("eight paced lanes require the eight-lane TCP socket ceiling");
     const bool kernelPaced = kernelPacing != "off";
     if (kernelPaced && (paced != layeredKernelPacing || (layeredKernelPacing && taskPaced) ||
