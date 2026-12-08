@@ -68,8 +68,8 @@ DataTransport FramedDataSocket::transport() const noexcept {
 }
 
 common::Status FramedDataSocket::configureTcpReceiveBuffer(std::uint32_t requestedBytes) {
-    if (requestedBytes != 0 && requestedBytes != 1048576)
-        return common::Status::invalidArgument("TCP receive buffer must be off or 1048576");
+    if (requestedBytes != 0 && requestedBytes != 1048576 && requestedBytes != 2097152)
+        return common::Status::invalidArgument("TCP receive buffer must be off, 1 MiB or 2 MiB");
     if (transport() != DataTransport::Tcp) {
         if (requestedBytes != 0)
             return common::Status::invalidArgument("TCP receive buffer requires TCP data");

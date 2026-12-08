@@ -2608,13 +2608,16 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     if (!directMmapReceive.isOk()) return directMmapReceive.status();
     const char* receiveBuffer = std::getenv("CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES");
     const std::string_view receiveBufferMode = receiveBuffer ? receiveBuffer : "off";
-    const bool eightLaneBuffer = receiveBufferMode == "1048576-eight-lane";
+    const bool largeReceiveBuffer = receiveBufferMode == "2097152-eight-lane";
+    const bool eightLaneBuffer = largeReceiveBuffer || receiveBufferMode == "1048576-eight-lane";
     if (receiveBufferMode != "off" && receiveBufferMode != "1048576" && !eightLaneBuffer)
-        return Status::invalidArgument("TCP receive buffer must be off, 1048576 or 1048576-eight-lane");
+        return Status::invalidArgument("unsupported TCP receive buffer profile");
     if (eightLaneBuffer ? channelCount != 8 || socket->tlsEnabled()
                         : receiveBufferMode != "off" && channelCount > 4)
         return Status::invalidArgument("bounded TCP receive buffer lane count or TLS mode mismatch");
-    const auto buffered = socket->configureTcpReceiveBuffer(receiveBufferMode == "off" ? 0 : 1048576);
+    const std::uint32_t receiveBufferBytes = largeReceiveBuffer ? 2097152 :
+        (receiveBufferMode == "off" ? 0 : 1048576);
+    const auto buffered = socket->configureTcpReceiveBuffer(receiveBufferBytes);
     if (!buffered.isOk()) return buffered;
     const auto* exactRead = std::getenv("CPNETFLUX_TCP_EXACT_READ");
     const std::string_view exactReadMode = exactRead ? exactRead : "off";

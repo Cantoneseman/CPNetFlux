@@ -30,10 +30,12 @@ CHECKPOINT_CHOICES = ("startup", "cache", "cache", "startup")
 PACING_CLOCK = node.is_pacing_clock_run(RUN)
 PACING_COMPARISON = PACING_CLOCK and "-ab-" in RUN
 EIGHT_LANES = node.LANES == 8
-LATE_PROFILE = PACING_CLOCK and "-eight-850-profile-" in RUN
+WINDOW_COMPARISON = PACING_CLOCK and "-eight-850-window-" in RUN
+LATE_PROFILE = PACING_CLOCK and (WINDOW_COMPARISON or "-eight-850-profile-" in RUN)
 LOWER_EIGHT_CEILING = EIGHT_LANES and ("-eight-850-" in RUN or "-eight-800-" in RUN)
 EIGHT_CEILING = 850_000_000 if LOWER_EIGHT_CEILING else 1_000_000_000
 PACING_CHOICES = ("cache", "compensated", "compensated", "cache")
+WINDOW_CHOICES = ("compensated", "widewindow", "widewindow", "compensated")
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
 TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG, *CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
@@ -44,7 +46,8 @@ ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61350 + node.LANES)}
 node.IS_COMFORT = RUN in TLS_RUNS
 POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size", "startup": "within_size", "tlscontrol": "within_size", "cache": "within_size", "compensated": "within_size"}
-LEAN_RECEIVER_CHOICES = ("startup", "tlscontrol", "cache", "compensated")
+POLICIES["widewindow"] = "within_size"
+LEAN_RECEIVER_CHOICES = ("startup", "tlscontrol", "cache", "compensated", "widewindow")
 QUEUES = tuple(range(2, 2 + node.LANES))
 CORES = ({1: (0, 1, 10, 11, 12, 13, 14, 15),
           2: (0, 2, 20, 22, 24, 26, 28, 30)} if EIGHT_LANES else
@@ -129,7 +132,9 @@ def client_command(mode, label, peer):
     if RUN in (*CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY) or PACING_CLOCK:
         args[args.index("--phase-timing") + 1] = "off"
         env["CPNETFLUX_EXPERIMENTAL_RANGE_CHECKPOINT_ENCODING_CACHE"] = (
-            "1" if label.split("-")[-2] in ("cache", "compensated") else "0")
+            "1" if label.split("-")[-2] in ("cache", "compensated", "widewindow") else "0")
+    if WINDOW_COMPARISON and label.split("-")[-2] == "widewindow":
+        env["CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES"] = "2097152-eight-lane"
     return args, env
 
 
@@ -233,12 +238,13 @@ def node_main(action, *args):
             if RUN == TLS_SMOOTHING:
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = (
                     "layered-tls-2000000000" if choice == "startup" else "off")
-            elif choice in ("egress", "startup", "cache", "compensated"):
+            elif choice in ("egress", "startup", "cache", "compensated", "widewindow"):
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = (
                     f"layered-{EIGHT_CEILING}" if EIGHT_LANES else "layered-2000000000")
             if PACING_CLOCK:
                 env["CPNETFLUX_EXPERIMENTAL_SENDER_TIMER_COMPENSATION"] = (
-                    "on" if choice == "compensated" and (PACING_COMPARISON or LOWER_EIGHT_CEILING) else "off")
+                    "on" if choice in ("compensated", "widewindow")
+                    and (PACING_COMPARISON or LOWER_EIGHT_CEILING) else "off")
             if LATE_PROFILE:
                 env["CPNETFLUX_EXPERIMENTAL_SENDER_LATE_PROFILE"] = "1"
             if RUN == STEADY_PROFILE:
@@ -331,7 +337,14 @@ def execute_sample(label, mode, sender, before, source, plan):
     if PACING_CLOCK:
         pacing = row.get("sender_receipt", {}).get("pacing", [])
         excess = {}
-        compensated = label.split("-")[-2] == "compensated" and (PACING_COMPARISON or LOWER_EIGHT_CEILING)
+        choice = label.split("-")[-2]
+        compensated = choice in ("compensated", "widewindow") and (PACING_COMPARISON or LOWER_EIGHT_CEILING)
+        if WINDOW_COMPARISON:
+            endpoints = summary.get("lane_endpoints", [])
+            expected_buffer = 4194304 if choice == "widewindow" else 2097152
+            if (len(endpoints) != node.LANES or any(
+                    endpoint.get("tcp_receive_buffer_bytes") != expected_buffer for endpoint in endpoints)):
+                errors.append("unexpected effective TCP receive buffer for window experiment")
         for lane in pacing:
             arrival = lane.get("late_arrival_ns", -1)
             wake = lane.get("late_wake_ns", -1)
@@ -421,6 +434,10 @@ def stage_pass(run, rows):
     if run == STEADY_RECHECK:
         return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
                 and all(row["target_pass"] for row in rows))
+    if WINDOW_COMPARISON:
+        return ([(row["sender"], row["choice"]) for row in rows] == [
+                (sender, choice) for sender in annual.HOSTS for choice in WINDOW_CHOICES]
+                and all(row["network_and_correctness_pass"] for row in rows))
     if LATE_PROFILE:
         return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
                 and all(row["network_and_correctness_pass"] for row in rows))
@@ -540,6 +557,8 @@ def main(commit):
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
             elif RUN in CHECKPOINT_RUNS:
                 choices = CHECKPOINT_CHOICES
+            elif WINDOW_COMPARISON:
+                choices = WINDOW_CHOICES
             elif LOWER_EIGHT_CEILING:
                 choices = ("compensated",) * (1 if LATE_PROFILE else 3)
             elif PACING_COMPARISON:

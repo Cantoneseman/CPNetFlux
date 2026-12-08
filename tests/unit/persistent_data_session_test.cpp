@@ -185,12 +185,19 @@ TEST(PersistentSessionTest, NegotiatedLargeDataRoundTripsIncludingCrcAndTail) {
 
 TEST(PersistentSessionTest, TcpReceiveBufferIsExplicitBoundedAndReported) {
     LoopbackTcpPair pair;
-    EXPECT_FALSE(pair.receiver.configureTcpReceiveBuffer(2097152).isOk());
+    EXPECT_FALSE(pair.receiver.configureTcpReceiveBuffer(3145728).isOk());
     ASSERT_TRUE(pair.receiver.configureTcpReceiveBuffer(0).isOk());
     EXPECT_GT(pair.receiver.tcpReceiveBufferBytes(),0U);
     ASSERT_TRUE(pair.receiver.configureTcpReceiveBuffer(1048576).isOk());
     EXPECT_GE(pair.receiver.tcpReceiveBufferBytes(),1048576U);
     EXPECT_LE(pair.receiver.tcpReceiveBufferBytes(),2097152U);
+    const auto expanded = pair.receiver.configureTcpReceiveBuffer(2097152);
+    if (expanded.isOk()) {
+        EXPECT_GE(pair.receiver.tcpReceiveBufferBytes(),2097152U);
+        EXPECT_LE(pair.receiver.tcpReceiveBufferBytes(),4194304U);
+    } else {
+        EXPECT_EQ(expanded.message(),"TCP receive buffer outside bounded kernel capacity");
+    }
     FramedDataSocket invalid;
     EXPECT_FALSE(invalid.configureTcpReceiveBuffer(1048576).isOk());
 }

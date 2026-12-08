@@ -33,7 +33,7 @@ GRID_DATA_PORTS = frozenset(
 )
 PACING_CLOCK_RUN = re.compile(
     r"2026-12-08-r770-45g-pacing-clock"
-    r"(?:-retry|-(?:ab-|(?P<eight>eight-(?:ab-|850-(?:profile-)?|800-)?))?[0-9]{2})?"
+    r"(?:-retry|-(?:ab-|(?P<eight>eight-(?:ab-|850-(?:profile-|window-)?|800-)?))?[0-9]{2})?"
 )
 
 
