@@ -33,8 +33,9 @@ class SenderPacer {
 
     explicit SenderPacer(std::uint64_t rate = 0,
                          Clock::duration firstAdmissionDelay = Clock::duration::zero(),
-                         TaskBudget* taskBudget = nullptr)
-        : rate_(rate), firstAdmissionDelay_(firstAdmissionDelay), taskBudget_(taskBudget) {}
+                         TaskBudget* taskBudget = nullptr, bool compensateTimerWake = false)
+        : rate_(rate), firstAdmissionDelay_(firstAdmissionDelay), taskBudget_(taskBudget),
+          compensateTimerWake_(compensateTimerWake) {}
 
     static Clock::duration lanePhaseOffset(std::uint32_t laneIndex, std::uint32_t laneCount) {
         if (laneCount <= 1 || laneIndex >= laneCount) return Clock::duration::zero();
@@ -46,6 +47,7 @@ class SenderPacer {
     std::uint64_t waitNanoseconds = 0, requiredSpacingNanoseconds = 0, spacingViolations = 0;
     std::uint64_t timerFdCreates = 0, timerArmCalls = 0, timerReadCalls = 0;
     std::uint64_t lateArrivalNanoseconds = 0, lateWakeNanoseconds = 0;
+    std::uint64_t appliedCompensationNanoseconds = 0;
     std::int64_t firstAdmissionNanoseconds = 0, lastAdmissionNanoseconds = 0;
 
     template<class Cancel, class Now, class Sleep>
@@ -78,16 +80,21 @@ class SenderPacer {
             ++waits;
             waitNanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(current - began).count();
         }
+        auto correction = std::chrono::nanoseconds::zero();
         if (frames) {
             requiredSpacingNanoseconds += previousInterval_;
+            appliedCompensationNanoseconds += previousCorrection_.count();
             if (current < next_) ++spacingViolations;
             // Classify time beyond the required interval. The first frame has no preceding interval.
             const auto late = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 current - deadline).count();
-            if (waiting)
+            if (waiting) {
                 lateWakeNanoseconds += late;
-            else
+                if (compensateTimerWake_ && late <= 20000)
+                    correction = std::chrono::nanoseconds(late);
+            } else {
                 lateArrivalNanoseconds += late;
+            }
         }
         const auto at = std::chrono::duration_cast<std::chrono::nanoseconds>(current.time_since_epoch()).count();
         if (!frames) firstAdmissionNanoseconds = at;
@@ -95,8 +102,11 @@ class SenderPacer {
         ++frames;
         wireBytes += bytes; // Attempts include a subsequent failed socket write.
         previousInterval_ = (bytes * 1000000000ULL + rate_ - 1) / rate_;
-        // No credit/catch-up after a blocked socket, pause, or scheduling delay.
-        next_ = current + std::chrono::nanoseconds(previousInterval_);
+        // Carry only the last short timer overshoot. The previous admission
+        // can shorten one interval by at most one eighth of its nominal duration.
+        const auto interval = std::chrono::nanoseconds(previousInterval_);
+        previousCorrection_ = std::min(correction, interval / 8);
+        next_ = current + interval - previousCorrection_;
         return common::Status::ok();
     }
     template<class Cancel>
@@ -186,6 +196,8 @@ class SenderPacer {
     std::uint64_t rate_, previousInterval_ = 0;
     Clock::duration firstAdmissionDelay_;
     TaskBudget* taskBudget_;
+    bool compensateTimerWake_;
+    std::chrono::nanoseconds previousCorrection_{};
     Clock::time_point next_{};
 };
 

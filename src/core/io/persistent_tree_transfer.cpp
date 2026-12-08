@@ -1645,6 +1645,13 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         socket->tlsEnabled() != tlsKernelPacing || socket->transport() != DataTransport::Tcp ||
         (transferOptions && transferOptions->hotPathCompression.enabled)))
         return Status::invalidArgument("kernel pacing requires uncompressed V3 TCP DATA, at most four lanes, and matching application pacing; TLS requires the layered TLS mode and four lanes");
+    const char* compensationValue = std::getenv("CPNETFLUX_EXPERIMENTAL_SENDER_TIMER_COMPENSATION");
+    const std::string_view compensation = compensationValue ? compensationValue : "off";
+    if (compensation != "off" && compensation != "on")
+        return Status::invalidArgument("experimental sender timer compensation must be off or on");
+    const bool compensateTimerWake = compensation == "on";
+    if (compensateTimerWake && (kernelPacing != "layered-2000000000" || channelCount != 4))
+        return Status::invalidArgument("sender timer compensation requires four layered plain TCP lanes");
     auto kernelStatus = socket->configureTcpKernelPacing(kernelPaced ? 2000000000ULL : 0,
         tlsKernelPacing);
     if (!kernelStatus.isOk()) return kernelStatus;
@@ -1671,9 +1678,9 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         ? detail::SenderPacer::lanePhaseOffset(channelIndex, channelCount)
         : detail::SenderPacer::Clock::duration::zero();
     detail::SenderPacer pacer(paced ? detail::SenderPacer::kRate : 0, pacingPhase,
-                              taskPaced ? &ready->senderBudget() : nullptr);
+                              taskPaced ? &ready->senderBudget() : nullptr, compensateTimerWake);
     struct PacingReceipt {
-        bool enabled; bool taskPaced; std::uint32_t lane; detail::SenderPacer& p;
+        bool enabled; bool taskPaced; bool compensated; std::uint32_t lane; detail::SenderPacer& p;
         ~PacingReceipt() {
             if (!enabled) return;
             emitStderrObservation(
@@ -1681,6 +1688,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 "\"frames\":%llu,\"wire_bytes\":%llu,\"waits\":%llu,\"sleep_calls\":%llu,"
                 "\"wait_ns\":%llu,\"required_spacing_ns\":%llu,\"spacing_violations\":%llu,"
                 "\"late_arrival_ns\":%llu,\"late_wake_ns\":%llu,"
+                "\"timer_compensation_enabled\":%s,\"applied_timer_compensation_ns\":%llu,"
                 "\"first_admission_ns\":%lld,\"last_admission_ns\":%lld,"
                 "\"wait_backend\":\"timerfd\",\"timer_fd_creates\":%llu,"
                 "\"timer_arm_calls\":%llu,\"timer_read_calls\":%llu,"
@@ -1690,13 +1698,14 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 (unsigned long long)p.waitNanoseconds, (unsigned long long)p.requiredSpacingNanoseconds,
                 (unsigned long long)p.spacingViolations,
                 (unsigned long long)p.lateArrivalNanoseconds, (unsigned long long)p.lateWakeNanoseconds,
+                compensated ? "true" : "false", (unsigned long long)p.appliedCompensationNanoseconds,
                 (long long)p.firstAdmissionNanoseconds, (long long)p.lastAdmissionNanoseconds,
                 (unsigned long long)p.timerFdCreates, (unsigned long long)p.timerArmCalls,
                 (unsigned long long)p.timerReadCalls, taskPaced ? "task" : "lane",
                 taskPaced ? static_cast<unsigned long long>(detail::SenderPacer::kTaskRate) : 0ULL,
                 taskPaced ? static_cast<unsigned long long>(detail::SenderPacer::kMaximumAdmissionBytes) : 0ULL);
         }
-    } pacingReceipt{paced, taskPaced, channelIndex, pacer};
+    } pacingReceipt{paced, taskPaced, compensateTimerWake, channelIndex, pacer};
     const auto pipelineDepth = diagnosticPipelineDepth();
     if (!pipelineDepth.isOk()) return pipelineDepth.status();
     const auto senderInline = diagnosticSenderInlinePayload();

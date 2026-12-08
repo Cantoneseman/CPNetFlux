@@ -782,6 +782,62 @@ TEST(SenderPacerTest, SeparatesLateWakeFromLateArrival) {
               pacer.requiredSpacingNanoseconds + pacer.lateWakeNanoseconds + pacer.lateArrivalNanoseconds);
 }
 
+TEST(SenderPacerTest, CompensatesOnlySmallTimerOvershootsAtTheNextAdmission) {
+    using P = cpnetflux::core::io::detail::SenderPacer;
+    using namespace std::chrono_literals;
+    P pacer(P::kRate, {}, nullptr, true);
+    const auto frame = P::kMaximumAdmissionBytes;
+    constexpr auto interval = 174808ns;
+    auto current = P::Clock::time_point{};
+    auto overshoot = 10us;
+    const auto now = [&] { return current; };
+    const auto sleep = [&](P::Clock::duration delay) { current += delay + overshoot; };
+    const auto ok = [] { return Status::ok(); };
+
+    ASSERT_TRUE(pacer.beforeSend(frame, ok, now, sleep).isOk());
+    ASSERT_TRUE(pacer.beforeSend(frame, ok, now, sleep).isOk());
+    const auto second = current;
+    ASSERT_TRUE(pacer.beforeSend(frame, ok, now, sleep).isOk());
+    EXPECT_EQ(current - second, interval);
+    EXPECT_EQ(pacer.appliedCompensationNanoseconds, 10000U);
+
+    overshoot = 22us;
+    ASSERT_TRUE(pacer.beforeSend(frame, ok, now, sleep).isOk());
+    const auto afterLargeOvershoot = current;
+    overshoot = 0us;
+    ASSERT_TRUE(pacer.beforeSend(frame, ok, now, sleep).isOk());
+    EXPECT_EQ(current - afterLargeOvershoot, interval);
+
+    current += interval + 23us;
+    ASSERT_TRUE(pacer.beforeSend(frame, ok, now, sleep).isOk());
+    const auto afterPause = current;
+    ASSERT_TRUE(pacer.beforeSend(frame, ok, now, sleep).isOk());
+    EXPECT_EQ(current - afterPause, interval);
+    EXPECT_EQ(pacer.lateArrivalNanoseconds, 23000U);
+    EXPECT_EQ(pacer.lastAdmissionNanoseconds - pacer.firstAdmissionNanoseconds,
+              pacer.requiredSpacingNanoseconds + pacer.lateWakeNanoseconds +
+                  pacer.lateArrivalNanoseconds - pacer.appliedCompensationNanoseconds);
+}
+
+TEST(SenderPacerTest, TimerOvershootCompensationRespectsThePreviousFrameSize) {
+    using P = cpnetflux::core::io::detail::SenderPacer;
+    using namespace std::chrono_literals;
+    P pacer(P::kRate, {}, nullptr, true);
+    auto current = P::Clock::time_point{};
+    auto overshoot = 10us;
+    const auto now = [&] { return current; };
+    const auto sleep = [&](P::Clock::duration delay) { current += delay + overshoot; };
+    const auto ok = [] { return Status::ok(); };
+
+    ASSERT_TRUE(pacer.beforeSend(P::kMaximumAdmissionBytes, ok, now, sleep).isOk());
+    ASSERT_TRUE(pacer.beforeSend(12000, ok, now, sleep).isOk());
+    const auto smallFrame = current;
+    overshoot = 0us;
+    ASSERT_TRUE(pacer.beforeSend(P::kMaximumAdmissionBytes, ok, now, sleep).isOk());
+    EXPECT_EQ(current - smallFrame, 7us);
+    EXPECT_EQ(pacer.appliedCompensationNanoseconds, 1000U);
+}
+
 TEST(SenderPacerTest, FourLanesShareOneFrameBudgetAndDoNotBankIdleCredit) {
     using P = cpnetflux::core::io::detail::SenderPacer;
     P::TaskBudget budget;

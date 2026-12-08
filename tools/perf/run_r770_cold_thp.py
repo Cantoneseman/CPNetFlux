@@ -28,6 +28,8 @@ TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, 
 CHECKPOINT_RUNS = (CHECKPOINT_ENCODING, *headroom.CHECKPOINT_REVERSE_RUNS)
 CHECKPOINT_CHOICES = ("startup", "cache", "cache", "startup")
 PACING_CLOCK = node.is_pacing_clock_run(RUN)
+PACING_COMPARISON = PACING_CLOCK and "-pacing-clock-ab-" in RUN
+PACING_CHOICES = ("cache", "compensated", "compensated", "cache")
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
 TAIL_CLEAR = (*TAIL_ADMISSIONS, TAIL_MATRIX, TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG, *CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY)
 PROFILE_RUNS = (TLS_PROFILE, TLS_PROFILE_RETRY)
@@ -37,8 +39,8 @@ SHARED_MOUNT_RUNS = (TLS, TLS_RESUME)
 ADMISSION_RUNS = (FIRST_ATTEMPT, PRIOR_ADMISSION, ADMISSION)
 SCOPED_PORTS = {45596, *range(61350, 61354)}
 node.IS_COMFORT = RUN in TLS_RUNS
-POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size", "startup": "within_size", "tlscontrol": "within_size", "cache": "within_size"}
-LEAN_RECEIVER_CHOICES = ("startup", "tlscontrol", "cache")
+POLICIES = {"never": "never", "within": "within_size", "unphased": "within_size", "egress": "within_size", "startup": "within_size", "tlscontrol": "within_size", "cache": "within_size", "compensated": "within_size"}
+LEAN_RECEIVER_CHOICES = ("startup", "tlscontrol", "cache", "compensated")
 QUEUES = (2, 3, 4, 5)
 CORES = {1: (8, 9, 10, 11), 2: (16, 18, 20, 22)}
 
@@ -121,7 +123,7 @@ def client_command(mode, label, peer):
     if RUN in (*CHECKPOINT_RUNS, headroom.CHECKPOINT_RECOVERY) or PACING_CLOCK:
         args[args.index("--phase-timing") + 1] = "off"
         env["CPNETFLUX_EXPERIMENTAL_RANGE_CHECKPOINT_ENCODING_CACHE"] = (
-            "1" if label.split("-")[-2] == "cache" else "0")
+            "1" if label.split("-")[-2] in ("cache", "compensated") else "0")
     return args, env
 
 
@@ -195,7 +197,7 @@ def receive(mode, label, peer):
         raise RuntimeError("private receiver slot was not cleared")
     result = json.loads(proc.stdout)
     if RUN in CHECKPOINT_RUNS or PACING_CLOCK:
-        result["checkpoint_encoding_cache_requested"] = label.split("-")[-2] == "cache"
+        result["checkpoint_encoding_cache_requested"] = label.split("-")[-2] in ("cache", "compensated")
     if RUN in headroom.TAIL_RUNS or PACING_CLOCK:
         marks = dict(re.findall(r"^stamp_(\w+)=([0-9.]+)$", proc.stderr, re.MULTILINE))
         result["startup_trace"] = {
@@ -225,8 +227,11 @@ def node_main(action, *args):
             if RUN == TLS_SMOOTHING:
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = (
                     "layered-tls-2000000000" if choice == "startup" else "off")
-            elif choice in ("egress", "startup", "cache"):
+            elif choice in ("egress", "startup", "cache", "compensated"):
                 env["CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND"] = "layered-2000000000"
+            if PACING_CLOCK:
+                env["CPNETFLUX_EXPERIMENTAL_SENDER_TIMER_COMPENSATION"] = (
+                    "on" if PACING_COMPARISON and choice == "compensated" else "off")
             if RUN == STEADY_PROFILE:
                 env["CPNETFLUX_V3_PROTOCOL_TRACE"] = "1"
             return profile_env(env) if RUN in (*PROFILE_RUNS, STEADY_PROFILE) else env
@@ -317,14 +322,20 @@ def execute_sample(label, mode, sender, before, source, plan):
     if PACING_CLOCK:
         pacing = row.get("sender_receipt", {}).get("pacing", [])
         excess = {}
+        compensated = PACING_COMPARISON and label.split("-")[-2] == "compensated"
         for lane in pacing:
             arrival = lane.get("late_arrival_ns", -1)
             wake = lane.get("late_wake_ns", -1)
             span = lane["last_admission_ns"] - lane["first_admission_ns"]
-            if min(arrival, wake) < 0 or span != lane["required_spacing_ns"] + arrival + wake:
+            required = lane["required_spacing_ns"]
+            correction = lane.get("applied_timer_compensation_ns", 0)
+            if (min(arrival, wake, correction) < 0 or correction > wake
+                    or span != required + arrival + wake - correction or span < required
+                    or lane.get("timer_compensation_enabled", False) != compensated
+                    or (correction > 0) != compensated):
                 errors.append(f"lane {lane['lane']} lacks a consistent pacing clock breakdown")
             excess[lane["lane"]] = {"span_ms": span / 1e6, "late_arrival_ms": arrival / 1e6,
-                                    "late_wake_ms": wake / 1e6}
+                                    "late_wake_ms": wake / 1e6, "compensation_ms": correction / 1e6}
         if (set(excess) != set(range(4)) or
                 sum(lane["frames"] for lane in pacing) != size // 262144):
             errors.append("pacing clock did not cover the four payload lanes")
@@ -339,8 +350,14 @@ def execute_sample(label, mode, sender, before, source, plan):
                 errors.append("four layered TLS socket ceilings not verified")
         elif pacing:
             errors.append("unexpected kernel pacing in TLS control")
-    result = dict(result, mode=mode, acceptance_errors=errors,
-                  target_gbps=30 if RUN in TLS_RUNS else 35 if RUN in (*ADMISSION_RUNS, EGRESS) else 40)
+    target = 40
+    if RUN in TLS_RUNS:
+        target = 30
+    elif RUN in (*ADMISSION_RUNS, EGRESS):
+        target = 35
+    elif PACING_COMPARISON and compensated:
+        target = 45
+    result = dict(result, mode=mode, acceptance_errors=errors, target_gbps=target)
     result["network_and_correctness_pass"] = result["decision"] == "accepted" and not errors
     result["target_pass"] = (result["network_and_correctness_pass"] and
                              result["diagnostic_task_gbps"] >= result["target_gbps"])
@@ -378,6 +395,14 @@ def stage_pass(run, rows):
     if run == STEADY_RECHECK:
         return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
                 and all(row["target_pass"] for row in rows))
+    if PACING_COMPARISON:
+        if [(row["sender"], row["choice"]) for row in rows] != [
+                (sender, choice) for sender in annual.HOSTS for choice in PACING_CHOICES
+        ] or not all(row["network_and_correctness_pass"] for row in rows):
+            return False
+        return all(median(row["diagnostic_task_gbps"] for row in rows
+                          if row["sender"] == sender and row["choice"] == "compensated") >= 45
+                   for sender in annual.HOSTS)
     if node.is_pacing_clock_run(run):
         return len(rows) == 2 and all(row["network_and_correctness_pass"] for row in rows)
     if run in CHECKPOINT_RUNS:
@@ -480,7 +505,7 @@ def main(commit):
             elif RUN in CHECKPOINT_RUNS:
                 choices = CHECKPOINT_CHOICES
             elif PACING_CLOCK:
-                choices = ("cache",)
+                choices = PACING_CHOICES if PACING_COMPARISON else ("cache",)
             elif RUN in (TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG):
                 choices = ("startup",)
             elif RUN == TLS_SMOOTHING:

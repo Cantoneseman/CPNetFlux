@@ -16,8 +16,8 @@ started=$9
 account=$(getent passwd Su)
 IFS=: read -r owner_name _ owner_uid owner_gid _ <<< "$account"
 [[ "$owner_name" == Su && "$owner_uid" =~ ^[1-9][0-9]*$ && "$owner_gid" =~ ^[0-9]+$ ]]
-[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress|-egress|-tls-pages|-tls-profile|-tls-profile-retry|-tail-admission|-tail-admission-retry|-tail-matrix|-tail-steady|-tail-tls|-tail-steady-profile|-tail-tls-smoothing|-tail-steady-recheck|-tail-range-diag|-tail-target-vma-diag|-tail-checkpoint-encoding|-tail-checkpoint-reverse|-tail-checkpoint-reverse-retry)?$ || "$run" =~ ^2026-12-08-r770-45g-pacing-clock(-retry|-[0-9]{2})?$ ]]
-[[ "$label" =~ ^r[12]-[0-9]{2}-(never|within|unphased|egress|startup|tlscontrol|cache)-baseline$ ]]
+[[ "$run" =~ ^2026-12-07-r770-cold-thp-admission-01(-ab|-long|-retry|-resume|-short|-short-tls|-short-egress|-egress|-tls-pages|-tls-profile|-tls-profile-retry|-tail-admission|-tail-admission-retry|-tail-matrix|-tail-steady|-tail-tls|-tail-steady-profile|-tail-tls-smoothing|-tail-steady-recheck|-tail-range-diag|-tail-target-vma-diag|-tail-checkpoint-encoding|-tail-checkpoint-reverse|-tail-checkpoint-reverse-retry)?$ || "$run" =~ ^2026-12-08-r770-45g-pacing-clock(-retry|-(ab-)?[0-9]{2})?$ ]]
+[[ "$label" =~ ^r[12]-[0-9]{2}-(never|within|unphased|egress|startup|tlscontrol|cache|compensated)-baseline$ ]]
 [[ "$slot" == "/dev/shm/cpnetflux-s0-$run/$label" ]]
 # Verify the real path with the shell, and combine ownership/mode checks.
 original_dir=$PWD
@@ -58,8 +58,8 @@ unprivileged=(/usr/bin/timeout --kill-after=3 73
     /usr/bin/setpriv --reuid "$owner_uid" --regid "$owner_gid" --init-groups --no-new-privs --
     /usr/bin/env CPNETFLUX_COLD_THP_RUN="$run" /usr/bin/python3 -B)
 printf "stamp_before_client=%s\n" "$EPOCHREALTIME" >&2
-if [[ "$label" == *-startup-baseline || "$label" == *-tlscontrol-baseline || "$label" == *-cache-baseline ]]; then
-    [[ "$run" == *-tail-admission || "$run" == *-tail-admission-retry || "$run" == *-tail-matrix || "$run" == *-tail-steady || "$run" == *-tail-tls || "$run" == *-tail-steady-profile || "$run" == *-tail-tls-smoothing || "$run" == *-tail-steady-recheck || "$run" == *-tail-range-diag || "$run" == *-tail-target-vma-diag || "$run" == *-tail-checkpoint-encoding || "$run" == *-tail-checkpoint-reverse || "$run" == *-tail-checkpoint-reverse-retry || "$run" =~ ^2026-12-08-r770-45g-pacing-clock(-retry|-[0-9]{2})?$ ]]
+if [[ "$label" == *-startup-baseline || "$label" == *-tlscontrol-baseline || "$label" == *-cache-baseline || "$label" == *-compensated-baseline ]]; then
+    [[ "$run" == *-tail-admission || "$run" == *-tail-admission-retry || "$run" == *-tail-matrix || "$run" == *-tail-steady || "$run" == *-tail-tls || "$run" == *-tail-steady-profile || "$run" == *-tail-tls-smoothing || "$run" == *-tail-steady-recheck || "$run" == *-tail-range-diag || "$run" == *-tail-target-vma-diag || "$run" == *-tail-checkpoint-encoding || "$run" == *-tail-checkpoint-reverse || "$run" == *-tail-checkpoint-reverse-retry || "$run" =~ ^2026-12-08-r770-45g-pacing-clock(-retry|-(ab-)?[0-9]{2})?$ ]]
     timed_client=( "${unprivileged[@]}" -S /home/Su/projects/CPNetFlux/tools/perf/r770_timed_client.py
         "/home/Su/experiments/CPNetFlux/$run/$label.launch.json" )
     if [[ "$run" == *-tail-target-vma-diag ]]; then
