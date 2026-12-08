@@ -28,7 +28,7 @@ TAIL_ADMISSION, TAIL_MATRIX, TAIL_STEADY, TAIL_TLS, TAIL_RETRY, STEADY_PROFILE, 
 CHECKPOINT_RUNS = (CHECKPOINT_ENCODING, *headroom.CHECKPOINT_REVERSE_RUNS)
 CHECKPOINT_CHOICES = ("startup", "cache", "cache", "startup")
 PACING_CLOCK = node.is_pacing_clock_run(RUN)
-PACING_COMPARISON = PACING_CLOCK and "-pacing-clock-ab-" in RUN
+PACING_COMPARISON = PACING_CLOCK and "-ab-" in RUN
 EIGHT_LANES = node.LANES == 8
 PACING_CHOICES = ("cache", "compensated", "compensated", "cache")
 TAIL_ADMISSIONS = (TAIL_ADMISSION, TAIL_RETRY)
@@ -408,7 +408,7 @@ def stage_pass(run, rows):
     if run == STEADY_RECHECK:
         return (len(rows) == 2 and {row["sender"] for row in rows} == set(annual.HOSTS)
                 and all(row["target_pass"] for row in rows))
-    if EIGHT_LANES:
+    if EIGHT_LANES and not PACING_COMPARISON:
         for sender in annual.HOSTS:
             direct = [row for row in rows if row["sender"] == sender]
             if (len(direct) != 3 or not all(row["network_and_correctness_pass"] for row in direct)
@@ -524,10 +524,10 @@ def main(commit):
                 choices = ("egress", "startup", "startup", "egress") * 2 + ("egress", "startup")
             elif RUN in CHECKPOINT_RUNS:
                 choices = CHECKPOINT_CHOICES
-            elif EIGHT_LANES:
-                choices = ("cache",) * 3
+            elif PACING_COMPARISON:
+                choices = PACING_CHOICES
             elif PACING_CLOCK:
-                choices = PACING_CHOICES if PACING_COMPARISON else ("cache",)
+                choices = ("cache",) * (3 if EIGHT_LANES else 1)
             elif RUN in (TAIL_STEADY, STEADY_PROFILE, STEADY_RECHECK, RANGE_DIAG, TARGET_VMA_DIAG):
                 choices = ("startup",)
             elif RUN == TLS_SMOOTHING:

@@ -1658,8 +1658,9 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     if (compensation != "off" && compensation != "on")
         return Status::invalidArgument("experimental sender timer compensation must be off or on");
     const bool compensateTimerWake = compensation == "on";
-    if (compensateTimerWake && (kernelPacing != "layered-2000000000" || channelCount != 4))
-        return Status::invalidArgument("sender timer compensation requires four layered plain TCP lanes");
+    if (compensateTimerWake && !eightLaneKernelPacing &&
+        (kernelPacing != "layered-2000000000" || channelCount != 4))
+        return Status::invalidArgument("sender timer compensation requires four or eight layered plain TCP lanes");
     const auto kernelCeiling = eightLaneKernelPacing ? 1000000000ULL : 2000000000ULL;
     auto kernelStatus = socket->configureTcpKernelPacing(kernelPaced ? kernelCeiling : 0, tlsKernelPacing);
     if (!kernelStatus.isOk()) return kernelStatus;

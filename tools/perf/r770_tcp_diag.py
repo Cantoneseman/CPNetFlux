@@ -32,7 +32,7 @@ GRID_DATA_PORTS = frozenset(
      *range(45830, 45855), *range(45860, 45885))
 )
 CP_LANES = 8 if re.fullmatch(
-    r"2026-12-08-r770-45g-pacing-clock-eight-[0-9]{2}",
+    r"2026-12-08-r770-45g-pacing-clock-eight-(?:ab-)?[0-9]{2}",
     os.environ.get("CPNETFLUX_ANNUAL_RUN", ""),
 ) else 4
 CP_DATA_PORTS = frozenset(range(61350, 61350 + CP_LANES))
