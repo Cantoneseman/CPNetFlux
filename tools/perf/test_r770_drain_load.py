@@ -37,15 +37,32 @@ class DrainLoadTest(unittest.TestCase):
 
     def test_receiver_timeout_exits_owned_socket_context(self):
         sender, receiver = socket.socketpair()
-        with sender, receiver:
+        notify, notice = socket.socketpair()
+        with sender, receiver, notify, notice:
             def receive_with_deadline():
                 with receiver:
-                    load.receive(receiver, [], 1, time.monotonic_ns() + 15_000_000)
+                    load.receive(receiver, notice, 1, time.monotonic_ns() + 15_000_000)
 
             with self.assertRaises(TimeoutError):
                 receive_with_deadline()
             sender.settimeout(.25)
             self.assertEqual(sender.recv(1), b"")
+
+    def test_drain_notice_wakes_reader_without_further_data(self):
+        notify, notice = socket.socketpair()
+        with socket.socket() as listener, notify, notice, ThreadPoolExecutor(max_workers=1) as worker:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            with socket.create_connection(listener.getsockname()) as sender:
+                receiver, _ = listener.accept()
+                with receiver:
+                    result = worker.submit(load.receive, receiver, notice, 4, time.monotonic_ns() + load.NS)
+                    sender.sendall(b"warm")
+                    time.sleep(.01)
+                    sender.sendall(b"data")
+                    time.sleep(.01)
+                    notify.sendall((8).to_bytes(8, "big"))
+                    self.assertEqual(result.result(.25)["bytes"], 8)
 
     def test_partial_control_message_cannot_certify_drained(self):
         sender, receiver = socket.socketpair()

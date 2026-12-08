@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-import json
+import select
 import socket
 import struct
 import time
@@ -94,25 +94,33 @@ def transmit(sock, start, seconds, rate):
     return {"bytes": byte_count, "last_write_ns": last_write, "after_write": tcp_info(sock)}
 
 
-def receive(sock, goal, warm_bytes, hard_deadline):
+def receive(sock, notice, warm_bytes, hard_deadline):
     buffer = bytearray(BLOCK)
     count = 0
+    target = None
     warm_ns = end_ns = None
-    sock.settimeout(.05)
-    while not goal or count < goal[0]:
-        if time.monotonic_ns() >= hard_deadline:
+    while target is None or count < target:
+        remaining = (hard_deadline - time.monotonic_ns()) / NS
+        if remaining <= 0:
             raise TimeoutError("DATA count deadline")
-        try:
-            n = sock.recv_into(buffer)
-        except socket.timeout:
+        watched = (sock, notice) if target is None else (sock,)
+        readable, _, _ = select.select(watched, (), (), remaining)
+        if notice in readable:
+            target, = struct.unpack("!Q", read_exact(notice, 8))
+            if count > target:
+                raise ValueError("received more bytes than sender reported")
+            if count == target:
+                break
+        if sock not in readable:
             continue
+        n = sock.recv_into(buffer)
         if n == 0:
             raise EOFError("DATA socket closed before DRAINED")
         count += n
         end_ns = time.monotonic_ns()
         if warm_ns is None and count >= warm_bytes:
             warm_ns = end_ns
-    if count != goal[0] or warm_ns is None or end_ns <= warm_ns:
+    if count != target or warm_ns is None or end_ns <= warm_ns:
         raise ValueError("received DATA byte count or measurement window differs")
     return {"bytes": count, "warm_ns": warm_ns, "end_ns": end_ns, "at_drained": tcp_info(sock)}
 
@@ -201,15 +209,15 @@ def serve(case, ready=lambda: None):
 
         controls = [accept(sock, lane[3]) for sock, lane in zip(listeners, case["lanes"])]
         data = [accept(sock, lane[2]) for sock, lane in zip(listeners, case["lanes"])]
-        goal = [[] for _ in data]
+        notifications = [tuple(stack.enter_context(sock) for sock in socket.socketpair()) for _ in data]
         deadline = time.monotonic_ns() + (seconds + 4) * NS
         with ThreadPoolExecutor(max_workers=len(data)) as workers:
-            futures = [workers.submit(receive, sock, at, warm_bytes, deadline)
-                       for sock, at in zip(data, goal)]
+            futures = [workers.submit(receive, sock, notice, warm_bytes, deadline)
+                       for sock, (_, notice) in zip(data, notifications)]
             for ctrl in controls:
                 ctrl.sendall(b"R")
-            for ctrl, expected in zip(controls, goal):
-                expected.append(struct.unpack("!Q", read_exact(ctrl, 8))[0])
+            for ctrl, (notify, _) in zip(controls, notifications):
+                notify.sendall(read_exact(ctrl, 8))
             rows = [task.result() for task in futures]
         for ctrl, sock, row in zip(controls, data, rows):
             if row["at_drained"]["bytes_received"] != row["bytes"]:

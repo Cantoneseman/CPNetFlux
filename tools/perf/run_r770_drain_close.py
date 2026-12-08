@@ -145,11 +145,11 @@ def inspect_fins(lanes, observations):
 def run(phase, suffix, revision):
     folder = raw.ROOT / f"{EVIDENCE}-{suffix}"
     if phase != "smoke":
-        smoke = json.loads((raw.ROOT / f"{EVIDENCE}-smoke-01/result.json").read_text())
+        smoke = json.loads((raw.ROOT / f"{EVIDENCE}-smoke-02/result.json").read_text())
         if not smoke["network_pass"] or not smoke["observation_pass"] or smoke["revision"] != revision:
             raise ValueError("same-revision smoke must pass")
     if phase == "b":
-        control = json.loads((raw.ROOT / f"{EVIDENCE}-a-01/result.json").read_text())
+        control = json.loads((raw.ROOT / f"{EVIDENCE}-a-02/result.json").read_text())
         if not control["reproduced"] or control["revision"] != revision:
             raise ValueError("A must reproduce the FIN sequence before B")
     folder.mkdir(mode=0o700)
