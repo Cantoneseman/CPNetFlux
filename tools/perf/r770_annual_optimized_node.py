@@ -98,8 +98,6 @@ RUN_SIZES = {
     "2026-12-07-r770-cold-thp-admission-01-tail-checkpoint-reverse-retry": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-checkpoint-recovery": 8 * 2**30,
     "2026-12-07-r770-cold-thp-admission-01-tail-tls-smoothing": 5 * 2**30,
-    "2026-12-08-r770-45g-pacing-clock": 8 * 2**30,
-    "2026-12-08-r770-45g-pacing-clock-retry": 8 * 2**30,
     "2026-12-07-r770-forward-path-02": 5 * 2**30,
     "2026-12-07-r770-forward-path-affinity": 5 * 2**30,
     "2026-12-07-r770-forward-path-admission": 5 * 2**30,
@@ -116,7 +114,13 @@ RUN_SIZES = {
     COMFORT_FORWARD_RUN: 2**30,
     COMFORT_REVERSE_RUN: 2**30,
 }
+def is_pacing_clock_run(run):
+    return re.fullmatch(r"2026-12-08-r770-45g-pacing-clock(?:-retry|-[0-9]{2})?", run) is not None
+
+
 RUN = os.environ.get("CPNETFLUX_ANNUAL_RUN", "2026-11-24-r770-annual-optimized-5g-01")
+if is_pacing_clock_run(RUN):
+    RUN_SIZES[RUN] = 8 * 2**30
 if RUN not in RUN_SIZES:
     raise ValueError("unknown annual run directory")
 OUT = Path("/home/Su/experiments/CPNetFlux") / RUN

@@ -19,15 +19,15 @@ TAIL_RUNS = tuple(COLD_THP_RUNS[0] + "-tail-" + phase
                   for phase in ("admission", "matrix", "steady", "tls", "admission-retry", "steady-profile", "tls-smoothing", "steady-recheck", "range-diag", "target-vma-diag", "checkpoint-encoding"))
 CHECKPOINT_REVERSE_RUNS = tuple(COLD_THP_RUNS[0] + "-tail-checkpoint-reverse" + suffix
                                 for suffix in ("", "-retry"))
-PACING_CLOCK_RUNS = ("2026-12-08-r770-45g-pacing-clock",
-                     "2026-12-08-r770-45g-pacing-clock-retry")
 CHECKPOINT_RECOVERY = COLD_THP_RUNS[0] + "-tail-checkpoint-recovery"
-if RUN not in (*COLD_THP_RUNS, *TAIL_RUNS, *CHECKPOINT_REVERSE_RUNS, CHECKPOINT_RECOVERY, *PACING_CLOCK_RUNS, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
+if RUN not in (*COLD_THP_RUNS, *TAIL_RUNS, *CHECKPOINT_REVERSE_RUNS, CHECKPOINT_RECOVERY, INITIAL_RUN, DIAGNOSIS_RUN, COMPARISON_RUN, "2026-12-07-r770-large-file-headroom-mtls",
                "2026-12-07-r770-large-file-headroom-mtls-02", "2026-12-07-r770-forward-path-02",
                "2026-12-07-r770-forward-path-affinity", "2026-12-07-r770-forward-path-admission",
                "2026-12-07-r770-rx-irq-overlap-01", "2026-12-07-r770-rx-irq-overlap-01-receipt",
                "2026-12-07-r770-rx-page-profile-01", "2026-12-07-r770-rx-page-profile-01-retry"):
-    raise ValueError("unexpected headroom run ID")
+    # The annual node applies its own fixed run ID allowlist before any I/O.
+    if not RUN.startswith("2026-12-08-r770-45g-pacing-clock"):
+        raise ValueError("unexpected headroom run ID")
 os.environ["CPNETFLUX_ANNUAL_RUN"] = RUN
 
 import r770_annual_optimized_runner as annual
