@@ -3572,7 +3572,11 @@ common::Status configureExperimentalDownloadWrite(config::TreeTransferOptions& o
         const auto* value = std::getenv(key);
         return value ? std::string_view(value) == expected : !required;
     };
-    if (options.connections != 4 || options.fileParallelism != 4 || options.linkSetLinks != 1 ||
+    const bool mappedEightLanes = options.connections == 8 &&
+        options.dataTlsMode == DataTlsMode::Off &&
+        setting("CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES", "1048576-eight-lane", true);
+    if ((!mappedEightLanes && options.connections != 4) ||
+        options.fileParallelism != options.connections || options.linkSetLinks != 1 ||
         options.controlReuseMode != config::ControlReuseMode::Worker || !options.reuseDataSession ||
         options.dataTransport != DataTransport::Tcp ||
         options.compressionMode != config::CompressionMode::Off || options.hotPathCompression.enabled ||
@@ -3586,7 +3590,7 @@ common::Status configureExperimentalDownloadWrite(config::TreeTransferOptions& o
         !setting("CPNETFLUX_STAGE_WRITE_CONCURRENCY", "0") ||
         !setting("CPNETFLUX_RECEIVER_WRITE_BATCH", "1") ||
         !setting("CPNETFLUX_RANGE_DIRECT_WRITE", "parallel"))
-        return common::Status::invalidArgument("experimental download write requires four inline TCP POSIX direct lanes, worker control reuse, CRC32C, no stage workers, buffers, compression, preallocation or sync");
+        return common::Status::invalidArgument("experimental download write requires supported inline TCP POSIX direct lanes, worker control reuse, CRC32C, no stage workers, buffers, compression, preallocation or sync");
 #ifndef __linux__
     return common::Status::invalidArgument("experimental download write requires Linux");
 #else

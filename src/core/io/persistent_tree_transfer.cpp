@@ -2634,7 +2634,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     if (context->policy.experimentalMappedDownload) {
         const auto& options = context->policy.options;
         const auto* direct = std::getenv("CPNETFLUX_RANGE_DIRECT_WRITE");
-        if (!download || channelCount != 4 || socket->transport() != DataTransport::Tcp ||
+        if (!download || (channelCount != 4 && !eightLaneBuffer) || socket->transport() != DataTransport::Tcp ||
             !receiverInline.value() || receiverWriteBatch.value() != 1 ||
             stages->readConcurrency || stages->writeConcurrency || stages->writerPool ||
             options.fileIo.backend != storage::FileIoBackendKind::Posix ||
@@ -2642,7 +2642,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             options.fileIo.bufferSize || options.preallocateMode != storage::PreallocateMode::Off ||
             options.commitSyncPolicy != session::CommitSyncPolicy::None ||
             (direct && std::string_view(direct) != "parallel"))
-            return Status::invalidArgument("experimental download write requires four inline TCP POSIX direct ranges without workers, buffers, preallocation or sync");
+            return Status::invalidArgument("experimental download write requires supported inline TCP POSIX direct lanes without workers, buffers, preallocation or sync");
     }
     detail::PersistentTransferLifetime lifetime(socket, context->policy.limits);
     if (auto bounded = lifetime.status(); !bounded.isOk()) return bounded;
@@ -2789,9 +2789,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         std::shared_ptr<FileTransaction> transaction;
         Status fileStatus = Status::ok();
         if (context->policy.experimentalMappedDownload &&
-            (!id.rangeId || id.rangeCount < 4 || id.rangeCount > 8 || id.totalSize > 8ULL * 1024 * 1024 * 1024 ||
+            (!id.rangeId || id.rangeCount < 4 || id.rangeCount > (eightLaneBuffer ? 16U : 8U) || id.totalSize > 8ULL * 1024 * 1024 * 1024 ||
              id.checksumAlgorithm != checksum::ChecksumAlgorithm::Crc32c))
-            return Status::invalidArgument("experimental download write requires 4..8 CRC32C ranges in a file <=8 GiB");
+            return Status::invalidArgument("experimental download write requires bounded CRC32C ranges in a file <=8 GiB");
         const bool requestedResume = resume || (frame.header.flags & protocol::kFileResume);
         const char* diagnosticSetting = std::getenv("CPNETFLUX_RX_RANGE_BUCKETS");
         const bool diagnosticRange = (channelIndex == 1 || channelIndex == 2) &&
@@ -3524,7 +3524,7 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"sender_payload_execution\":\"" << (!t.sender ? "not_sender" : t.senderInlinePayload ? "inline" : "queued") << "\""
             << ",\"receiver_write_backend\":\"" << (t.sender ? "not_receiver" : t.receiverMappedPayload ? "mmap_experimental" : "configured_file_io") << "\""
             << ",\"mapped_write\":{\"window_bound_bytes\":" << (t.receiverMappedPayload ? storage::MappedFileWindow::kWindowBytes : 0)
-            << ",\"concurrent_window_bound_bytes\":" << (t.receiverMappedPayload ? 4 * storage::MappedFileWindow::kWindowBytes : 0)
+            << ",\"concurrent_window_bound_bytes\":" << (t.receiverMappedPayload ? t.stageNetworkLanes * storage::MappedFileWindow::kWindowBytes : 0)
             << ",\"map_calls\":" << t.mappedWrite.mapCalls << ",\"map_failures\":" << t.mappedWrite.mapFailures
             << ",\"unmap_calls\":" << t.mappedWrite.unmapCalls << ",\"write_calls\":" << t.mappedWrite.writeCalls
             << ",\"written_bytes\":" << t.mappedWrite.writtenBytes
