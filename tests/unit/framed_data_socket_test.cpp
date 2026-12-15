@@ -1503,6 +1503,23 @@ TEST(FramedDataSocketTest, KernelPacingReadsBackOneGigabyteSocketCeiling) {
     ASSERT_TRUE(socket.configureTcpKernelPacing(0).isOk());
     EXPECT_EQ(socketPacingLimit(socket.fd()), initial);
 }
+TEST(FramedDataSocketTest, EightLaneSocketCeilingsReadBackAndRejectOtherLaneCounts) {
+    using namespace cpnetflux::core::io;
+    for (auto rate : {1200000000ULL, 1400000000ULL, 1470000000ULL}) {
+        auto socket = kernelTestSocket();
+        ASSERT_TRUE(socket.configureDataFrameBytes(262144).isOk());
+        const auto initial = socketPacingLimit(socket.fd());
+        ASSERT_TRUE(socket.configureTcpKernelPacing(rate).isOk());
+        EXPECT_EQ(socketPacingLimit(socket.fd()), rate);
+        ASSERT_TRUE(socket.configureTcpKernelPacing(0).isOk());
+        EXPECT_EQ(socketPacingLimit(socket.fd()), initial);
+        KernelPacingSetting setting(("eight-" + std::to_string(rate)).c_str());
+        PersistentTreeStats stats;
+        const auto status = sendPersistentTree(&socket, "/tmp", {}, &stats, {}, 1, 0, 4);
+        EXPECT_EQ(status.code(), StatusCode::InvalidArgument);
+        EXPECT_EQ(socketPacingLimit(socket.fd()), initial);
+    }
+}
 TEST(FramedDataSocketTest, KernelPacingRejectsNonTcpSocket) {
     SocketPair pair;
     ASSERT_TRUE(pair.sender.configureDataFrameBytes(262144).isOk());

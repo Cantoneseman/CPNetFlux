@@ -597,12 +597,12 @@ common::Status PersistentDataSession::readDataPayloadInto(FramedDataSocket* sock
     const auto valid = validateHeaderForPayload(socket, header, socket->dataPayloadLimit());
     if (!valid.isOk()) return valid;
     std::uint8_t prefix[4]{};
-    auto status = socket->readAll(prefix, sizeof(prefix));
+    auto status = socket->readAllV(prefix, sizeof(prefix), logicalPayload, logicalLength);
     if (!status.isOk()) return status;
     *expectedChecksum = (static_cast<std::uint32_t>(prefix[0]) << 24) |
         (static_cast<std::uint32_t>(prefix[1]) << 16) |
         (static_cast<std::uint32_t>(prefix[2]) << 8) | prefix[3];
-    return socket->readAllV(nullptr, 0, logicalPayload, logicalLength);
+    return common::Status::ok();
 }
 
 common::Result<checksum::ChecksumValue> PersistentDataSession::verifyDataPayloadChecksum(

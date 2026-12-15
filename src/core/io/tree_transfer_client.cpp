@@ -7,6 +7,9 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -2285,6 +2288,35 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
          options.chunkSize != 1048576 || options.compressionMode != config::CompressionMode::Off ||
          options.hotPathCompression.enabled))
         return common::Status::invalidArgument("unsupported large DATA configuration");
+    // One CPU per DATA worker, in source-port plan order. Never widen a
+    // taskset/cgroup mask. The worker exits with the batch, including retries.
+    std::vector<unsigned> receiveCpus;
+#ifdef __linux__
+    if (!upload && options.experimentalMappedDownload) {
+        if (const auto* value = std::getenv("CPNETFLUX_MAPPED_RECEIVE_CPUS")) {
+            cpu_set_t available;
+            if (::sched_getaffinity(0, sizeof(available), &available) != 0)
+                return common::Status::systemError("read receiver CPU affinity", errno);
+            std::string_view remaining(value);
+            for (;;) {
+                const auto comma = remaining.find(',');
+                const auto field = remaining.substr(0, comma);
+                unsigned cpu = 0;
+                const auto end = field.data() + field.size();
+                const auto parsed = std::from_chars(field.data(), end, cpu);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || cpu >= CPU_SETSIZE ||
+                    !CPU_ISSET(cpu, &available))
+                    return common::Status::invalidArgument("invalid, repeated or unavailable mapped receive CPU");
+                CPU_CLR(cpu, &available);
+                receiveCpus.push_back(cpu);
+                if (comma == std::string_view::npos) break;
+                remaining.remove_prefix(comma + 1);
+            }
+            if (receiveCpus.size() != channelCount)
+                return common::Status::invalidArgument("specify one CPU per mapped receive lane");
+        }
+    }
+#endif
     auto payloadBudget = TransferStages::preflight(channelCount, options.dataFrameBytes + 4);
     if (!payloadBudget.isOk()) return payloadBudget;
     std::vector<std::string> laneLinkIds;
@@ -2902,6 +2934,17 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
     for (std::uint32_t index = 0; index < channelCount; ++index) {
         workers.emplace_back([&, index]() {
             auto& channel = *channels[index];
+#ifdef __linux__
+            if (!receiveCpus.empty()) {
+                cpu_set_t selected;
+                CPU_ZERO(&selected);
+                CPU_SET(receiveCpus[index], &selected);
+                if (::sched_setaffinity(0, sizeof(selected), &selected) != 0) {
+                    recordFailure(common::Status::systemError("bind mapped receive lane", errno));
+                    return;
+                }
+            }
+#endif
             channel.observed.phaseTiming = options.phaseTiming;
             channel.observed.memberWorkProfile.enabled = stats->memberWorkProfileEnabled && !upload;
             channel.observed.senderWorkProfile.enabled = stats->senderWorkProfileEnabled && upload;

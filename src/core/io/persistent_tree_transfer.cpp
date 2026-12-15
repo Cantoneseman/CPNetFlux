@@ -1646,15 +1646,20 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     const bool tlsKernelPacing = kernelPacing == "layered-tls-2000000000";
     const bool lowerEightLaneCeiling = kernelPacing == "layered-850000000";
     const bool eightLaneKernelPacing = lowerEightLaneCeiling || kernelPacing == "layered-1000000000";
+    // SO_MAX_PACING_RATE alone, with no userspace wakeup on each DATA frame.
+    const bool socketOnlyEight = kernelPacing == "eight-1200000000" ||
+        kernelPacing == "eight-1400000000" || kernelPacing == "eight-1470000000";
+    if (socketOnlyEight && (channelCount != 8 || paced))
+        return Status::invalidArgument("eight-lane socket pacing requires eight lanes and no application pacer");
     const bool layeredKernelPacing = kernelPacing == "layered-2000000000" ||
                                       tlsKernelPacing || eightLaneKernelPacing;
-    if (kernelPacing != "off" && kernelPacing != "2000000000" && !layeredKernelPacing)
+    if (kernelPacing != "off" && kernelPacing != "2000000000" && !layeredKernelPacing && !socketOnlyEight)
         return Status::invalidArgument("invalid TCP kernel pacing profile");
     if (eightLaneKernelPacing != eightLanePacing || (raisedEightLanePacing && !lowerEightLaneCeiling))
         return Status::invalidArgument("eight paced lanes require the eight-lane TCP socket ceiling");
     const bool kernelPaced = kernelPacing != "off";
     if (kernelPaced && (paced != layeredKernelPacing || (layeredKernelPacing && taskPaced) ||
-        (channelCount > 4 && !eightLaneKernelPacing) || (tlsKernelPacing && channelCount != 4) ||
+        (channelCount > 4 && !eightLaneKernelPacing && !socketOnlyEight) || (tlsKernelPacing && channelCount != 4) ||
         socket->tlsEnabled() != tlsKernelPacing || socket->transport() != DataTransport::Tcp ||
         (transferOptions && transferOptions->hotPathCompression.enabled)))
         return Status::invalidArgument("kernel pacing requires uncompressed V3 TCP DATA, matching application pacing, and at most four lanes outside the eight-lane plaintext profile");
@@ -1668,6 +1673,10 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         return Status::invalidArgument("sender timer compensation requires four or eight layered plain TCP lanes");
     auto kernelCeiling = eightLaneKernelPacing ? 1000000000ULL : 2000000000ULL;
     if (lowerEightLaneCeiling) kernelCeiling = 850000000ULL;
+    if (socketOnlyEight) {
+        kernelCeiling = kernelPacing == "eight-1200000000" ? 1200000000ULL :
+                        kernelPacing == "eight-1400000000" ? 1400000000ULL : 1470000000ULL;
+    }
     auto kernelStatus = socket->configureTcpKernelPacing(kernelPaced ? kernelCeiling : 0, tlsKernelPacing);
     if (!kernelStatus.isOk()) return kernelStatus;
     struct KernelPacingReceipt {
@@ -2807,8 +2816,13 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         } rangeExitFlush{rangeEntry, id, observation, timing.mappedWrite};
         std::shared_ptr<FileTransaction> transaction;
         Status fileStatus = Status::ok();
+        // Completed slots keep metadata, but retire their mapping before acknowledgement.
+        // Active mappings remain bounded by the negotiated channel count.
+        const auto maxMappedRanges = channelCount *
+            (context->policy.rangeCheckpointBatchChunks == 256 ? 16U : 2U);
         if (context->policy.experimentalMappedDownload &&
-            (!id.rangeId || id.rangeCount < 4 || id.rangeCount > (eightLaneBuffer ? 16U : 8U) || id.totalSize > 8ULL * 1024 * 1024 * 1024 ||
+            (!id.rangeId || id.rangeCount < 4 || id.rangeCount > maxMappedRanges ||
+             id.totalSize > 8ULL * 1024 * 1024 * 1024 ||
              id.checksumAlgorithm != checksum::ChecksumAlgorithm::Crc32c))
             return Status::invalidArgument("experimental download write requires bounded CRC32C ranges in a file <=8 GiB");
         const bool requestedResume = resume || (frame.header.flags & protocol::kFileResume);

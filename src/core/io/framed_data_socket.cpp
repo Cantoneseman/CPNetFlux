@@ -104,8 +104,10 @@ common::Status FramedDataSocket::configureTcpKernelPacing(std::uint64_t bytesPer
     bool allowTls) {
     if (!bytesPerSecond && !tcpKernelPacing_.enabled) return common::Status::ok();
     if (bytesPerSecond != 0 && bytesPerSecond != 850000000ULL &&
-        bytesPerSecond != 1000000000ULL && bytesPerSecond != 2000000000ULL)
-        return common::Status::invalidArgument("TCP kernel pacing must be off, 850000000, 1000000000 or 2000000000");
+        bytesPerSecond != 1000000000ULL && bytesPerSecond != 1200000000ULL &&
+        bytesPerSecond != 1400000000ULL && bytesPerSecond != 1470000000ULL &&
+        bytesPerSecond != 2000000000ULL)
+        return common::Status::invalidArgument("unsupported TCP kernel pacing ceiling");
     if (!valid() || rdmaMode_ || dataPayloadLimit_ != 262148 ||
         (bytesPerSecond && tlsMode_ && !allowTls))
         return common::Status::invalidArgument("TCP kernel pacing requires TCP 256KiB DATA and explicit TLS opt-in");
