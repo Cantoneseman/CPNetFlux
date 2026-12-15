@@ -334,7 +334,13 @@ int run(int argc, char** argv) {
         retrans += info.tcpi_total_retrans;
         if (i) endpoints << ',';
         endpoints << "{\"client_port\":" << conn.ports[i] << ",\"bytes\":" << stats[i].payloadBytes
-                  << ",\"retrans\":" << info.tcpi_total_retrans << '}';
+                  << ",\"retrans\":" << info.tcpi_total_retrans
+                  << ",\"snd_cwnd\":" << info.tcpi_snd_cwnd
+                  << ",\"snd_mss\":" << info.tcpi_snd_mss
+                  << ",\"rtt_us\":" << info.tcpi_rtt
+                  << ",\"delivery_rate_bps\":" << info.tcpi_delivery_rate
+                  << ",\"sndbuf_limited_us\":" << info.tcpi_sndbuf_limited
+                  << ",\"snd_wnd\":" << info.tcpi_snd_wnd << '}';
     }
     check(bytes == n && files == 1 && ranges == plan.ranges.size() && !queue.outstanding(),
           "incomplete V3 transfer");

@@ -146,6 +146,7 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--size", type=int, default=8 * 1024**3)
     parser.add_argument("--lanes", type=int, default=8)
+    parser.add_argument("--lane-list", nargs="+", type=int, help="run a different lane count per case")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--start-port", type=int, default=49100)
     parser.add_argument("--modes", nargs="+", default=["mm", "cold", "mf", "ff"])
@@ -159,14 +160,16 @@ def main():
         if result.returncode:
             raise SystemExit(f"snapshot failed on {host}: {result.stderr}")
     case = 0
+    lane_values = args.lane_list or [args.lanes]
     for repeat in range(args.repeats):
-        for sender, receiver in (("r770-1", "r770-2"), ("r770-2", "r770-1")):
-            for mode in args.modes:
-                port = args.start_port + case
-                case += 1
-                print(f"RUN repeat={repeat} {sender}->{receiver} mode={mode} port={port}", flush=True)
-                run_case(args.binary, sender, receiver, mode, args.lanes, args.size,
-                         port, record)
+        for lanes in lane_values:
+            for sender, receiver in (("r770-1", "r770-2"), ("r770-2", "r770-1")):
+                for mode in args.modes:
+                    port = args.start_port + case
+                    case += 1
+                    print(f"RUN repeat={repeat} lanes={lanes} {sender}->{receiver} mode={mode} port={port}", flush=True)
+                    run_case(args.binary, sender, receiver, mode, lanes, args.size,
+                             port, record)
     for host in ("r770-1", "r770-2"):
         result = run_capture("local" if host == "r770-1" else host, SNAPSHOT)
         (args.out / f"{host}.snapshot.after").write_text(result.stdout + result.stderr)
