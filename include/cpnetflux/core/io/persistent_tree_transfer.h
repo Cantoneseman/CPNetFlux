@@ -197,7 +197,8 @@ using PersistentFileCallback = std::function<common::Status(
 
 [[nodiscard]] common::Result<std::vector<tree::TreeFileInfo>> scanPersistentTree(const std::string& root, bool managedSite = false);
 [[nodiscard]] common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
-    const std::vector<PersistentFileIdentity>& files, std::uint32_t channelCount);
+    const std::vector<PersistentFileIdentity>& files, std::uint32_t channelCount,
+    std::uint32_t rangesPerChannel = 2);
 
 // Called by the writer after a data credit becomes available. Empty means explicit end.
 using PersistentFileSource = std::function<common::Result<std::optional<PersistentFileIdentity>>()>;

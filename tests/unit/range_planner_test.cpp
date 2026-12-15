@@ -4,6 +4,34 @@
 
 namespace {
 
+TEST(RangePlannerTest, MoreLeasesPreserveChunkBoundariesAndTail) {
+    cpnetflux::core::chunk::AdaptiveRangeInputs inputs;
+    inputs.fileSize = (8ULL << 30) + 17;
+    inputs.chunkSize = 1U << 20;
+    inputs.channels = 8;
+    for (unsigned count : {2, 8, 16}) {
+        inputs.rangesPerChannel = count;
+        const auto plan = cpnetflux::core::chunk::planAdaptiveRanges(inputs);
+        ASSERT_TRUE(plan.isOk());
+        const auto stride = plan.value().rangeSizeBytes;
+        ASSERT_GT(stride, 0U);
+        EXPECT_EQ(plan.value().ranges.size(), (inputs.fileSize + stride - 1) / stride);
+        EXPECT_LE(plan.value().ranges.size(), inputs.channels * count);
+        EXPECT_GT(plan.value().ranges.size(), inputs.channels * (count - 1));
+        std::uint64_t next = 0;
+        for (const auto& range : plan.value().ranges) {
+            EXPECT_EQ(range.offset, next);
+            EXPECT_EQ(range.offset % inputs.chunkSize, 0U);
+            next += range.length;
+        }
+        EXPECT_EQ(next, inputs.fileSize);
+    }
+    for (unsigned count : {0, 17}) {
+        inputs.rangesPerChannel = count;
+        EXPECT_FALSE(cpnetflux::core::chunk::planAdaptiveRanges(inputs).isOk());
+    }
+}
+
 TEST(RangePlannerTest, KeepsSmallFilesWhole) {
     cpnetflux::core::chunk::AdaptiveRangeInputs inputs;
     inputs.fileSize = 64ULL * 1024ULL * 1024ULL - 1;

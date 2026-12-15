@@ -461,9 +461,10 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
                 options.rangeCheckpointBatchChunks = 0;
             } else {
                 auto parsed = parseUnsigned(value, option);
-                if (!parsed.isOk() || (parsed.value() != 1 && parsed.value() != 4 && parsed.value() != 16))
+                if (!parsed.isOk() || (parsed.value() != 1 && parsed.value() != 4 &&
+                                       parsed.value() != 16 && parsed.value() != 256))
                     return common::Status::invalidArgument(
-                        "--range-checkpoint-batch-chunks must be auto, 1, 4 or 16");
+                        "--range-checkpoint-batch-chunks must be auto, 1, 4, 16 or 256");
                 options.rangeCheckpointBatchChunks = static_cast<std::uint32_t>(parsed.value());
             }
         } else if (option == "--max-files") {
@@ -807,7 +808,7 @@ std::string treeTransferUsage(const char* programName, TreeTransferRole role) {
           "[--manifest-flush-policy every_n_chunks|final_only] "
           "[--manifest-flush-interval-chunks 1..65536] "
           "[--commit-sync-policy none|fsync_file|fsync_file_and_dir] [--preallocate off|full] "
-          "[--range-checkpoint-batch-chunks auto|1|4|16] "
+          "[--range-checkpoint-batch-chunks auto|1|4|16|256] "
           "[--file-io-buffer-size 0..67108864] [--posix-write-strategy auto|direct|coalesced]"
         : "";
     return std::string("Usage: ") + programName +

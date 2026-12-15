@@ -74,7 +74,7 @@ TEST(TreeTransferOptionsTest, RejectsInvalidReceiverPoliciesAndUploadReceiverFla
 }
 
 TEST(TreeTransferOptionsTest, ReceiverPolicyUsageAndRangeOverridesAreRoleScoped) {
-    for (const auto value : {"auto", "1", "4", "16"}) {
+    for (const auto value : {"auto", "1", "4", "16", "256"}) {
         const char* argv[]{"cpnetflux-tree-download-client", "--auth-probe",
             "--range-checkpoint-batch-chunks", value};
         auto parsed = cpnetflux::config::parseTreeTransferOptions(

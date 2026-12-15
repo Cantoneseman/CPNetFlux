@@ -246,8 +246,8 @@ common::Result<bool> diagnosticSenderInlinePayload() {
 common::Result<std::uint32_t> rangeCheckpointBatch(const PersistentTransferPolicy& policy) {
     if (policy.rangeCheckpointBatchChunks) {
         const auto n = policy.rangeCheckpointBatchChunks;
-        if (n == 1 || n == 4 || n == 16) return n;
-        return Status::invalidArgument("range checkpoint batch must be 1, 4 or 16");
+        if (n == 1 || n == 4 || n == 16 || n == 256) return n;
+        return Status::invalidArgument("range checkpoint batch must be 1, 4, 16 or 256");
     }
     const auto* setting = std::getenv("CPNETFLUX_RANGE_CHECKPOINT_BATCH");
     if (!setting || std::string_view(setting) == "1") return std::uint32_t{1};
@@ -1538,7 +1538,8 @@ common::Status verifyCommittedPersistentOutputs(
 }
 
 common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
-    const std::vector<PersistentFileIdentity>& files, std::uint32_t channelCount) {
+    const std::vector<PersistentFileIdentity>& files, std::uint32_t channelCount,
+    std::uint32_t rangesPerChannel) {
     if (channelCount == 0 || channelCount > kUnifiedFileMaxChannels)
         return Status::invalidArgument("invalid range planner channel count");
     std::vector<PersistentFileIdentity> expanded;
@@ -1547,6 +1548,7 @@ common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
         inputs.fileSize = file.totalSize;
         inputs.chunkSize = file.chunkSize;
         inputs.channels = channelCount;
+        inputs.rangesPerChannel = rangesPerChannel;
         auto planned = chunk::planAdaptiveRanges(inputs);
         if (!planned.isOk()) return planned.status();
         if (!planned.value().striped) {
@@ -3064,6 +3066,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             }
             bool directReceived = false;
             std::size_t directLogicalBytes = 0;
+            std::uint32_t directCrc = 0;
             double directReadSeconds = secondsSince(payloadStarted);
             double directChecksumSeconds = 0;
             const bool directEligible = directMmapReceive.value() && rangeEntry && timing.receiverMappedPayload &&
@@ -3125,6 +3128,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         status = state.dataWithChecksum(logicalHeader, destination.size(), verified.value());
                         stateCpu.stop();
                         if (!status.isOk()) return status;
+                        directCrc = verified.value().value;
                         directChecksumSeconds += secondsSince(checksumStarted);
                         return verified.value();
                     }, observation);
@@ -3197,6 +3201,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 timing.payloadIoSeconds += directReadSeconds;
                 timing.checksumSeconds += directChecksumSeconds;
                 if (!timing.firstPayloadSeconds) timing.firstPayloadSeconds = secondsSince(fileStarted);
+                // Only reuse a CRC after verification, range certification and lease completion.
+                stats->verifiedChunkCrcs.push_back(PersistentTreeChunkCrc{
+                    id.relativePath, id.totalSize, receivedHeader.offset, directLogicalBytes, directCrc});
                 stats->payloadBytes += directLogicalBytes;
                 if (observation && id.rangeId != 0) {
                     ++observation->dataFrameCount;

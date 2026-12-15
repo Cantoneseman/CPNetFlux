@@ -170,15 +170,15 @@ TEST(RangeCheckpointBatchTest, RejectsInvalidBatchBeforeCreatingOutput) {
     EXPECT_FALSE(fs::exists(manifestPath(r.root.path,false)));
 }
 TEST(RangeCheckpointBatchTest, SigkillReplaysOnlyDiskVerifiedCoverageBothDirections) {
-    for (const bool download : {false,true}) for (const unsigned batch : {4,16}) {
+    for (const bool download : {false,true}) for (const unsigned batch : {4,16,256}) {
         SCOPED_TRACE(std::to_string(download)+"/"+std::to_string(batch));
         Root source, destination;
-        const std::string content(256,'Q');
+        const std::string content(4096,'Q');
         std::ofstream(source.path/"large.bin",std::ios::binary)<<content;
         struct stat st{}; ASSERT_EQ(::stat((source.path/"large.bin").c_str(),&st),0);
-        PersistentFileIdentity a{1,7,256,"large.bin","crash-checkpoint",4,st.st_mtim.tv_sec,
-            ChecksumAlgorithm::Crc32c,{},1,0,128,2,1};
-        auto b=a; b.rangeId=2; b.rangeOffset=128;
+        PersistentFileIdentity a{1,7,4096,"large.bin","crash-checkpoint",4,st.st_mtim.tv_sec,
+            ChecksumAlgorithm::Crc32c,{},1,0,2048,2,1};
+        auto b=a; b.rangeId=2; b.rangeOffset=2048;
         Pair pair;
         const auto pid=::fork(); ASSERT_GE(pid,0);
         if (!pid) {

@@ -25,6 +25,8 @@ common::Result<AdaptiveRangePlan> planAdaptiveRanges(const AdaptiveRangeInputs& 
         return common::Status::invalidArgument("range planner performance inputs are invalid");
     if (inputs.minRangeBytes == 0 || inputs.schedulingOverheadBytes == 0)
         return common::Status::invalidArgument("range planner bounds must be greater than zero");
+    if (!inputs.rangesPerChannel || inputs.rangesPerChannel > 16)
+        return common::Status::invalidArgument("range count per channel must be in range 1..16");
     AdaptiveRangePlan plan;
     const auto channels = static_cast<std::uint64_t>(inputs.channels);
     const auto minRange = std::max(inputs.minRangeBytes, inputs.chunkSize);
@@ -40,7 +42,7 @@ common::Result<AdaptiveRangePlan> planAdaptiveRanges(const AdaptiveRangeInputs& 
     if (inputs.fileSize <= plan.thresholdBytes || inputs.channels == 1 || inputs.fileSize == 0)
         return plan;
     plan.striped = true;
-    const auto targetRanges = channels * 2;
+    const auto targetRanges = channels * inputs.rangesPerChannel;
     const auto targetRangeSize = inputs.fileSize / targetRanges +
         (inputs.fileSize % targetRanges == 0 ? 0 : 1);
     plan.rangeSizeBytes = std::max(minRange, targetRangeSize);

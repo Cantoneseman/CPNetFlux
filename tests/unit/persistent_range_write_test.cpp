@@ -225,6 +225,10 @@ TEST(PersistentMappedRangeTest, FourRangesRetireBeforePublication) {
         EXPECT_TRUE(status.isOk()) << status.message();
         EXPECT_TRUE(lanes[i]->receiveStatus.isOk()) << lanes[i]->receiveStatus.message();
         ASSERT_EQ(lanes[i]->received.fileTimings.size(), 1U);
+        const auto& crcs = lanes[i]->received.verifiedChunkCrcs;
+        ASSERT_EQ(crcs.size(), 1U);
+        EXPECT_EQ(crcs.front().offset, i * 2);
+        EXPECT_EQ(crcs.front().length, 2U);
         const auto& timing = lanes[i]->received.fileTimings.front();
         EXPECT_TRUE(timing.receiverMappedPayload);
         EXPECT_EQ(timing.mappedWrite.mapCalls, 1U);

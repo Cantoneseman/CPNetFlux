@@ -17,6 +17,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -1162,7 +1163,18 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
             files.push_back({id,id,file.size,file.relativePath,generateTransferId(),chunkSize,file.mtimeUnixSeconds,
                              checksumAlgorithm, {}});
         }
-        auto expanded = core::io::expandPersistentFileRanges(files, channels);
+        // Only the download sender partitions the file. V3 carries explicit offsets
+        // and range counts, so the receiver needs no matching planner configuration.
+        std::uint32_t rangesPerChannel = 2;
+        if (const char* value = std::getenv("CPNETFLUX_TCP_RANGES_PER_CHANNEL");
+            value && policyOptions.dataTransport == core::io::DataTransport::Tcp && !managedGrant) {
+            const std::string_view text(value);
+            const auto result = std::from_chars(text.data(), text.data() + text.size(), rangesPerChannel);
+            if (result.ec != std::errc{} || result.ptr != text.data() + text.size() ||
+                rangesPerChannel < 2 || rangesPerChannel > 16)
+                return common::Status::invalidArgument("CPNETFLUX_TCP_RANGES_PER_CHANNEL must be 2..16");
+        }
+        auto expanded = core::io::expandPersistentFileRanges(files, channels, rangesPerChannel);
         if (!expanded.isOk()) return expanded.status();
         created->queue = std::make_unique<core::io::DynamicFileQueue>(
             std::move(expanded.value()),channels,window,channels*window*2);

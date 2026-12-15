@@ -17,6 +17,7 @@ struct AdaptiveRangeInputs {
     double diskBytesPerSecond = 500'000'000.0;
     std::uint64_t minRangeBytes = 16ULL * 1024ULL * 1024ULL;
     std::uint64_t schedulingOverheadBytes = 4ULL * 1024ULL * 1024ULL;
+    std::uint32_t rangesPerChannel = 2;
 };
 
 struct AdaptiveRangePlan {
