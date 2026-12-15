@@ -68,8 +68,7 @@ def main():
                     assert all(x["mapped_write"]["active_mapped_bytes"] == 0 for x in chunks)
                     assert sum(x["mapped_write"]["direct_received_bytes"] for x in chunks) == original.stat().st_size
                 else:
-                    expected = "queued" if original.name == "two" else "inline"
-                    assert len(chunks) == 1 and chunks[0]["receiver_payload_execution"] == expected, original
+                    assert len(chunks) == 1 and chunks[0]["receiver_payload_execution"] == "queued", original
             # Exercise the actual filesystem hash, below the chunk-reuse threshold.
             names = {"a/x": b"nested", "a-.bin": b"prefix", "empty": b"", "space name": b"data"}
             for name, payload in names.items():

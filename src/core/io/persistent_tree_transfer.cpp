@@ -2988,13 +2988,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         }
         auto receiverDepth = diagnosticPipelineDepth();
         if (!receiverDepth.isOk()) return finishTransport(receiverDepth.status());
-        // A single DATA has no subsequent read to overlap with a writer thread.
-        // Keep explicit pipeline diagnostics and pool/batch execution unchanged.
-        const bool oneFrame = download && context->policy.automaticTcpDownload && !rangeEntry &&
-            id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
-            id.totalSize <= socket->dataPayloadLimit() - 4 && id.totalSize <= id.chunkSize &&
-            !std::getenv("CPNETFLUX_RECEIVER_PAYLOAD_EXECUTION");
-        timing.receiverInlinePayload = (receiverInline.value() || timing.receiverTmpfsDirect || oneFrame) &&
+        // Diagnostic simplification preserves explicitly selected batch/pool execution.
+        timing.receiverInlinePayload = (receiverInline.value() || timing.receiverTmpfsDirect) &&
             receiverWriteBatch.value() == 1 && !stages->writerPool;
         timing.receiverEmptyQueueWake = receiverWake.value() == ProducerWakePolicy::EmptyQueue;
         const auto& receiverIo = context->policy.options.fileIo;
