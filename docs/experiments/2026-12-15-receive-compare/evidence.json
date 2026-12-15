@@ -1,0 +1,227 @@
+{
+  "machine_pair": [
+    "R770-1",
+    "R770-2"
+  ],
+  "device": "eno17095np0",
+  "mode": "V3 TCP",
+  "link_Mbps": 100000,
+  "batches": {
+    "accepted": {
+      "candidate": "5e03d98c9",
+      "control": "2efa6acb1",
+      "before_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "after_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "free_tmpfs_bytes": [
+        65086013440,
+        33043578880
+      ],
+      "free_ram_bytes": [
+        124073050112,
+        57834295296
+      ],
+      "matched_transfers": 168,
+      "excluded": 0,
+      "checked_files": 46566,
+      "matched_payload_bytes": 432273358848,
+      "grid_transfers": 84,
+      "minimum_proxy_seconds": 21166,
+      "linked_csv_sha256": "545a86cdcebeb5fb70a7aae7f0ad15e861a0147c17169faa12dab5c002b69457",
+      "removed_temporary_data_and_credentials": true
+    },
+    "repeat": {
+      "candidate": "5e03d98c9",
+      "control": "2efa6acb1",
+      "before_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "after_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "free_tmpfs_bytes": [
+        65086013440,
+        33043578880
+      ],
+      "free_ram_bytes": [
+        123702738944,
+        58476761088
+      ],
+      "matched_transfers": 32,
+      "excluded": 0,
+      "checked_files": 32,
+      "matched_payload_bytes": 34359738368,
+      "grid_transfers": 0,
+      "minimum_proxy_seconds": null,
+      "linked_csv_sha256": "4cc8257d6220dd5c167333571de2087c84fb6c9aabd127f33a363638f6ec7819",
+      "removed_temporary_data_and_credentials": true
+    },
+    "confirm": {
+      "candidate": "ad7565575",
+      "control": "2efa6acb1",
+      "before_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "after_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "free_tmpfs_bytes": [
+        65086013440,
+        33043578880
+      ],
+      "free_ram_bytes": [
+        123996897280,
+        57652879360
+      ],
+      "matched_transfers": 264,
+      "excluded": 0,
+      "checked_files": 59814,
+      "matched_payload_bytes": 694476079104,
+      "grid_transfers": 164,
+      "minimum_proxy_seconds": 20807,
+      "linked_csv_sha256": "ebeeb4946c323012d4df18ad020c2224729e49c91326509d7a06a5116bb05ce8",
+      "removed_temporary_data_and_credentials": true
+    },
+    "changes": {
+      "candidate": "ad7565575",
+      "control": "2efa6acb1",
+      "before_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "after_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "free_tmpfs_bytes": [
+        65086013440,
+        33043578880
+      ],
+      "free_ram_bytes": [
+        123736461312,
+        58513903616
+      ],
+      "matched_transfers": 156,
+      "excluded": 2,
+      "checked_files": 67596,
+      "matched_payload_bytes": 155625455616,
+      "grid_transfers": 0,
+      "minimum_proxy_seconds": null,
+      "linked_csv_sha256": "1a20854cd642e20c96bc465f619eed0316440f19c59789f0b6426a85e03effe1",
+      "removed_temporary_data_and_credentials": true
+    },
+    "final": {
+      "candidate": "bfc5d7b5f",
+      "control": "2efa6acb1",
+      "before_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "after_sha256": "8dbf2780939527be55bd6155275b68203905169884341b3567b35442ee5f6627",
+      "free_tmpfs_bytes": [
+        65086013440,
+        33043578880
+      ],
+      "free_ram_bytes": [
+        124046794752,
+        58273964032
+      ],
+      "matched_transfers": 168,
+      "excluded": 2,
+      "checked_files": 28182,
+      "matched_payload_bytes": 593082974208,
+      "grid_transfers": 84,
+      "minimum_proxy_seconds": 20937,
+      "linked_csv_sha256": "7a870e78c00b965bd97dd53d36c9c00fe054fa416e932949d8d5c77463498f10",
+      "removed_temporary_data_and_credentials": true
+    }
+  },
+  "versions": {
+    "2efa6acb1": {
+      "revision": "2efa6acb18bc5853030f5cd21c58260962f5cca4",
+      "identity_sha256": "933d18bc8c593a40ce060b2b94d3c05f471b1b3491253f9944db87dca1905c79",
+      "build": [
+        "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo",
+        "CPNETFLUX_BUILD_DESKTOP:BOOL=OFF",
+        "CPNETFLUX_BUILD_TESTS:BOOL=ON",
+        "CPNETFLUX_ENABLE_CROSS_DOMAIN_TESTS:BOOL=OFF",
+        "CPNETFLUX_ENABLE_IO_URING:BOOL=ON",
+        "CPNETFLUX_ENABLE_ISAL:BOOL=ON",
+        "CPNETFLUX_ENABLE_RDMA:BOOL=ON",
+        "CPNETFLUX_ENABLE_TLS:BOOL=ON",
+        "CMAKE_GENERATOR:INTERNAL=Ninja"
+      ],
+      "files": {
+        "bin/cpnetflux": "ad6c6db2620533447b9f62ab76d54a4d34a45b3cc401f0effb0e32043ba3b24e",
+        "bin/cpnetflux-gridftp-server": "aa55c80d7e4d963291d9a2e8a2345a43f98d3326bd58e8f5aa9b019bc2713b21",
+        "bin/cpnetflux-tree-download-client": "a7c3ce9cad73a01a2f65b329ff57e4bec46dd1d2bd33bd861a2b057029b24d2f",
+        "share/cpnetflux/build-info.json": "9568957d3f6fb3727c5734031acdcbc1e5d25cca084158adbcd761aec7ea4d83"
+      }
+    },
+    "5e03d98c9": {
+      "revision": "5e03d98c9a4c4ebb008291b71413e40faaf5b396",
+      "identity_sha256": "2fe85236e93fa6b5fcf491b32fd8449013fa05fe94bc3f92625af3658accfb46",
+      "build": [
+        "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo",
+        "CPNETFLUX_BUILD_DESKTOP:BOOL=OFF",
+        "CPNETFLUX_BUILD_TESTS:BOOL=ON",
+        "CPNETFLUX_ENABLE_CROSS_DOMAIN_TESTS:BOOL=OFF",
+        "CPNETFLUX_ENABLE_IO_URING:BOOL=ON",
+        "CPNETFLUX_ENABLE_ISAL:BOOL=ON",
+        "CPNETFLUX_ENABLE_RDMA:BOOL=ON",
+        "CPNETFLUX_ENABLE_TLS:BOOL=ON",
+        "CMAKE_GENERATOR:INTERNAL=Ninja"
+      ],
+      "files": {
+        "bin/cpnetflux": "f4dffd307db5878aaef565c7f2ae14af7f65418b7777645f51addf8ecb06ebfa",
+        "bin/cpnetflux-gridftp-server": "d92b6bf7e700890790ce16fb3a0c0d76bb906e2f2f23f2550c5f68df1292fcf1",
+        "bin/cpnetflux-tree-download-client": "9b62aaf2a7574cce438e4f1993eb79b04420fae88a337dd9d8de5b43a685213a",
+        "share/cpnetflux/build-info.json": "0ae474c43da60daadc3ea74bfa172f144605aa80119aa3195e6d75ba266f3821"
+      }
+    },
+    "ad7565575": {
+      "revision": "ad756557598b846d05d8adba70c402ec03c72fe4",
+      "identity_sha256": "85303a393a4dfb5154040d78b496d84db4687f82c284c2a8b6934341c42fd871",
+      "build": [
+        "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo",
+        "CPNETFLUX_BUILD_DESKTOP:BOOL=OFF",
+        "CPNETFLUX_BUILD_TESTS:BOOL=ON",
+        "CPNETFLUX_ENABLE_CROSS_DOMAIN_TESTS:BOOL=OFF",
+        "CPNETFLUX_ENABLE_IO_URING:BOOL=ON",
+        "CPNETFLUX_ENABLE_ISAL:BOOL=ON",
+        "CPNETFLUX_ENABLE_RDMA:BOOL=ON",
+        "CPNETFLUX_ENABLE_TLS:BOOL=ON",
+        "CMAKE_GENERATOR:INTERNAL=Ninja"
+      ],
+      "files": {
+        "bin/cpnetflux": "692ef18ae36c07a8d67ada96b1d9110349fe3767e131ae1af1c1d3f74ac25d46",
+        "bin/cpnetflux-gridftp-server": "d43f0449f7fa9fceec51a7927b593114da9c04b3f3ba119d17c9d6a96ca70708",
+        "bin/cpnetflux-tree-download-client": "46ad50c4017b901aa007d17f619d2e0b1a753085631b2b0031794f4fc34096d6",
+        "share/cpnetflux/build-info.json": "d31a36ffe2a4e1cdc1e14d7b4937c57aeaad4a69cc6c2183b8a5562c2ed98156"
+      }
+    },
+    "bfc5d7b5f": {
+      "revision": "bfc5d7b5f81981451cbdd273e6e45d8235329e8e",
+      "identity_sha256": "40158f565ff692873a2a86f9ba370a717078a7c64cd1c520b26f6bc685da117e",
+      "build": [
+        "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo",
+        "CPNETFLUX_BUILD_DESKTOP:BOOL=OFF",
+        "CPNETFLUX_BUILD_TESTS:BOOL=ON",
+        "CPNETFLUX_ENABLE_CROSS_DOMAIN_TESTS:BOOL=OFF",
+        "CPNETFLUX_ENABLE_IO_URING:BOOL=ON",
+        "CPNETFLUX_ENABLE_ISAL:BOOL=ON",
+        "CPNETFLUX_ENABLE_RDMA:BOOL=ON",
+        "CPNETFLUX_ENABLE_TLS:BOOL=ON",
+        "CMAKE_GENERATOR:INTERNAL=Ninja"
+      ],
+      "files": {
+        "bin/cpnetflux": "d92985e4f4d482e3998f547a57e97d6e28e18a33e4496c9902e96c77216cb2a6",
+        "bin/cpnetflux-gridftp-server": "d43f0449f7fa9fceec51a7927b593114da9c04b3f3ba119d17c9d6a96ca70708",
+        "bin/cpnetflux-tree-download-client": "1f0a08c097b8f6679a734361edf0065b48cf90ccab5ca704379deb045774d5dc",
+        "share/cpnetflux/build-info.json": "230e83b8b76acb92da19d8c62769c8d09eefc340377e8a61fbf8c80b44416213"
+      }
+    }
+  },
+  "settings": {
+    "1": {
+      "ip route get 192.168.100.2 from 192.168.100.1": "192.168.100.2 from 192.168.100.1 dev eno17095np0 uid 1002 \n    cache",
+      "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+      "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32",
+      "tc qdisc show dev eno17095np0": "qdisc mq 0: root \nqdisc fq_codel 0: parent :20 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1f limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1e limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1d limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1c limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1b limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1a limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :19 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :18 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :17 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :16 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :15 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :14 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :13 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :12 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :11 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :10 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :f limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :e limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :d limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :c limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :b limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :a limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :9 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :8 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :7 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :6 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :5 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :4 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :3 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :2 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64",
+      "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+      "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+      "dpkg-query -W globus-gridftp-server-progs globus-gass-copy-progs": "globus-gass-copy-progs\t10.13-2build3\nglobus-gridftp-server-progs\t13.28-1"
+    },
+    "2": {
+      "ip route get 192.168.100.1 from 192.168.100.2": "192.168.100.1 from 192.168.100.2 dev eno17095np0 uid 1002 \n    cache",
+      "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+      "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63",
+      "tc qdisc show dev eno17095np0": "qdisc mq 0: root \nqdisc fq_codel 0: parent :3f limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :3e limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :3d limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :3c limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :3b limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :3a limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :39 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :38 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :37 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :36 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :35 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :34 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :33 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :32 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :31 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :30 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :2f limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :2e limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :2d limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :2c limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :2b limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :2a limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :29 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :28 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :27 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :26 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :25 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :24 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :23 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :22 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :21 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :20 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1f limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1e limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1d limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1c limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1b limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1a limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :19 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :18 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :17 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :16 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :15 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :14 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :13 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :12 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :11 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :10 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :f limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :e limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :d limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :c limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :b limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :a limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :9 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :8 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :7 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :6 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :5 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :4 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :3 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :2 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64 \nqdisc fq_codel 0: parent :1 limit 10240p flows 1024 quantum 1514 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64",
+      "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+      "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+      "dpkg-query -W globus-gridftp-server-progs globus-gass-copy-progs": "globus-gass-copy-progs\t10.13-2build3\nglobus-gridftp-server-progs\t13.28-1"
+    }
+  }
+}
