@@ -33,6 +33,8 @@ def main():
                     output.write(block)
                 output.write(b"unaligned tail")
         (source / "small").write_bytes(b"v3")
+        (source / "frame").write_bytes(b"f" * 262144)
+        (source / "two").write_bytes(b"g" * 262145)
         (source / "empty").touch()
         port = free_port()
         with (root / "server.log").open("w") as log:
@@ -60,11 +62,14 @@ def main():
             times = report["file_timings"]
             for original in source.iterdir():
                 assert file_sha256(original) == file_sha256(target / original.name)
+                chunks = [x for x in times if x["relative_path"] == original.name]
                 if original.name in ("a", "b"):
-                    chunks = [x for x in times if x["relative_path"] == original.name]
                     assert chunks and all(x["receiver_write_backend"] == "tmpfs_readv" for x in chunks)
                     assert all(x["mapped_write"]["active_mapped_bytes"] == 0 for x in chunks)
                     assert sum(x["mapped_write"]["direct_received_bytes"] for x in chunks) == original.stat().st_size
+                else:
+                    expected = "queued" if original.name == "two" else "inline"
+                    assert len(chunks) == 1 and chunks[0]["receiver_payload_execution"] == expected, original
         finally:
             stop_server(server, root / "server.log")
         assert "CPNETFLUX_SENDER_PACING " not in (root / "server.log").read_text()
