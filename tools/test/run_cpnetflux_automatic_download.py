@@ -70,6 +70,27 @@ def main():
                 else:
                     expected = "queued" if original.name == "two" else "inline"
                     assert len(chunks) == 1 and chunks[0]["receiver_payload_execution"] == expected, original
+            # Exercise the actual filesystem hash, below the chunk-reuse threshold.
+            names = {"a/x": b"nested", "a-.bin": b"prefix", "empty": b"", "space name": b"data"}
+            for name, payload in names.items():
+                path = source.parent / "tiny" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+            tiny = command.copy()
+            tiny[tiny.index("--source-dir") + 1] = "tiny"
+            hashes = []
+            for mode in (None, "original"):
+                dest = root / (mode or "auto")
+                tiny[tiny.index("--dest-dir") + 1] = dest
+                child = env if mode is None else env | {"CPNETFLUX_SUMMARY_PATH": mode}
+                run = subprocess.run(tiny, env=child, capture_output=True, timeout=25)
+                assert run.returncode == 0, run.stderr
+                report = json.loads(summary.read_text())
+                assert report["automatic_tcp_download"] and report["summary_tree_hash_source"] == "filesystem_read"
+                assert report["summary_path_effective"] == (mode or "cached"), report["summary_path_effective"]
+                assert all((dest / name).read_bytes() == data for name, data in names.items())
+                hashes.append(report["tree_hash"])
+            assert hashes[0].startswith("crc32c:") and hashes[0] == hashes[1]
         finally:
             stop_server(server, root / "server.log")
         assert "CPNETFLUX_SENDER_PACING " not in (root / "server.log").read_text()

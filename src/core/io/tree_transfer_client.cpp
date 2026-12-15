@@ -1302,8 +1302,10 @@ ChangedErrorDetails parseChangedError(const std::string& message) {
     return details;
 }
 
-common::Result<core::tree::TreeHashPathMode> summaryPathModeFromEnvironment() {
+common::Result<core::tree::TreeHashPathMode> summaryPathModeFromEnvironment(bool automaticDownload = false) {
     const auto* setting = std::getenv("CPNETFLUX_SUMMARY_PATH");
+    // Reuse the already validated relative names while sorting. File reads and CRCs stay unchanged.
+    if (!setting && automaticDownload) return core::tree::TreeHashPathMode::Cached;
     return core::tree::parseTreeHashPathMode(setting ? setting : "original");
 }
 
@@ -3650,7 +3652,7 @@ common::Status configureExperimentalDownloadWrite(config::TreeTransferOptions& o
 
 common::Status runTreeDownloadClient(const config::TreeTransferOptions& inputOptions) {
     const auto startedAt = std::chrono::steady_clock::now();
-    const auto summaryPath = summaryPathModeFromEnvironment();
+    const auto summaryPath = summaryPathModeFromEnvironment(inputOptions.automaticTcpDownload);
     if (!summaryPath.isOk()) return summaryPath.status();
     const auto serializer = treeManifestSerializerFromEnvironment();
     if (!serializer.isOk()) return serializer.status();
