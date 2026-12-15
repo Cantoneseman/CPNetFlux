@@ -16,7 +16,23 @@
 
 namespace cpnetflux::storage {
 
+// Scoped to a receive range or a preparation worker. Never overrides a
+// non-default caller policy. No affinity, migration or process-wide policy.
+class PagePreference {
+ public:
+    static int chooseNode() noexcept;
+    explicit PagePreference(int node) noexcept;
+    ~PagePreference();
+    PagePreference(const PagePreference&) = delete;
+    PagePreference& operator=(const PagePreference&) = delete;
+    bool active() const noexcept { return active_; }
+ private:
+    bool active_ = false;
+};
+
 struct PagePreparationStats {
+    int preferredNode = -1;
+    std::uint64_t preferredBatches = 0;
     std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
     std::uint64_t samples = 0, lowWindow = 0, backlog = 0, adjustments = 0;
     std::uint64_t node0 = 0, node1 = 0;
@@ -43,6 +59,7 @@ struct PageBatch {
     int error = 0;
     int node = -1;
     unsigned peak = 0;
+    bool preferred = false;
     double seconds = 0, cpuSeconds = 0;
 };
 
@@ -65,7 +82,7 @@ class PageWorkers {
     static constexpr unsigned kMaximum = 8;
     static constexpr std::size_t kBatch = 4U << 20;
     static common::Result<unsigned> parseLimit(std::string_view setting);
-    PageWorkers();
+    explicit PageWorkers(int preferredNode = -1);
     ~PageWorkers();
     PageWorkers(const PageWorkers&) = delete;
     PageWorkers& operator=(const PageWorkers&) = delete;
@@ -79,7 +96,7 @@ class PageWorkers {
         std::size_t length;
         std::promise<PageBatch> done;
     };
-    void run();
+    void run(int preferredNode);
     void stop();
     std::mutex mutex_;
     std::condition_variable changed_;

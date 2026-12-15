@@ -190,6 +190,7 @@ int MappedFileWindow::drainPageJob(bool consume) {
         return result.error;
     }
     pages.bytes += result.length;
+    pages.preferredBatches += result.preferred;
     pages.node0 += result.node == 0;
     pages.node1 += result.node == 1;
     readyEnd_ = submittedEnd_;

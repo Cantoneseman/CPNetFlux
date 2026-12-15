@@ -99,6 +99,7 @@ struct PersistentTransferContext {
     std::vector<PersistentTreeFileMetadata> publishedFiles;
     PersistentTransferPolicy policy;
     std::shared_ptr<TransferStages> stages;
+    std::optional<int> pageNode;
     std::shared_ptr<storage::PageWorkers> pageWorkers;
     std::shared_ptr<RangeCheckpointQueue> checkpoints; // destroyed/joined before files
 };
@@ -1095,6 +1096,7 @@ class RangeFileCoordinator {
         bool statsReported = false;
         bool tmpfsDirect = false;
         std::shared_ptr<storage::PageFile> pageFile;
+        int preferredNode = -1;
         std::uint32_t checkpointBatch = 1;
         std::uint64_t checkpointEpoch = 0;
         std::weak_ptr<RangeCheckpointQueue> checkpointQueue;
@@ -1126,9 +1128,14 @@ class RangeFileCoordinator {
             std::string_view(directSetting) != "file_dual")
             return Status::invalidArgument("CPNETFLUX_RANGE_DIRECT_WRITE must be serial, parallel, file_serial or file_dual");
         std::optional<unsigned> pageLimit;
+        bool prefer = false;
         if (download && context.policy.automaticTcpDownload && !resume && plainTcpSocket >= 0) {
             const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
-            if (prepare && std::string_view(prepare) != "off") {
+            if (prepare && (std::string_view(prepare) == "local" ||
+                            std::string_view(prepare) == "local_adaptive")) {
+                prefer = true;
+                if (std::string_view(prepare) == "local_adaptive") pageLimit = 0;
+            } else if (prepare && std::string_view(prepare) != "off") {
                 const auto limit = storage::PageWorkers::parseLimit(prepare);
                 if (!limit.isOk()) return limit.status();
                 pageLimit = limit.value();
@@ -1173,10 +1180,15 @@ class RangeFileCoordinator {
                     entry->parallelDirectWrites && !directSetting &&
                     id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
                     entry->transaction->canReceiveTmpfsDirect();
+                if (entry->tmpfsDirect && prefer) {
+                    if (!context.pageNode) context.pageNode = storage::PagePreference::chooseNode();
+                    entry->preferredNode = *context.pageNode;
+                    if (entry->preferredNode < 0) pageLimit.reset();
+                }
                 if (entry->tmpfsDirect && pageLimit) {
                     try {
                         if (!context.pageWorkers)
-                            context.pageWorkers = std::make_shared<storage::PageWorkers>();
+                            context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
                         entry->pageFile = std::make_shared<storage::PageFile>(*pageLimit);
                     } catch (const std::system_error& error) {
                         return Status::systemError("start tmpfs page workers", error.code().value());
@@ -3018,6 +3030,11 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         // Diagnostic simplification preserves explicitly selected batch/pool execution.
         timing.receiverInlinePayload = (receiverInline.value() || timing.receiverTmpfsDirect) &&
             receiverWriteBatch.value() == 1 && !stages->writerPool;
+        std::optional<storage::PagePreference> preference;
+        if (rangeEntry && timing.receiverTmpfsDirect && timing.receiverInlinePayload &&
+            !requestedResume && socket->transport() == DataTransport::Tcp && !socket->tlsEnabled() &&
+            rangeEntry->preferredNode >= 0 && !rangeEntry->pageFile)
+            preference.emplace(rangeEntry->preferredNode);
         timing.receiverEmptyQueueWake = receiverWake.value() == ProducerWakePolicy::EmptyQueue;
         const auto& receiverIo = context->policy.options.fileIo;
         timing.receiverWriteBatchLimit = !rangeEntry && !context->policy.options.maxChunks &&
@@ -3510,9 +3527,13 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             }
             if (!status.isOk()) { drainReceiverWriter(); return finishTransport(status); }
         }
+        const bool preferred = preference && preference->active();
+        preference.reset();
         tracePersistentProtocol("receiver", "commit_begin", channelIndex, &id);
         if (rangeEntry) {
             const auto checkpoint = RangeFileCoordinator::flush(rangeEntry, id, observation, &timing.mappedWrite);
+            if (preferred || timing.mappedWrite.pages.preferredBatches)
+                timing.mappedWrite.pages.preferredNode = rangeEntry->preferredNode;
             if (!checkpoint.isOk()) fileStatus = checkpoint;
             rangeExitFlush.armed = false; // do not flush another lane after our result
         }
@@ -3697,6 +3718,8 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"bytes\":" << t.mappedWrite.pages.bytes
             << ",\"failures\":" << t.mappedWrite.pages.failures
             << ",\"peak\":" << t.mappedWrite.pages.peak
+            << ",\"preferred_node\":" << t.mappedWrite.pages.preferredNode
+            << ",\"preferred_batches\":" << t.mappedWrite.pages.preferredBatches
             << ",\"limit\":" << t.mappedWrite.pages.limit
             << ",\"samples\":" << t.mappedWrite.pages.samples
             << ",\"low_window\":" << t.mappedWrite.pages.lowWindow

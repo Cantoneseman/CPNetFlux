@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <ctime>
+#include <climits>
 #ifdef __linux__
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -57,11 +58,43 @@ PageBatch populate(void* address, std::size_t length) {
 }
 }  // namespace
 
+int PagePreference::chooseNode() noexcept {
+#if defined(__linux__) && defined(SYS_get_mempolicy) && defined(SYS_getcpu)
+    unsigned long allowed = 0;
+    constexpr auto bits = sizeof(allowed) * CHAR_BIT;
+    unsigned node = 0;
+    if (::syscall(SYS_get_mempolicy, nullptr, &allowed, bits, nullptr, MPOL_F_MEMS_ALLOWED) ||
+        !(allowed & (allowed - 1)) || ::syscall(SYS_getcpu, nullptr, &node, nullptr) ||
+        node >= bits || !(allowed & (1UL << node))) return -1;
+    return static_cast<int>(node);
+#else
+    return -1;
+#endif
+}
+
+PagePreference::PagePreference(int node) noexcept {
+#if defined(__linux__) && defined(SYS_get_mempolicy) && defined(SYS_set_mempolicy)
+    constexpr auto bits = sizeof(unsigned long) * CHAR_BIT;
+    if (node < 0 || static_cast<unsigned>(node) >= bits) return;
+    int mode = -1;
+    if (::syscall(SYS_get_mempolicy, &mode, nullptr, 0UL, nullptr, 0) || mode != MPOL_DEFAULT)
+        return;
+    const unsigned long mask = 1UL << node;
+    active_ = ::syscall(SYS_set_mempolicy, MPOL_PREFERRED, &mask, bits) == 0;
+#endif
+}
+
+PagePreference::~PagePreference() {
+#if defined(__linux__) && defined(SYS_set_mempolicy)
+    if (active_) (void)::syscall(SYS_set_mempolicy, MPOL_DEFAULT, nullptr, 0UL);
+#endif
+}
+
 common::Result<unsigned> PageWorkers::parseLimit(std::string_view setting) {
     if (setting == "adaptive") return 0U;
     if (setting.size() == 1 && setting[0] >= '1' && setting[0] <= '8')
         return static_cast<unsigned>(setting[0] - '0');
-    return common::Status::invalidArgument("CPNETFLUX_TMPFS_PREPARE must be off, adaptive or 1..8");
+    return common::Status::invalidArgument("CPNETFLUX_TMPFS_PREPARE must be off, adaptive, local, local_adaptive or 1..8");
 }
 
 void PageConcurrency::update(double rate, bool starved, bool pressure) noexcept {
@@ -87,9 +120,9 @@ void PageConcurrency::update(double rate, bool starved, bool pressure) noexcept 
 
 PageFile::PageFile(unsigned fixed) : control_(fixed), since_(Clock::now()) {}
 
-PageWorkers::PageWorkers() {
+PageWorkers::PageWorkers(int preferredNode) {
     try {
-        for (unsigned i = 0; i < kMaximum; ++i) threads_.emplace_back([this] { run(); });
+        for (unsigned i = 0; i < kMaximum; ++i) threads_.emplace_back([this, preferredNode] { run(preferredNode); });
     } catch (...) {
         stop();
         throw;
@@ -119,7 +152,8 @@ std::future<PageBatch> PageWorkers::schedule(std::shared_ptr<PageFile> file,
     return future;
 }
 
-void PageWorkers::run() {
+void PageWorkers::run(int preferredNode) {
+    PagePreference preference(preferredNode);
     std::unique_lock lock(mutex_);
     for (;;) {
         auto it = std::find_if(queue_.begin(), queue_.end(), [](const Job& job) {
@@ -139,6 +173,7 @@ void PageWorkers::run() {
         lock.unlock();
         auto batch = populate(job.start, job.length);
         batch.peak = concurrent;
+        batch.preferred = preference.active();
         lock.lock();
         --job.file->active_;
         job.done.set_value(batch);

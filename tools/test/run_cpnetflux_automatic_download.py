@@ -77,7 +77,7 @@ def main():
             adaptive = env | {"CPNETFLUX_TMPFS_PREPARE": "adaptive"}
             fault = adaptive | {"LD_PRELOAD": str(args.fault_library.resolve()),
                                 "CPNETFLUX_TEST_PAGE_FAILURE": "1"}
-            modes = ["2", "adaptive"]
+            modes = ["2", "adaptive", "local", "local_adaptive"]
             if ctypes.CDLL(str(args.fault_library.resolve())).cpnetflux_test_can_fault_pages():
                 failed = subprocess.run(trial, env=fault, capture_output=True, timeout=25)
                 assert failed.returncode > 0 and b"injected page ENOMEM" in failed.stderr, failed.stderr
@@ -96,7 +96,8 @@ def main():
                     mapped = [x["mapped_write"] for x in times if x["relative_path"] == original.name]
                     assert mapped and all(x["active_mapped_bytes"] == 0 for x in mapped)
                     pages = [x["page_preparation"] for x in mapped]
-                    if mode == "resume":
+                    if mode in ("resume", "local") or (mode == "local_adaptive" and
+                                                         not any(x["batches"] for x in pages)):
                         assert not any(x["batches"] for x in pages), pages
                     elif not any(x["failures"] for x in pages):
                         assert sum(x["bytes"] for x in pages) == original.stat().st_size, pages

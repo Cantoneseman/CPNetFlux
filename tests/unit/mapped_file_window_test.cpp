@@ -374,3 +374,32 @@ TEST(TmpfsPagePipeline, RangeTailAndWindowTransitionStayWithinTheLease) {
     EXPECT_EQ(window.stats().mapCalls, window.stats().unmapCalls);
     EXPECT_EQ(window.stats().peakMappedBytes, edge);
 }
+
+#ifdef __linux__
+#include <linux/mempolicy.h>
+#include <sys/syscall.h>
+#if defined(SYS_get_mempolicy) && defined(SYS_set_mempolicy)
+TEST(TmpfsPagePipeline, ScopedPreferenceRestoresAndRespectsCallerPolicy) {
+    using cpnetflux::storage::PagePreference;
+    EXPECT_FALSE(PagePreference(-1).active());
+    const auto node = PagePreference::chooseNode();
+    int mode = -1;
+    auto readMode = [&] { return ::syscall(SYS_get_mempolicy, &mode, nullptr, 0UL, nullptr, 0); };
+    if (node < 0 || readMode() != 0 || mode != MPOL_DEFAULT) {
+        EXPECT_FALSE(PagePreference(node).active());
+        return;
+    }
+    {
+        PagePreference preferred(node);
+        if (!preferred.active()) GTEST_SKIP() << "cannot set thread preference";
+        ASSERT_EQ(readMode(), 0);
+        ASSERT_EQ(mode, MPOL_PREFERRED);
+        EXPECT_FALSE(PagePreference(node).active());
+        ASSERT_EQ(readMode(), 0);
+        EXPECT_EQ(mode, MPOL_PREFERRED);
+    }
+    EXPECT_EQ(readMode(), 0);
+    EXPECT_EQ(mode, MPOL_DEFAULT);
+}
+#endif
+#endif
