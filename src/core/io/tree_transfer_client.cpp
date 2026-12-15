@@ -1693,6 +1693,7 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
     output << "  \"lane_local_recovery_count\": " << stats.laneLocalRecoveryCount.load() << ",\n";
     output << "  \"data_transfer_count\": " << stats.dataTransferCount.load() << ",\n";
     output << "  \"actual_transport\": \"v3\",\n";
+    output << "  \"automatic_tcp_download\": " << (options.automaticTcpDownload ? "true" : "false") << ",\n";
     output << "  \"data_frame_logical_bytes\": " << options.dataFrameBytes << ",\n";
     output << "  \"control_tls_verified\": "
            << ((status.isOk() && options.tls.mode == TlsMode::Required) ? "true" : "false") << ",\n";
@@ -2925,6 +2926,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
     receiverPolicy.options.preallocateMode = options.preallocateMode;
     receiverPolicy.options.fileIo = options.fileIo;
     receiverPolicy.rangeCheckpointBatchChunks = options.rangeCheckpointBatchChunks;
+    receiverPolicy.automaticTcpDownload = !upload && options.automaticTcpDownload;
     receiverPolicy.experimentalMappedDownload = !upload && options.experimentalMappedDownload;
     receiverPolicy.limits.taskDeadline = options.transferDeadline;
     auto transactions = makePersistentTransferContext(receiverPolicy);

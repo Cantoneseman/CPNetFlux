@@ -1,6 +1,11 @@
 #include "cpnetflux/config/tree_transfer_options.h"
 
 #include <arpa/inet.h>
+#include <algorithm>
+#include <thread>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <cerrno>
 #include <charconv>
 #include <cmath>
@@ -200,13 +205,24 @@ const char* treeSchedulerModeName(TreeSchedulerMode mode) noexcept {
 }
 
 common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const char* const* argv,
-                                                             TreeTransferRole role) {
+                                                             TreeTransferRole role,
+                                                             DownloadDefaults defaults) {
     TreeTransferOptions options;
+    bool automatic = defaults == DownloadDefaults::Automatic && role == TreeTransferRole::Download;
     bool hasSourceDir = false;
     bool hasDestDir = false;
     int index = 1;
     while (index < argc) {
         const std::string_view option(argv[index]);
+        // A manual transport, durability or scheduling profile is authoritative.
+        // Inspect option names here, never values that resemble flags.
+        if (option != "--host" && option != "--port" && option != "--source-dir" &&
+            option != "--dest-dir" && option != "--local-bind-address" && option != "--resume" &&
+            option != "--json-summary" && option != "--event-log" && option != "--phase-timing" &&
+            option != "--transfer-timeout-ms" && option != "--reconnect-attempts" &&
+            option != "--auth-mode" && option != "--auth-token-file" &&
+            option != "--user" && option != "--password")
+            automatic = false;
         if (option == "--resume") {
             options.resume = true;
             index += 1;
@@ -654,6 +670,22 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
         index += 2;
     }
 
+    if (automatic) {
+        auto cpus = std::thread::hardware_concurrency();
+#ifdef __linux__
+        cpu_set_t available;
+        if (::sched_getaffinity(0, sizeof(available), &available) == 0)
+            cpus = static_cast<unsigned>(CPU_COUNT(&available));
+#endif
+        options.automaticTcpDownload = true;
+        options.connections = options.fileParallelism = std::clamp(cpus / 2, 1U, 8U);
+        options.controlReuseMode = ControlReuseMode::Worker;
+        options.dataFrameBytes = 262144;
+        options.fileIo.posixWriteStrategy = storage::PosixWriteStrategy::Direct;
+        options.fileIo.bufferSize = 0;
+        options.rangeCheckpointBatchChunks = 256;
+        options.finalVerifyPolicy = core::session::FinalVerifyPolicy::VerifiedChunks;
+    }
     if (options.dataFrameBytes != 65532 &&
         (options.dataTransport != core::io::DataTransport::Tcp ||
          options.compressionMode != CompressionMode::Off || options.hotPathCompression.enabled ||

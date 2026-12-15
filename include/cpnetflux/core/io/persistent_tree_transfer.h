@@ -31,6 +31,7 @@ struct PersistentTransferPolicy {
     std::uint32_t rangeCheckpointBatchChunks = 0;
     // Internal S2 experiment; 0 keeps the existing direct/explicit file-IO policy.
     std::uint64_t rangeWriteBatchBytes = 0;
+    bool automaticTcpDownload = false;
     bool experimentalMappedDownload = false;
     PersistentTransferLimits limits;
 };
@@ -140,6 +141,7 @@ struct PersistentFileTiming {
     bool senderInlinePayload = false;
     bool receiverInlinePayload = false;
     bool receiverMappedPayload = false;
+    bool receiverTmpfsDirect = false;
     storage::MappedWriteStats mappedWrite;
     bool receiverEmptyQueueWake = false;
     std::uint32_t receiverWriteBatchLimit = 1;

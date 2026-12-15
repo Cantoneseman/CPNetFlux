@@ -1119,3 +1119,38 @@ TEST(TreeTransferOptionsTest, DownloadParseDoesNotCreateThroughSymlinkAncestor) 
     EXPECT_TRUE(fs::is_empty(root/"outside"));
     fs::remove_all(root);
 }
+
+TEST(TreeTransferOptionsTest, AutomaticDownloadUsesAvailableLanesAndNoPortPlan) {
+    using namespace cpnetflux::config;
+    const char* argv[]{"download", "--host", "127.0.0.1", "--source-dir", "src",
+        "--dest-dir", "target", "--local-bind-address", "127.0.0.1", "--resume"};
+    auto parsed = parseTreeTransferOptions(std::size(argv), argv, TreeTransferRole::Download,
+                                           DownloadDefaults::Automatic);
+    ASSERT_TRUE(parsed.isOk()) << parsed.status().message();
+    const auto& o = parsed.value();
+    EXPECT_TRUE(o.automaticTcpDownload);
+    EXPECT_TRUE(o.resume);
+    EXPECT_TRUE(o.tcpDataSourcePortPlan.empty());
+    EXPECT_EQ(o.connections, o.fileParallelism);
+    EXPECT_GE(o.connections, 1u);
+    EXPECT_LE(o.connections, 8u);
+    EXPECT_EQ(o.controlReuseMode, ControlReuseMode::Worker);
+    EXPECT_EQ(o.dataFrameBytes, 262144u);
+    EXPECT_EQ(o.checksumAlgorithm, cpnetflux::checksum::ChecksumAlgorithm::Crc32c);
+    EXPECT_EQ(o.finalVerifyPolicy, cpnetflux::core::session::FinalVerifyPolicy::VerifiedChunks);
+    EXPECT_EQ(o.rangeCheckpointBatchChunks, 256u);
+}
+
+TEST(TreeTransferOptionsTest, ManualDownloadPreservesExplicitPolicies) {
+    using namespace cpnetflux::config;
+    const char* argv[]{"download", "--source-dir", "src", "--dest-dir", "target",
+        "--connections", "1", "--final-verify-policy", "full"};
+    auto parsed = parseTreeTransferOptions(std::size(argv), argv, TreeTransferRole::Download,
+                                           DownloadDefaults::Automatic);
+    ASSERT_TRUE(parsed.isOk()) << parsed.status().message();
+    const auto& o = parsed.value();
+    EXPECT_FALSE(o.automaticTcpDownload);
+    EXPECT_EQ(o.fileParallelism, 1u);
+    EXPECT_EQ(o.dataFrameBytes, 65532u);
+    EXPECT_EQ(o.finalVerifyPolicy, cpnetflux::core::session::FinalVerifyPolicy::Full);
+}

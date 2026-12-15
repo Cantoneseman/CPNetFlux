@@ -280,6 +280,7 @@ target_compile_features(cpnetflux_core PUBLIC cxx_std_20)
 
 add_executable(cpnetflux
     src/main.cpp
+    src/apps/download_cli.cpp
 )
 
 target_link_libraries(cpnetflux
@@ -343,6 +344,7 @@ target_link_libraries(cpnetflux-tree-upload-client
 
 add_executable(cpnetflux-tree-download-client
     src/apps/cpnetflux_tree_download_client.cpp
+    src/apps/download_cli.cpp
 )
 
 target_link_libraries(cpnetflux-tree-download-client

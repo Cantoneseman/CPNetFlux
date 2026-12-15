@@ -72,6 +72,7 @@ struct TreeTransferOptions {
     core::session::CommitSyncPolicy commitSyncPolicy = core::session::CommitSyncPolicy::None;
     storage::PreallocateMode preallocateMode = storage::PreallocateMode::Off;
     storage::FileIoConfig fileIo;
+    bool automaticTcpDownload = false;
     bool experimentalMappedDownload = false; // Set only by the opt-in download executable.
     std::uint32_t rangeCheckpointBatchChunks = 0; // 0 preserves runtime environment/default.
     bool resume = false;
@@ -122,8 +123,10 @@ struct TreeTransferOptions {
     core::io::DataTransport dataTransport = core::io::DataTransport::Tcp;
 };
 
+enum class DownloadDefaults { Standard, Automatic };
 [[nodiscard]] common::Result<TreeTransferOptions> parseTreeTransferOptions(
-    int argc, const char* const* argv, TreeTransferRole role);
+    int argc, const char* const* argv, TreeTransferRole role,
+    DownloadDefaults defaults = DownloadDefaults::Standard);
 [[nodiscard]] std::string treeTransferUsage(const char* programName, TreeTransferRole role);
 
 }  // namespace cpnetflux::config
