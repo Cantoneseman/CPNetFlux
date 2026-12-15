@@ -205,6 +205,7 @@ add_library(cpnetflux_core STATIC
     src/protocol/control/site_policy.cpp
     src/storage/file_io.cpp
     src/storage/mapped_file_window.cpp
+    src/storage/tmpfs_receive_pipeline.cpp
     ${CPNETFLUX_FILE_IO_URING_SOURCE}
     src/storage/posix_file.cpp
     src/storage/preallocate_mode.cpp

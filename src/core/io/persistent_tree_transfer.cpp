@@ -3,6 +3,7 @@
 #include "cpnetflux/core/io/payload_pipeline.h"
 #include "cpnetflux/core/io/compression_controller.h"
 #include <cstdlib>
+#include <optional>
 #include <ctime>
 #include <charconv>
 #include <string_view>
@@ -98,6 +99,7 @@ struct PersistentTransferContext {
     std::vector<PersistentTreeFileMetadata> publishedFiles;
     PersistentTransferPolicy policy;
     std::shared_ptr<TransferStages> stages;
+    std::shared_ptr<storage::PageWorkers> pageWorkers;
     std::shared_ptr<RangeCheckpointQueue> checkpoints; // destroyed/joined before files
 };
 std::shared_ptr<PersistentTransferContext> makePersistentTransferContext(const PersistentTransferPolicy& policy) {
@@ -1092,6 +1094,7 @@ class RangeFileCoordinator {
         std::uint64_t removedCorruptChunks = 0;
         bool statsReported = false;
         bool tmpfsDirect = false;
+        std::shared_ptr<storage::PageFile> pageFile;
         std::uint32_t checkpointBatch = 1;
         std::uint64_t checkpointEpoch = 0;
         std::weak_ptr<RangeCheckpointQueue> checkpointQueue;
@@ -1102,7 +1105,8 @@ class RangeFileCoordinator {
     };
     static common::Result<std::shared_ptr<Entry>> begin(PersistentTransferContext& context,
         const std::string& root, const PersistentFileIdentity& id, bool download,
-        const std::string& remoteRoot, bool resume, RangeObservation* observation, bool diagnoseWindows) {
+        const std::string& remoteRoot, bool resume, RangeObservation* observation, bool diagnoseWindows,
+        int plainTcpSocket) {
         if (!id.rangeId || !id.rangeCount || id.rangeId > id.rangeCount ||
             !id.rangeLength || id.rangeOffset > id.totalSize ||
             id.rangeLength > id.totalSize-id.rangeOffset)
@@ -1121,6 +1125,15 @@ class RangeFileCoordinator {
             std::string_view(directSetting) != "file_serial" &&
             std::string_view(directSetting) != "file_dual")
             return Status::invalidArgument("CPNETFLUX_RANGE_DIRECT_WRITE must be serial, parallel, file_serial or file_dual");
+        std::optional<unsigned> pageLimit;
+        if (download && context.policy.automaticTcpDownload && !resume && plainTcpSocket >= 0) {
+            const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
+            if (prepare && std::string_view(prepare) != "off") {
+                const auto limit = storage::PageWorkers::parseLimit(prepare);
+                if (!limit.isOk()) return limit.status();
+                pageLimit = limit.value();
+            }
+        }
         const auto key = (fs::path(root) / id.relativePath).lexically_normal().string();
         std::shared_ptr<Entry> entry;
         {
@@ -1160,6 +1173,15 @@ class RangeFileCoordinator {
                     entry->parallelDirectWrites && !directSetting &&
                     id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
                     entry->transaction->canReceiveTmpfsDirect();
+                if (entry->tmpfsDirect && pageLimit) {
+                    try {
+                        if (!context.pageWorkers)
+                            context.pageWorkers = std::make_shared<storage::PageWorkers>();
+                        entry->pageFile = std::make_shared<storage::PageFile>(*pageLimit);
+                    } catch (const std::system_error& error) {
+                        return Status::systemError("start tmpfs page workers", error.code().value());
+                    }
+                }
                 entry->serializedDirectWrites = entry->parallelDirectWrites && directSetting &&
                     std::string_view(directSetting) == "file_serial";
                 entry->boundedDirectWrites = entry->parallelDirectWrites && directSetting &&
@@ -1236,6 +1258,10 @@ class RangeFileCoordinator {
             const auto* requested = std::getenv("CPNETFLUX_MAPPED_WRITE_PROFILE");
             const bool profile = observation && requested && std::string_view(requested) == "1";
             slot.mapped = entry->transaction->mappedWindow(profile, diagnoseWindows);
+            if (entry->pageFile && !resume && plainTcpSocket >= 0 && id.chunkSize == (1U << 20) &&
+                id.rangeOffset % id.chunkSize == 0)
+                slot.mapped->prepareAhead(context.pageWorkers, entry->pageFile,
+                                          id.rangeOffset + id.rangeLength, plainTcpSocket);
         }
         slot.checksum = checksum::ChecksumComputer(id.checksumAlgorithm);
         for (const auto& missing:entry->transaction->missingRanges()) {
@@ -2929,7 +2955,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             std::string_view(diagnosticSetting) == "windows";
         if (id.rangeId != 0) {
             auto started = RangeFileCoordinator::begin(*context, root, id, download, remoteRoot,
-                requestedResume, observation, diagnoseWindows);
+                requestedResume, observation, diagnoseWindows,
+                socket->transport() == DataTransport::Tcp && !socket->tlsEnabled() ? socket->fd() : -1);
             if (!started.isOk()) {
                 // Write the semantic rejection before callbacks can cancel sibling sockets.
                 auto rejected = PersistentDataSession::writeResumeResponse(socket,id,{},fileFailureCode(started.status()));
@@ -3665,7 +3692,23 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"written_bytes\":" << t.mappedWrite.writtenBytes
             << ",\"direct_receive_calls\":" << t.mappedWrite.directReceiveCalls << ",\"direct_received_bytes\":" << t.mappedWrite.directReceivedBytes
             << ",\"active_mapped_bytes\":" << t.mappedWrite.activeMappedBytes
-            << ",\"peak_mapped_bytes\":" << t.mappedWrite.peakMappedBytes << ",\"profile\":";
+            << ",\"peak_mapped_bytes\":" << t.mappedWrite.peakMappedBytes
+            << ",\"page_preparation\":{\"batches\":" << t.mappedWrite.pages.batches
+            << ",\"bytes\":" << t.mappedWrite.pages.bytes
+            << ",\"failures\":" << t.mappedWrite.pages.failures
+            << ",\"peak\":" << t.mappedWrite.pages.peak
+            << ",\"limit\":" << t.mappedWrite.pages.limit
+            << ",\"samples\":" << t.mappedWrite.pages.samples
+            << ",\"low_window\":" << t.mappedWrite.pages.lowWindow
+            << ",\"backlog\":" << t.mappedWrite.pages.backlog
+            << ",\"adjustments\":" << t.mappedWrite.pages.adjustments
+            << ",\"node0_samples\":" << t.mappedWrite.pages.node0
+            << ",\"node1_samples\":" << t.mappedWrite.pages.node1
+            << ",\"waits\":" << t.mappedWrite.pages.waits
+            << ",\"wait_seconds\":" << t.mappedWrite.pages.waitSeconds
+            << ",\"prepare_seconds\":" << t.mappedWrite.pages.prepareSeconds
+            << ",\"cpu_seconds\":" << t.mappedWrite.pages.cpuSeconds
+            << "},\"profile\":";
         const auto& mappedProfile = t.mappedWrite.profile;
         if (!mappedProfile.enabled) out << "null";
         else out << "{\"schema\":\"cpnetflux_mapped_write_profile_v1\""

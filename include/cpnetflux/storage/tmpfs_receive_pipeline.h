@@ -1,0 +1,90 @@
+#pragma once
+
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include "cpnetflux/common/status.h"
+
+namespace cpnetflux::storage {
+
+struct PagePreparationStats {
+    std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
+    std::uint64_t samples = 0, lowWindow = 0, backlog = 0, adjustments = 0;
+    std::uint64_t node0 = 0, node1 = 0;
+    std::uint32_t peak = 0, limit = 0;
+    double waitSeconds = 0, prepareSeconds = 0, cpuSeconds = 0;
+};
+
+// One controller per destination inode. Only evaluate after a full interval
+// of received bytes, not on completion of speculative work.
+class PageConcurrency {
+ public:
+    explicit PageConcurrency(unsigned fixed) : fixed_(fixed), limit_(fixed ? fixed : 4) {}
+    unsigned limit() const noexcept { return limit_; }
+    void update(double bytesPerSecond, bool starved, bool pressure) noexcept;
+ private:
+    unsigned fixed_, limit_;
+    unsigned previousLimit_ = 0;
+    double previousRate_ = 0;
+    unsigned hold_ = 0;
+};
+
+struct PageBatch {
+    std::size_t length = 0;
+    int error = 0;
+    int node = -1;
+    unsigned peak = 0;
+    double seconds = 0, cpuSeconds = 0;
+};
+
+class PageFile {
+    friend class PageWorkers;
+ public:
+    explicit PageFile(unsigned fixed);
+ private:
+    PageConcurrency control_;
+    unsigned active_ = 0;
+    std::uint64_t received_ = 0;
+    unsigned samples_ = 0, stalled_ = 0, pressure_ = 0;
+    std::chrono::steady_clock::time_point since_;
+};
+
+// Shared by all files in one transfer. Each live receive mapping owns at most
+// one outstanding job. Workers never need a transaction or range lock.
+class PageWorkers {
+ public:
+    static constexpr unsigned kMaximum = 8;
+    static constexpr std::size_t kBatch = 4U << 20;
+    static common::Result<unsigned> parseLimit(std::string_view setting);
+    PageWorkers();
+    ~PageWorkers();
+    PageWorkers(const PageWorkers&) = delete;
+    PageWorkers& operator=(const PageWorkers&) = delete;
+    std::future<PageBatch> schedule(std::shared_ptr<PageFile> file, void* start, std::size_t bytes);
+    void observe(PageFile& file, std::uint64_t received, double waited, int socket,
+                 PagePreparationStats& stats);
+ private:
+    struct Job {
+        std::shared_ptr<PageFile> file;
+        void* start;
+        std::size_t length;
+        std::promise<PageBatch> done;
+    };
+    void run();
+    void stop();
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool stopping_ = false;
+    std::deque<Job> queue_;
+    std::vector<std::thread> threads_;
+};
+}  // namespace cpnetflux::storage

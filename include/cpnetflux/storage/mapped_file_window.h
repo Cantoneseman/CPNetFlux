@@ -5,6 +5,7 @@
 #include <span>
 
 #include "cpnetflux/common/status.h"
+#include "cpnetflux/storage/tmpfs_receive_pipeline.h"
 
 namespace cpnetflux::storage {
 struct MappedWriteProfile {
@@ -21,6 +22,7 @@ struct MappedWriteStats {
     std::uint64_t directReceiveCalls = 0, directReceivedBytes = 0;
     std::uint64_t activeMappedBytes = 0, peakMappedBytes = 0;
     MappedWriteProfile profile;
+    PagePreparationStats pages;
 };
 
 // Only the standalone diagnostic requests alignment; runtime defaults stay unchanged.
@@ -44,7 +46,10 @@ class MappedFileWindow {
     // View ends at a window boundary and expires on next borrow/write/close.
     // Caller holds the attempt writing pin/IO lease until network IO and CRC end.
     common::Result<std::span<std::uint8_t>> writableSpan(std::uint64_t offset, std::size_t requested);
+    void prepareAhead(std::shared_ptr<PageWorkers> workers, std::shared_ptr<PageFile> file,
+                      std::uint64_t rangeEnd, int socket);
     void recordDirectReceive(std::size_t bytes) {
+        if (workers_) received_ += bytes;
         ++stats_.directReceiveCalls;
         stats_.directReceivedBytes += bytes;
     }
@@ -53,6 +58,13 @@ class MappedFileWindow {
  private:
     common::Status ensureMapped(std::uint64_t offset);
     void observeWindow() const;
+    common::Status prepare(std::uint64_t offset, std::size_t count);
+    int drainPageJob(bool consume);
+    std::shared_ptr<PageWorkers> workers_;
+    std::shared_ptr<PageFile> pageFile_;
+    std::future<PageBatch> job_;
+    std::uint64_t rangeEnd_ = 0, readyEnd_ = 0, submittedEnd_ = 0, received_ = 0;
+    int socket_ = -1;
     int fd_;
     std::uint64_t fileSize_, base_ = 0;
     void* mapping_ = nullptr;

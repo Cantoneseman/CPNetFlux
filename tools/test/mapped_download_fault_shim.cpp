@@ -34,3 +34,26 @@ extern "C" void* mmap(void* address, std::size_t size, int protection, int flags
         offset == 64LL * 1024 * 1024 && ::ftruncate(fd, offset)) ::_exit(90);
     return mapped;
 }
+
+extern "C" int madvise(void* start, std::size_t length, int advice) noexcept {
+    using Function = int (*)(void*, std::size_t, int);
+    static const auto real = reinterpret_cast<Function>(::dlsym(RTLD_NEXT, "madvise"));
+#ifdef MADV_POPULATE_WRITE
+    if (advice == MADV_POPULATE_WRITE && std::getenv("CPNETFLUX_TEST_PAGE_FAILURE")) {
+        constexpr char marker[] = "cpnetflux-test: injected page ENOMEM\n";
+        (void)::write(STDERR_FILENO, marker, sizeof(marker) - 1);
+        errno = ENOMEM;
+        return -1;
+    }
+#endif
+    if (!real) { errno = ENOSYS; return -1; }
+    return real(start, length, advice);
+}
+
+extern "C" int cpnetflux_test_can_fault_pages() {
+#ifdef MADV_POPULATE_WRITE
+    return 1;
+#else
+    return 0;
+#endif
+}

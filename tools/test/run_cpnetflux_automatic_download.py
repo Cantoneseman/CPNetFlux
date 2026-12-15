@@ -1,5 +1,6 @@
 """Exercise unconfigured V3 downloads, mapping failure and safe recovery."""
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -69,6 +70,41 @@ def main():
                     assert sum(x["mapped_write"]["direct_received_bytes"] for x in chunks) == original.stat().st_size
                 else:
                     assert len(chunks) == 1 and chunks[0]["receiver_payload_execution"] == "queued", original
+            # Fault a fresh download before the first prepared page can be consumed.
+            trial = command.copy()
+            dest = root / "prepare"
+            trial[trial.index("--dest-dir") + 1] = dest
+            adaptive = env | {"CPNETFLUX_TMPFS_PREPARE": "adaptive"}
+            fault = adaptive | {"LD_PRELOAD": str(args.fault_library.resolve()),
+                                "CPNETFLUX_TEST_PAGE_FAILURE": "1"}
+            modes = ["2", "adaptive"]
+            if ctypes.CDLL(str(args.fault_library.resolve())).cpnetflux_test_can_fault_pages():
+                failed = subprocess.run(trial, env=fault, capture_output=True, timeout=25)
+                assert failed.returncode > 0 and b"injected page ENOMEM" in failed.stderr, failed.stderr
+                assert not (dest / "a").exists() and not (dest / "b").exists()
+                modes.insert(0, "resume")
+            for mode in modes:
+                child = adaptive if mode == "resume" else env | {"CPNETFLUX_TMPFS_PREPARE": mode}
+                result = subprocess.run(trial + (["--resume"] if mode == "resume" else []),
+                                        env=child, capture_output=True, timeout=25)
+                assert result.returncode == 0, result.stderr
+                times = json.loads(summary.read_text())["file_timings"]
+                for original in source.iterdir():
+                    assert file_sha256(original) == file_sha256(dest / original.name)
+                    if original.name not in ("a", "b"):
+                        continue
+                    mapped = [x["mapped_write"] for x in times if x["relative_path"] == original.name]
+                    assert mapped and all(x["active_mapped_bytes"] == 0 for x in mapped)
+                    pages = [x["page_preparation"] for x in mapped]
+                    if mode == "resume":
+                        assert not any(x["batches"] for x in pages), pages
+                    elif not any(x["failures"] for x in pages):
+                        assert sum(x["bytes"] for x in pages) == original.stat().st_size, pages
+                        assert 0 < max(x["peak"] for x in pages) <= (2 if mode == "2" else 8)
+                    else:
+                        # Old kernels may reject MADV_POPULATE_WRITE on this filesystem.
+                        assert all(x["failures"] == x["batches"] == 1 for x in pages), pages
+                shutil.rmtree(dest)
             # Exercise the actual filesystem hash, below the chunk-reuse threshold.
             names = {"a/x": b"nested", "a-.bin": b"prefix", "empty": b"", "space name": b"data"}
             for name, payload in names.items():

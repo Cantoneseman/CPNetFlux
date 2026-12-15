@@ -163,9 +163,73 @@ void MappedFileWindow::observeWindow() const {
 
 MappedFileWindow::~MappedFileWindow() { (void)close(); }
 
+void MappedFileWindow::prepareAhead(std::shared_ptr<PageWorkers> workers,
+                                    std::shared_ptr<PageFile> file,
+                                    std::uint64_t rangeEnd, int socket) {
+    workers_ = std::move(workers);
+    pageFile_ = std::move(file);
+    rangeEnd_ = std::min(rangeEnd, fileSize_);
+    socket_ = socket;
+}
+
+int MappedFileWindow::drainPageJob(bool consume) {
+    if (!job_.valid()) return 0;
+    using namespace std::chrono;
+    auto& pages = stats_.pages;
+    const auto start = steady_clock::now();
+    if (job_.wait_for(seconds(0)) != std::future_status::ready) ++pages.waits;
+    const auto result = job_.get();
+    const double wait = duration<double>(steady_clock::now() - start).count();
+    pages.waitSeconds += wait;
+    pages.prepareSeconds += result.seconds;
+    pages.cpuSeconds += result.cpuSeconds;
+    pages.peak = std::max(pages.peak, result.peak);
+    ++pages.batches;
+    if (result.error) {
+        ++pages.failures;
+        return result.error;
+    }
+    pages.bytes += result.length;
+    pages.node0 += result.node == 0;
+    pages.node1 += result.node == 1;
+    readyEnd_ = submittedEnd_;
+    if (consume) workers_->observe(*pageFile_, received_, wait, socket_, pages);
+    received_ = 0;
+    return 0;
+}
+
+common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count) {
+    if (offset >= rangeEnd_ || count > rangeEnd_ - offset)
+        return common::Status::invalidArgument("tmpfs preparation outside range");
+    const auto end = std::min(rangeEnd_, base_ + stats_.activeMappedBytes);
+    auto schedule = [&](std::uint64_t begin) {
+        const auto length = std::min<std::uint64_t>(end - begin, PageWorkers::kBatch);
+        job_ = workers_->schedule(pageFile_, static_cast<std::uint8_t*>(mapping_) + (begin - base_), length);
+        submittedEnd_ = begin + length;
+    };
+    // Sequential, fresh ranges only. The next batch is prepared while the
+    // current one is receiving DATA, with no second mapping or payload copy.
+    while (offset + count > readyEnd_) {
+        if (!job_.valid()) schedule(std::max(readyEnd_, offset));
+        if (const int error = drainPageJob(true)) {
+            if (error == ENOTSUP || error == EINVAL || error == ENOSYS) {
+                workers_.reset();  // unchanged direct receive on unsupported kernels
+                return common::Status::ok();
+            }
+            return common::Status::systemError("tmpfs page preparation", error);
+        }
+    }
+    if (!job_.valid() && readyEnd_ < end) schedule(readyEnd_);
+    return common::Status::ok();
+}
+
 common::Status MappedFileWindow::close() {
 #ifdef __linux__
     if (mapped_) {
+        // The worker borrows this mapping. Even a failed/abandoned frame must
+        // drain its job before unmap, lease replacement or descriptor release.
+        (void)drainPageJob(false);
+        readyEnd_ = submittedEnd_ = 0;
         if (diagnoseWindows_) {
             const auto saved = errno;
             observeWindow();
@@ -276,6 +340,10 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
     const auto status = ensureMapped(offset);
     if (!status.isOk()) return status;
     const auto count = std::min<std::uint64_t>(requested, stats_.activeMappedBytes - (offset - base_));
+    if (workers_ && count == requested && offset + count > readyEnd_) {
+        const auto prepared = prepare(offset, count);
+        if (!prepared.isOk()) return prepared;
+    }
     return std::span<std::uint8_t>(static_cast<std::uint8_t*>(mapping_) + (offset - base_), count);
 }
 

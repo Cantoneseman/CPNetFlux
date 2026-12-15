@@ -294,3 +294,83 @@ TEST(MappedCollapseDiagnosticTest, ExplicitAlignmentStaysBoundedAcrossWindows) {
     EXPECT_EQ(writer.stats().mapCalls,writer.stats().unmapCalls);
     EXPECT_EQ(writer.stats().writeCalls+writer.stats().writtenBytes,0U);
 }
+
+TEST(TmpfsPagePipeline, ParsesOnlySupportedLimits) {
+    using cpnetflux::storage::PageWorkers;
+    EXPECT_TRUE(PageWorkers::parseLimit("adaptive").isOk());
+    EXPECT_EQ(PageWorkers::parseLimit("adaptive").value(), 0U);
+    EXPECT_EQ(PageWorkers::parseLimit("1").value(), 1U);
+    EXPECT_EQ(PageWorkers::parseLimit("8").value(), 8U);
+    for (auto value : {"", "0", "9", "-1", "2x", "4 "}) {
+        EXPECT_FALSE(PageWorkers::parseLimit(value).isOk());
+    }
+}
+
+TEST(TmpfsPagePipeline, AdaptiveProbesRollbackAndStayBounded) {
+    using cpnetflux::storage::PageConcurrency;
+    PageConcurrency limit(0);
+    limit.update(100, false, true);
+    EXPECT_EQ(limit.limit(), 4U);
+    limit.update(100, true, true);
+    EXPECT_EQ(limit.limit(), 5U);
+    limit.update(90, true, true);
+    EXPECT_EQ(limit.limit(), 4U);
+    for (int i = 0; i < 3; ++i) limit.update(110, true, true);
+    EXPECT_EQ(limit.limit(), 4U);
+    double rate = 110;
+    for (int i = 0; i < 12; ++i) limit.update(rate *= 1.1, true, true);
+    EXPECT_EQ(limit.limit(), 8U);
+    for (int i = 0; i < 14; ++i) limit.update(rate *= 1.1, false, false);
+    EXPECT_EQ(limit.limit(), 2U);
+    PageConcurrency fixed(2);
+    for (int i = 0; i < 12; ++i) fixed.update(rate *= 1.1, true, true);
+    EXPECT_EQ(fixed.limit(), 2U);
+}
+
+TEST(TmpfsPagePipeline, LookaheadNeverWritesDataOrCertifiesItAndDrainsBeforeUnmap) {
+    using namespace cpnetflux::storage;
+    auto workers = std::make_shared<PageWorkers>();
+    auto file = std::make_shared<PageFile>(1);
+    WindowFile temp;
+    constexpr auto batch = PageWorkers::kBatch;
+    constexpr auto end = 2 * batch + 123;
+    ASSERT_TRUE(temp.file.resize(end).isOk());
+    const std::uint8_t marker = 0xb7;
+    ASSERT_EQ(::pwrite(temp.file.fd(), &marker, 1, batch + 7), 1);
+    MappedFileWindow window(temp.file.fd(), end);
+    window.prepareAhead(workers, file, end, -1);
+    auto view = window.writableSpan(0, 256);
+    ASSERT_TRUE(view.isOk());
+    if (window.stats().pages.failures) GTEST_SKIP() << "MADV_POPULATE_WRITE unavailable";
+    ASSERT_EQ(window.stats().pages.bytes, batch);
+    EXPECT_TRUE(window.close().isOk());
+    EXPECT_EQ(window.stats().pages.bytes, 2 * batch);
+    EXPECT_EQ(window.stats().pages.peak, 1U);
+    EXPECT_EQ(window.stats().directReceivedBytes, 0U);
+    EXPECT_EQ(window.stats().writtenBytes, 0U);
+    EXPECT_EQ(window.stats().activeMappedBytes, 0U);
+    std::uint8_t actual = 0;
+    ASSERT_EQ(::pread(temp.file.fd(), &actual, 1, batch + 7), 1);
+    EXPECT_EQ(actual, marker);
+    EXPECT_TRUE(window.close().isOk());
+}
+
+TEST(TmpfsPagePipeline, RangeTailAndWindowTransitionStayWithinTheLease) {
+    using namespace cpnetflux::storage;
+    constexpr auto edge = MappedFileWindow::kWindowBytes;
+    constexpr auto end = edge + 31;
+    WindowFile temp;
+    ASSERT_TRUE(temp.file.resize(end + 8192).isOk());
+    MappedFileWindow window(temp.file.fd(), end + 8192);
+    window.prepareAhead(std::make_shared<PageWorkers>(), std::make_shared<PageFile>(2), end, -1);
+    ASSERT_TRUE(window.writableSpan(edge - 4096, 4096).isOk());
+    if (window.stats().pages.failures) GTEST_SKIP() << "MADV_POPULATE_WRITE unavailable";
+    ASSERT_TRUE(window.writableSpan(edge, 31).isOk());
+    EXPECT_FALSE(window.writableSpan(end, 1).isOk());
+    EXPECT_TRUE(window.close().isOk());
+    EXPECT_EQ(window.stats().pages.bytes, 4096 + 31);
+    EXPECT_EQ(window.stats().pages.batches, 2U);
+    EXPECT_EQ(window.stats().pages.failures, 0U);
+    EXPECT_EQ(window.stats().mapCalls, window.stats().unmapCalls);
+    EXPECT_EQ(window.stats().peakMappedBytes, edge);
+}
