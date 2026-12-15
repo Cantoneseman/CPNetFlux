@@ -3619,7 +3619,10 @@ common::Status configureExperimentalDownloadWrite(config::TreeTransferOptions& o
         options.dataTlsMode == DataTlsMode::Off &&
         (setting("CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES", "1048576-eight-lane", true) ||
          setting("CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES", "2097152-eight-lane", true));
-    if ((!mappedEightLanes && options.connections != 4) ||
+    const bool mappedTenLanes = options.connections == 10 &&
+        options.rangeCheckpointBatchChunks == 256 && options.dataTlsMode == DataTlsMode::Off &&
+        setting("CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES", "1048576-ten-lane", true);
+    if ((!mappedEightLanes && !mappedTenLanes && options.connections != 4) ||
         options.fileParallelism != options.connections || options.linkSetLinks != 1 ||
         options.controlReuseMode != config::ControlReuseMode::Worker || !options.reuseDataSession ||
         options.dataTransport != DataTransport::Tcp ||

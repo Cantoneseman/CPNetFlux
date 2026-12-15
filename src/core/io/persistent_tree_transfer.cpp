@@ -978,6 +978,7 @@ class FileTransaction {
         return Status::ok();
     }
     bool hasPendingRangeCheckpoint() const { return pendingRangeChunks_ != 0; }
+    bool startedRangeBatch() const { return pendingRangeChunks_ == 1; }
     Clock::time_point rangeCheckpointDeadline() const {
         return oldestRangeChunk_ + std::chrono::milliseconds(100);
     }
@@ -1461,6 +1462,10 @@ class RangeFileCoordinator {
     static void scheduleCheckpoint(const std::shared_ptr<Entry>& entry) {
         auto queue = entry->checkpointQueue.lock();
         if (!queue) return; // batch=1 needs no thread
+        // Deadline is anchored to the first dirty chunk. Later records in
+        // this batch must neither wake the timer thread nor move its deadline.
+        if (entry->transaction->hasPendingRangeCheckpoint() &&
+            !entry->transaction->startedRangeBatch()) return;
         const auto epoch = ++entry->checkpointEpoch;
         if (!entry->transaction->hasPendingRangeCheckpoint()) { queue->cancel(entry.get()); return; }
         std::weak_ptr<Entry> weakEntry = entry;
@@ -1649,17 +1654,20 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     // SO_MAX_PACING_RATE alone, with no userspace wakeup on each DATA frame.
     const bool socketOnlyEight = kernelPacing == "eight-1200000000" ||
         kernelPacing == "eight-1400000000" || kernelPacing == "eight-1470000000";
+    const bool socketOnlyTen = kernelPacing == "ten-1000000000" || kernelPacing == "ten-1200000000";
+    if (socketOnlyTen && (channelCount != 10 || paced))
+        return Status::invalidArgument("ten-lane socket pacing requires ten lanes and no application pacer");
     if (socketOnlyEight && (channelCount != 8 || paced))
         return Status::invalidArgument("eight-lane socket pacing requires eight lanes and no application pacer");
     const bool layeredKernelPacing = kernelPacing == "layered-2000000000" ||
                                       tlsKernelPacing || eightLaneKernelPacing;
-    if (kernelPacing != "off" && kernelPacing != "2000000000" && !layeredKernelPacing && !socketOnlyEight)
+    if (kernelPacing != "off" && kernelPacing != "2000000000" && !layeredKernelPacing && !socketOnlyEight && !socketOnlyTen)
         return Status::invalidArgument("invalid TCP kernel pacing profile");
     if (eightLaneKernelPacing != eightLanePacing || (raisedEightLanePacing && !lowerEightLaneCeiling))
         return Status::invalidArgument("eight paced lanes require the eight-lane TCP socket ceiling");
     const bool kernelPaced = kernelPacing != "off";
     if (kernelPaced && (paced != layeredKernelPacing || (layeredKernelPacing && taskPaced) ||
-        (channelCount > 4 && !eightLaneKernelPacing && !socketOnlyEight) || (tlsKernelPacing && channelCount != 4) ||
+        (channelCount > 4 && !eightLaneKernelPacing && !socketOnlyEight && !socketOnlyTen) || (tlsKernelPacing && channelCount != 4) ||
         socket->tlsEnabled() != tlsKernelPacing || socket->transport() != DataTransport::Tcp ||
         (transferOptions && transferOptions->hotPathCompression.enabled)))
         return Status::invalidArgument("kernel pacing requires uncompressed V3 TCP DATA, matching application pacing, and at most four lanes outside the eight-lane plaintext profile");
@@ -1673,6 +1681,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         return Status::invalidArgument("sender timer compensation requires four or eight layered plain TCP lanes");
     auto kernelCeiling = eightLaneKernelPacing ? 1000000000ULL : 2000000000ULL;
     if (lowerEightLaneCeiling) kernelCeiling = 850000000ULL;
+    if (socketOnlyTen) kernelCeiling = kernelPacing == "ten-1000000000" ? 1000000000ULL : 1200000000ULL;
     if (socketOnlyEight) {
         kernelCeiling = kernelPacing == "eight-1200000000" ? 1200000000ULL :
                         kernelPacing == "eight-1400000000" ? 1400000000ULL : 1470000000ULL;
@@ -2621,9 +2630,11 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     const std::string_view receiveBufferMode = receiveBuffer ? receiveBuffer : "off";
     const bool largeReceiveBuffer = receiveBufferMode == "2097152-eight-lane";
     const bool eightLaneBuffer = largeReceiveBuffer || receiveBufferMode == "1048576-eight-lane";
-    if (receiveBufferMode != "off" && receiveBufferMode != "1048576" && !eightLaneBuffer)
+    const bool tenLaneBuffer = receiveBufferMode == "1048576-ten-lane";
+    if (receiveBufferMode != "off" && receiveBufferMode != "1048576" && !eightLaneBuffer && !tenLaneBuffer)
         return Status::invalidArgument("unsupported TCP receive buffer profile");
-    if (eightLaneBuffer ? channelCount != 8 || socket->tlsEnabled()
+    if (tenLaneBuffer ? channelCount != 10 || socket->tlsEnabled()
+        : eightLaneBuffer ? channelCount != 8 || socket->tlsEnabled()
                         : receiveBufferMode != "off" && channelCount > 4)
         return Status::invalidArgument("bounded TCP receive buffer lane count or TLS mode mismatch");
     const std::uint32_t receiveBufferBytes = largeReceiveBuffer ? 2097152 :
@@ -2662,7 +2673,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     if (context->policy.experimentalMappedDownload) {
         const auto& options = context->policy.options;
         const auto* direct = std::getenv("CPNETFLUX_RANGE_DIRECT_WRITE");
-        if (!download || (channelCount != 4 && !eightLaneBuffer) || socket->transport() != DataTransport::Tcp ||
+        if (!download || (channelCount != 4 && !eightLaneBuffer && !tenLaneBuffer) ||
+            (tenLaneBuffer && context->policy.rangeCheckpointBatchChunks != 256) ||
+            socket->transport() != DataTransport::Tcp ||
             !receiverInline.value() || receiverWriteBatch.value() != 1 ||
             stages->readConcurrency || stages->writeConcurrency || stages->writerPool ||
             options.fileIo.backend != storage::FileIoBackendKind::Posix ||

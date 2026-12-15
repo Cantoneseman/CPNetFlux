@@ -107,6 +107,14 @@ TEST(RangeCheckpointBatchTest, ThresholdAndIdleTimerCoverUploadAndDownload) {
         EXPECT_FALSE(r.result.isOk());
     }
 }
+TEST(RangeCheckpointBatchTest, TimerCoversLaterRecordsInLargeBatchAndRearms) {
+    Receiver receiver(256, true);
+    ASSERT_TRUE(receiver.begin());
+    for (unsigned n : {0, 3}) {
+        for (unsigned i = n; i < n + 3; ++i) ASSERT_TRUE(receiver.chunk(i));
+        ASSERT_TRUE(until([&] { return snapshot(receiver.root.path, true).first == n + 3; }));
+    }
+}
 TEST(RangeCheckpointBatchTest, DisconnectFlushesEvenWhileContextRemainsAlive) {
     for (const bool download : {false,true}) {
         Receiver r(16,download); ASSERT_TRUE(r.begin()); ASSERT_TRUE(r.chunk(0));

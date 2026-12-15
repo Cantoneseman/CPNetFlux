@@ -1520,6 +1520,17 @@ TEST(FramedDataSocketTest, EightLaneSocketCeilingsReadBackAndRejectOtherLaneCoun
         EXPECT_EQ(socketPacingLimit(socket.fd()), initial);
     }
 }
+TEST(FramedDataSocketTest, TenLaneSocketOnlyProfileRejectsEightLanes) {
+    using namespace cpnetflux::core::io;
+    KernelPacingSetting setting("ten-1200000000");
+    auto socket = kernelTestSocket();
+    ASSERT_TRUE(socket.configureDataFrameBytes(262144).isOk());
+    const auto initial = socketPacingLimit(socket.fd());
+    PersistentTreeStats stats;
+    const auto status = sendPersistentTree(&socket, "/tmp", {}, &stats, {}, 1, 0, 8);
+    EXPECT_EQ(status.code(), StatusCode::InvalidArgument);
+    EXPECT_EQ(socketPacingLimit(socket.fd()), initial);
+}
 TEST(FramedDataSocketTest, KernelPacingRejectsNonTcpSocket) {
     SocketPair pair;
     ASSERT_TRUE(pair.sender.configureDataFrameBytes(262144).isOk());
