@@ -1659,7 +1659,14 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
     std::uint32_t channelIndex, std::uint32_t channelCount, DynamicFileQueue* ready,
     const config::FileTransferOptions* transferOptions, bool continueAfterFileFailure,
     std::uint32_t maxRetries, const PersistentTransferLimits& limits,
-    const PersistentDirectoryTransfer* directories, const PersistentFileSource& onlineFiles) {
+    const PersistentDirectoryTransfer* directories, const PersistentFileSource& onlineFiles,
+    const PersistentMemorySource* memory) {
+    if (memory && (!ready || onlineFiles || !files.empty() || directories ||
+        memory->file.totalSize != memory->bytes.size() ||
+        memory->file.checksumAlgorithm != checksum::ChecksumAlgorithm::Crc32c ||
+        (transferOptions && (transferOptions->hotPathCompression.enabled ||
+                             transferOptions->hasCorruptChunk || !transferOptions->path.empty()))))
+        return Status::invalidArgument("invalid immutable V3 memory source");
     if (onlineFiles && (!ready || channelCount != 1 || !files.empty()))
         return Status::invalidArgument("online V3 source requires a single lane with work leases");
     if (!stats) return Status::invalidArgument("missing persistent stats");
@@ -2022,13 +2029,22 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         const auto fileStarted = Clock::now();
         status = tree::validateTreeRelativePath(id.relativePath);
         if (!status.isOk()) { failWriter(status); break; }
-        const auto sourcePath = transferOptions && !transferOptions->path.empty()
-            ? transferOptions->path : (fs::path(root)/id.relativePath).string();
-        UniqueFd fd(::open(sourcePath.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-        if (!fd.isValid()) { failWriter(Status::runtimeError("open persistent source failed")); break; }
+        UniqueFd fd;
         struct stat before{};
-        if (::fstat(fd.get(), &before) != 0 || !sourceMatches(before, id)) {
-            failWriter(Status::runtimeError("persistent source changed before transfer")); break;
+        if (memory) {
+            auto base = id;
+            base.rangeId = base.rangeOffset = base.rangeLength = base.rangeCount = base.attempt = 0;
+            if (!samePersistentIdentity(base, memory->file)) {
+                failWriter(Status::invalidArgument("V3 memory source identity mismatch")); break;
+            }
+        } else {
+            const auto sourcePath = transferOptions && !transferOptions->path.empty()
+                ? transferOptions->path : (fs::path(root)/id.relativePath).string();
+            fd.reset(::open(sourcePath.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+            if (!fd.isValid()) { failWriter(Status::runtimeError("open persistent source failed")); break; }
+            if (::fstat(fd.get(), &before) != 0 || !sourceMatches(before, id)) {
+                failWriter(Status::runtimeError("persistent source changed before transfer")); break;
+            }
         }
         storage::PosixFile file(std::move(fd));
         const auto manifestStarted = Clock::now();
@@ -2086,8 +2102,10 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         storage::FileIoContext ioContext(options.fileIo);
         auto available = ioContext.validateAvailable();
         if (!available.isOk()) { failWriter(available); break; }
-        auto advice = storage::applyFileIoAdvice(file,options.fileIo.advice,0,id.totalSize);
-        if (!advice.isOk()) { failWriter(advice); break; }
+        if (!memory) {
+            auto advice = storage::applyFileIoAdvice(file,options.fileIo.advice,0,id.totalSize);
+            if (!advice.isOk()) { failWriter(advice); break; }
+        }
         checksum::ChecksumComputer checksumComputer(id.checksumAlgorithm,options.checksumBackend);
         const auto& hotCompression = options.hotPathCompression;
         const bool compressBlocks = hotCompression.enabled && hotCompression.candidate &&
@@ -2146,7 +2164,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         auto& senderCpu = timing.senderCpuObservation;
         const auto* senderProfile = std::getenv("CPNETFLUX_SENDER_PROFILE");
         senderCpu.enabled = timing.rangeObservationEnabled && senderProfile && std::string_view(senderProfile) == "1";
-        timing.senderInlinePayload = senderInline.value() ||
+        timing.senderInlinePayload = memory || senderInline.value() ||
             (id.rangeId && channelCount >= 4 && pipelineChunkBytes == 262144 &&
              socket->transport() == DataTransport::Tcp && !socket->tlsEnabled() &&
              !hotCompression.enabled && !std::getenv("CPNETFLUX_SENDER_PAYLOAD_EXECUTION"));
@@ -2179,29 +2197,39 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                     id.chunkSize - offset % id.chunkSize)));
             if (options.maxChunks && producedBytes >= options.maxChunks * id.chunkSize)
                 return Status::runtimeError("transfer interrupted by max-chunks");
-            if (producerBuffer.capacity() < pipelineChunkBytes) {
-                producerBuffer.reserve(pipelineChunkBytes);
-                ++bufferAllocations;
-                allocatedCapacityBytes += producerBuffer.capacity();
+            StageGate::Permit readPermit;
+            const std::uint8_t* input;
+            if (memory) {
+                if (offset > memory->bytes.size() || length > memory->bytes.size() - offset)
+                    return Status::invalidArgument("V3 source span outside memory");
+                input = memory->bytes.data() + offset;
             } else {
-                ++bufferReuses;
+                if (producerBuffer.capacity() < pipelineChunkBytes) {
+                    producerBuffer.reserve(pipelineChunkBytes);
+                    ++bufferAllocations;
+                    allocatedCapacityBytes += producerBuffer.capacity();
+                } else {
+                    ++bufferReuses;
+                }
+                producerBuffer.resize(length);
+                auto acquired = stages->reads.acquire(&timing.stageReadWaitSeconds, limits.taskDeadline);
+                if (!acquired.isOk()) return acquired.status();
+                readPermit = std::move(acquired.value());
+                ++timing.stageReadCalls;
+                const auto reading = Clock::now();
+                OptionalThreadCpuTimer readCpu(senderCpu.enabled ? &senderCpu.readCpuSeconds : nullptr);
+                auto read = storage::readAtAll(file, offset, producerBuffer.data(), length,
+                    ioContext, &stats->fileIoStats);
+                readCpu.stop();
+                if (senderCpu.enabled) { ++senderCpu.readCalls; senderCpu.readBytes += length; }
+                producerReadSeconds += secondsSince(reading);
+                if (!read.isOk()) return read;
+                input = producerBuffer.data();
             }
-            producerBuffer.resize(length);
-            auto readPermit = stages->reads.acquire(&timing.stageReadWaitSeconds, limits.taskDeadline);
-            if (!readPermit.isOk()) return readPermit.status();
-            ++timing.stageReadCalls;
-            const auto reading = Clock::now();
-            OptionalThreadCpuTimer readCpu(senderCpu.enabled ? &senderCpu.readCpuSeconds : nullptr);
-            auto read = storage::readAtAll(file, offset, producerBuffer.data(), length,
-                ioContext, &stats->fileIoStats);
-            readCpu.stop();
-            if (senderCpu.enabled) { ++senderCpu.readCalls; senderCpu.readBytes += length; }
-            producerReadSeconds += secondsSince(reading);
-            if (!read.isOk()) return read;
             const auto checksumStarted = Clock::now();
             OptionalThreadCpuTimer checksumCpu(senderCpu.enabled ? &senderCpu.checksumCpuSeconds : nullptr);
             checksum::ChecksumComputer frameChecksum(id.checksumAlgorithm, options.checksumBackend);
-            frameChecksum.update(producerBuffer.data(), length);
+            frameChecksum.update(input, length);
             const auto verifiedChecksum = frameChecksum.finalize();
             if (!checksumComputer.combine(verifiedChecksum, length))
                 return Status::invalidArgument("persistent DATA checksum algorithm mismatch");
@@ -2216,6 +2244,7 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
             prepared.offset = offset;
             prepared.chunkIndex = chunkIndex;
             prepared.frameChecksum = verifiedChecksum.value;
+            prepared.logicalBytes = length;
             prepared.bytes = std::move(producerBuffer);
             std::optional<protocol::CompressionCodec> codec;
             if (compressBlocks && !plainFile)
@@ -2311,8 +2340,8 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
             const auto& raw = compressedPayload ? compressedPayload->rawBytes() : prepared.bytes;
             std::vector<std::uint8_t> emptyCompressed;
             auto& compressed = compressedPayload ? compressedPayload->compressedBytes() : emptyCompressed;
-            const auto length = raw.size();
-            const auto* bytes = raw.data();
+            const auto length = memory ? prepared.logicalBytes : raw.size();
+            const auto* bytes = memory ? memory->bytes.data() + offset : raw.data();
             std::size_t wireLength = length;
             std::uint16_t flags = 0;
             auto& runtime = stats->runtime;
@@ -2497,13 +2526,13 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         // Bytes not sent because a write failed are not verified/skipped bytes.
         stats->skippedBytes += expectedBytes - requestedBytes;
         struct stat after{};
-        if (!writeFailed && (::fstat(file.fd(), &after) != 0 || !sourceMatches(after, id) ||
+        if (!memory && !writeFailed && (::fstat(file.fd(), &after) != 0 || !sourceMatches(after, id) ||
             before.st_mtim.tv_nsec != after.st_mtim.tv_nsec || before.st_ctim.tv_sec != after.st_ctim.tv_sec ||
             before.st_ctim.tv_nsec != after.st_ctim.tv_nsec)) {
             status = Status::runtimeError("persistent source changed during transfer");
             writeFailed = true;
         }
-        if (!writeFailed && stats) {
+        if (!memory && !writeFailed && stats) {
             const auto toNanoseconds = [](std::int64_t seconds, long nanoseconds) {
                 return seconds * 1'000'000'000LL + nanoseconds;
             };

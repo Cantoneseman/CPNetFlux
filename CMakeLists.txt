@@ -397,6 +397,11 @@ add_executable(cpnetflux-tcp-frame-bench tools/perf/tcp_frame_bench.cpp)
 target_link_libraries(cpnetflux-tcp-frame-bench PRIVATE CPNetFlux::core)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(CPNETFLUX_HAS_TLS)
+        # OpenSSL supplies the independent SHA-256, the measured transport is plain TCP.
+        add_executable(cpnetflux-v3-memory-bench tools/perf/cpnetflux_v3_memory_bench.cpp)
+        target_link_libraries(cpnetflux-v3-memory-bench PRIVATE CPNetFlux::core OpenSSL::Crypto)
+    endif()
     add_executable(cpnetflux-private-tmpfs-launcher tools/perf/private_tmpfs_launcher.cpp)
     target_compile_definitions(cpnetflux-private-tmpfs-launcher PRIVATE CPNETFLUX_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     add_executable(cpnetflux-offset-write-bench tools/perf/offset_write_bench.cpp)
@@ -540,6 +545,12 @@ if(CPNETFLUX_BUILD_TESTS)
             --build-dir ${CMAKE_BINARY_DIR})
     set_tests_properties(cpnetflux_checksum_combine_bench_smoke PROPERTIES TIMEOUT 60)
 
+    if(TARGET cpnetflux-v3-memory-bench)
+        add_test(NAME cpnetflux_v3_memory_smoke
+            COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/test/run_cpnetflux_v3_memory.py
+                $<TARGET_FILE:cpnetflux-v3-memory-bench>)
+        set_tests_properties(cpnetflux_v3_memory_smoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+    endif()
     add_test(NAME cpnetflux_tcp_frame_bench_smoke
         COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/test/run_cpnetflux_tcp_frame_bench_smoke.py
             --build-dir ${CMAKE_BINARY_DIR})

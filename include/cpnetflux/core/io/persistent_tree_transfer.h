@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <span>
 #include "cpnetflux/checkpoint/manifest_save_stats.h"
 #include "cpnetflux/core/session/verified_chunk_record_stats.h"
 #include "cpnetflux/config/file_transfer_options.h"
@@ -209,6 +210,13 @@ void interleaveDownloadRanges(std::vector<PersistentFileIdentity>& work, std::ui
 // Called by the writer after a data credit becomes available. Empty means explicit end.
 using PersistentFileSource = std::function<common::Result<std::optional<PersistentFileIdentity>>()>;
 
+// Optional immutable source for one in-memory object. All ranges must
+// match its base identity. The caller owns the bytes until every lane returns.
+struct PersistentMemorySource {
+    PersistentFileIdentity file;
+    std::span<const std::uint8_t> bytes;
+};
+
 [[nodiscard]] common::Status sendPersistentTree(FramedDataSocket* socket,
     const std::string& root, const std::vector<PersistentFileIdentity>& files,
     PersistentTreeStats* stats, const PersistentFileCallback& callback = {},
@@ -218,7 +226,7 @@ using PersistentFileSource = std::function<common::Result<std::optional<Persiste
     bool continueAfterFileFailure = false, std::uint32_t maxRetries = 3,
     const PersistentTransferLimits& limits = {},
     const PersistentDirectoryTransfer* directories = nullptr,
-    const PersistentFileSource& onlineFiles = {});
+    const PersistentFileSource& onlineFiles = {}, const PersistentMemorySource* memory = nullptr);
 [[nodiscard]] common::Status receivePersistentTree(FramedDataSocket* socket,
     const std::string& root, bool download, const std::string& remoteRoot,
     PersistentTreeStats* stats, const PersistentFileCallback& callback = {},
