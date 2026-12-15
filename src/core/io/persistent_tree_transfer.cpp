@@ -618,9 +618,13 @@ class FileTransaction {
             session_ = std::move(created.value());
         }
         const auto* encodingCache = std::getenv("CPNETFLUX_EXPERIMENTAL_RANGE_CHECKPOINT_ENCODING_CACHE");
-        if (download && policy_.experimentalMappedDownload && id.totalSize == 8ULL * 1024 * 1024 * 1024 &&
-            id.chunkSize == 1024 * 1024 && id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
-            encodingCache && std::string_view(encodingCache) == "1") {
+        // Cache only large, batched downloads. Each entry is revalidated before reuse.
+        const bool automaticCache = policy_.automaticTcpDownload && policy_.rangeCheckpointBatchChunks > 1 &&
+            id.totalSize >= (512ULL << 20) && id.chunkSize == (1U << 20);
+        const bool diagnosticCache = policy_.experimentalMappedDownload && id.totalSize == (8ULL << 30) &&
+            id.chunkSize == (1U << 20) && encodingCache && std::string_view(encodingCache) == "1";
+        if (download && id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
+            (automaticCache || diagnosticCache)) {
             std::get<session::DownloadSession>(session_).enableRecordEncodingCache();
         }
         ScopedManifestObservation observing(session_, observation, wholeObservation());
@@ -824,6 +828,8 @@ class FileTransaction {
             context_->publishedFiles.push_back(std::move(snapshot));
         }
         active_ = false;
+        // Release per-file encoding scratch as soon as the manifest is committed.
+        if (download_) std::get<session::DownloadSession>(session_).releaseRecordEncodingCache();
         // The batch context retains committed transactions for its final audit,
         // but their output handles are no longer needed. The audit reopens the
         // published path on demand through verifyPublished().

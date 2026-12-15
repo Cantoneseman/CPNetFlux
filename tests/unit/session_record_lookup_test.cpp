@@ -73,6 +73,31 @@ TYPED_TEST(SessionRecordLookupTest, OrderedAppendAvoidsScanningPriorRecordsAcros
     EXPECT_LE(observed.candidateRecordsExamined, count * 2);
 }
 
+using StripedDownloadTest = SessionRecordLookupTest<session::DownloadSession>;
+
+TEST_F(StripedDownloadTest, FreshIdsWithInterleavedOffsetsAvoidQuadraticLookup) {
+    constexpr std::uint64_t count = 8192;
+    auto created = create(checksum::ChecksumAlgorithm::Crc32c, count * 4);
+    ASSERT_TRUE(created.isOk());
+    auto& rx = created.value();
+    rx.enableRecordEncodingCache();
+    session::VerifiedChunkRecordStats observed;
+    rx.setRecordStats(&observed);
+    for (std::uint64_t i = 0; i < count; ++i) {
+        const auto offset = ((i % 8) * (count / 8) + i / 8) * 4;
+        ASSERT_TRUE(rx.recordVerifiedChunk(rx.nextVerifiedChunkId(), offset, 4, crc(i)).isOk());
+        if (i % 256 == 255) ASSERT_TRUE(rx.save().isOk());
+    }
+    EXPECT_EQ(observed.candidateRecordsExamined, 0U);
+    EXPECT_TRUE(rx.missingRanges().empty());
+    EXPECT_FALSE(rx.recordVerifiedChunk(count, 4, 4, crc(8)).isOk());
+    auto loaded = resume(checksum::ChecksumAlgorithm::Crc32c, count * 4);
+    ASSERT_TRUE(loaded.isOk());
+    EXPECT_TRUE(loaded.value().recordVerifiedChunk(8, 4, 4, crc(8)).isOk());
+    EXPECT_FALSE(loaded.value().recordVerifiedChunk(8, 4, 4, crc(9)).isOk());
+    EXPECT_EQ(loaded.value().bytesCompleted(), count * 4);
+}
+
 TYPED_TEST(SessionRecordLookupTest, OutOfOrderSaveAndResumePreserveIdentityConflicts) {
     auto created = this->create(checksum::ChecksumAlgorithm::Crc32c);
     ASSERT_TRUE(created.isOk());

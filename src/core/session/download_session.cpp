@@ -33,15 +33,17 @@ bool sameChecksum(const checksum::ChecksumValue& left,
     return left.algorithm == right.algorithm && left.value == right.value;
 }
 
-void sortVerifiedChunks(std::vector<checkpoint::ChunkChecksumRecord>* records) {
-    std::sort(records->begin(), records->end(),
-              [](const checkpoint::ChunkChecksumRecord& left,
-                 const checkpoint::ChunkChecksumRecord& right) {
-                  if (left.offset != right.offset) {
-                      return left.offset < right.offset;
-                  }
-                  return left.chunkId < right.chunkId;
-              });
+// Only the suffix appended since the last checkpoint can be out of order.
+void sortVerifiedChunks(std::vector<checkpoint::ChunkChecksumRecord>& records, std::size_t sorted) {
+    if (sorted == records.size()) return;
+    const auto middle = records.begin() + sorted;
+    const auto byOffset = [](const auto& a, const auto& b) {
+        return a.offset != b.offset ? a.offset < b.offset : a.chunkId < b.chunkId;
+    };
+    if (!std::is_sorted(middle, records.end(), byOffset))
+        std::sort(middle, records.end(), byOffset);
+    if (sorted && byOffset(*middle, *(middle - 1)))
+        std::inplace_merge(records.begin(), middle, records.end(), byOffset);
 }
 
 common::Status readChecksumForRecord(const storage::PosixFile& file,
@@ -190,7 +192,8 @@ common::Status DownloadSession::save() {
     manifest_.completedRanges = completed_.ranges();
     {
         checkpoint::OptionalManifestTimer sorting(recordStats_ ? &recordStats_->sortSeconds : nullptr);
-        sortVerifiedChunks(&manifest_.verifiedChunks);
+        sortVerifiedChunks(manifest_.verifiedChunks, sortedRecords_);
+        sortedRecords_ = manifest_.verifiedChunks.size();
     }
     metrics::ScopedPhaseTimer timer(phaseStats_, metrics::TransferPhase::ManifestFlush);
     const common::Status status = checkpoint::saveDownloadManifestAtomic(
@@ -219,7 +222,11 @@ common::Status DownloadSession::recordVerifiedChunk(std::uint64_t chunkId, std::
 
     checkpoint::OptionalManifestTimer lookup(recordStats_ ? &recordStats_->lookupSeconds : nullptr);
     if (recordStats_) ++recordStats_->lookupCalls;
-    if (!recordWatermark_.canSkipLookup(chunkId, offset, manifest_.checksumAlgorithm,
+    // A fresh ID cannot be an idempotent replay, even for a lower offset.
+    // RangeList::insert below still rejects all overlaps, including a reused offset.
+    const bool freshId = chunkId != UINT64_MAX && chunkId >=
+        recordWatermark_.nextChunkId(manifest_.verifiedChunks.empty());
+    if (!freshId && !recordWatermark_.canSkipLookup(chunkId, offset, manifest_.checksumAlgorithm,
                                        manifest_.verifiedChunks.empty())) {
         for (std::size_t index = 0; index < manifest_.verifiedChunks.size(); ++index) {
             const auto& record = manifest_.verifiedChunks[index];
@@ -297,6 +304,7 @@ common::Status DownloadSession::verifyTempChunks(const storage::PosixFile& tempF
     }
 
     manifest_.verifiedChunks = std::move(kept);
+    sortedRecords_ = 0;
     recordWatermark_.rebuild(manifest_.verifiedChunks);
     completed_ = std::move(verified);
     manifest_.completedRanges = completed_.ranges();

@@ -69,6 +69,7 @@ class DownloadSession {
     [[nodiscard]] const checkpoint::DownloadManifest& manifest() const noexcept;
     [[nodiscard]] const std::string& manifestPath() const noexcept;
     void setManifestSaveStats(checkpoint::ManifestSaveStats* stats) noexcept { manifestSaveStats_ = stats; }
+    void releaseRecordEncodingCache() { recordEncodingCache_.reset(); }
     void enableRecordEncodingCache() { recordEncodingCache_.emplace(); }
     void setRecordStats(VerifiedChunkRecordStats* stats) noexcept { recordStats_ = stats; }
     void setPhaseStats(metrics::TransferPhaseStats* phaseStats) noexcept;
@@ -76,6 +77,7 @@ class DownloadSession {
    private:
     checkpoint::DownloadManifest manifest_;
     chunk::RangeList completed_;
+    std::size_t sortedRecords_ = 0;
     VerifiedChunkAppendWatermark recordWatermark_;
     std::optional<checkpoint::DownloadManifestRecordCache> recordEncodingCache_;
     std::string manifestPath_;
