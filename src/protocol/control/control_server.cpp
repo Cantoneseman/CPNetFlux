@@ -1176,8 +1176,13 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
         }
         auto expanded = core::io::expandPersistentFileRanges(files, channels, rangesPerChannel);
         if (!expanded.isOk()) return expanded.status();
+        const bool interleave = !managedGrant && dataBytes == 262144 && channels > 1 &&
+            policyOptions.dataTransport == core::io::DataTransport::Tcp &&
+            policyOptions.dataTlsMode == core::io::DataTlsMode::Off && !compressionCodecs &&
+            files.size() > 1;
+        if (interleave) core::io::interleaveDownloadRanges(expanded.value(), channels);
         created->queue = std::make_unique<core::io::DynamicFileQueue>(
-            std::move(expanded.value()),channels,window,channels*window*2);
+            std::move(expanded.value()), channels, window, channels*window*2, interleave);
     }
     created->batch = std::make_shared<core::io::PersistentDirectoryBatch>(
         created->total, channels, managedGrant.has_value());

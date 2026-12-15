@@ -202,6 +202,10 @@ using PersistentFileCallback = std::function<common::Status(
     const std::vector<PersistentFileIdentity>& files, std::uint32_t channelCount,
     std::uint32_t rangesPerChannel = 2);
 
+// Input is grouped by file from expandPersistentFileRanges. Interleave at
+// most one channel group to bound simultaneously open transactions.
+void interleaveDownloadRanges(std::vector<PersistentFileIdentity>& work, std::uint32_t channels);
+
 // Called by the writer after a data credit becomes available. Empty means explicit end.
 using PersistentFileSource = std::function<common::Result<std::optional<PersistentFileIdentity>>()>;
 

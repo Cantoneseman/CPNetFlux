@@ -4,6 +4,18 @@
 
 本包是内部安装候选，尚未选择项目 LICENSE，不公开发布或宣称生产就绪。包含已整合的 V3 单文件/目录引擎、TLS/token 服务、Qt 桌面和本地 agent。桌面 API 3.0.0 的真实 adapter 当前支持通过 core tree client 执行 TLS/token 保护的真实目录上传/下载；单文件任务因 core file client 尚未提供统一 TLS/认证控制面，会明确返回 unsupported。只有显式 --demo 才模拟任务，demo 数据是合成状态，不能用于双机传输证明。
 
+## 自动 TCP 下载
+
+在受信任的隔离网络，已运行同版匿名只读服务时，可直接指定地址和目录。单文件也可放进单独目录。
+
+```sh
+cpnetflux download --host "$SOURCE_IP" --source-dir source --dest-dir "$DEST"
+```
+
+需要指定出接口时加 `--local-bind-address "$LOCAL_IP"`，服务端非默认端口加 `--port "$PORT"`。用 `--json-summary "$REPORT"` 检查 automatic_tcp_download、lane_endpoints 和 actual_transport。中断后以相同目录加 --resume。普通模式未启用加密，受管和 TLS 部署遵循各自的配置，切勿用此示例替换公网服务。
+
+本入口使用进程可见 CPU 数的一半，最少 1、最多 8 条 V3 TCP 连接。采用 256 KiB 帧，1 MiB 块，CRC32C 和 verified_chunks 完成校验，省去提交前全文件复读。分段检查点最多累计 256 块，保留定时保存，异常退出可增加重传范围。普通 tmpfs 大文件按分段租约直收，窗口每通道最多 64 MiB。其他文件沿用 POSIX 写入。无需网卡配置、绑定 CPU、指定源端口或显式限速。传入连接数、传输类型、加密、校验、调度或 I/O 参数时将使用标准选项基线并保留显式参数。要求全文件复读时用 --final-verify-policy full。保留原 cpnetflux-tree-download-client 默认参数。
+
 ## 构建和打包
 
 支持现场验收平台 Ubuntu 22.04 x86_64；其他发行版应重新构建验证。需要 GCC/CMake、zlib/OpenSSL/spdlog 开发包；桌面需 Qt6.2 开发包、Python3/jsonschema、qt6-qpa-plugins、qml6-module-qtquick-templates 和 QtQuick/Controls/Layouts/Window/WorkerScript 的 QML 模块。DEB 自动计算 ELF 依赖并声明 Python/QML 运行依赖；TGZ 使用系统运行库，不是静态或跨发行版通用包。

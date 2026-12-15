@@ -1592,6 +1592,30 @@ common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
     return expanded;
 }
 
+// Input is grouped by file from expandPersistentFileRanges. Interleave at
+// most one channel group to bound simultaneously open transactions.
+void interleaveDownloadRanges(std::vector<PersistentFileIdentity>& work, std::uint32_t channels) {
+    if (channels < 2 || work.empty()) return;
+    // Keep largest-first priority between groups and preserve offsets within
+    // a file. Whole-file (unstriped) items remain in the original sorted order.
+    std::stable_sort(work.begin(), work.end(), [](const auto& left, const auto& right) {
+        return left.totalSize != right.totalSize ? left.totalSize > right.totalSize :
+            left.fileId < right.fileId;
+    });
+    for (std::size_t begin = 0; begin < work.size();) {
+        if (!work[begin].rangeId) { ++begin; continue; }
+        std::size_t end = begin;
+        for (std::uint32_t n = 0; n < channels && end < work.size() && work[end].rangeId; ++n) {
+            const auto fileId = work[end].fileId;
+            do { ++end; } while (end < work.size() && work[end].fileId == fileId);
+        }
+        if (work[begin].fileId != work[end - 1].fileId)
+            std::stable_sort(work.begin() + begin, work.begin() + end,
+                [](const auto& left, const auto& right) { return left.rangeId < right.rangeId; });
+        begin = end;
+    }
+}
+
 common::Result<std::vector<tree::TreeFileInfo>> scanPersistentTree(const std::string& root, bool managedSite) {
     auto scanned = tree::scanLocalTree(root, true);
     if (!scanned.isOk()) return scanned.status();

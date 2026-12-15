@@ -1,4 +1,5 @@
 #include "cpnetflux/core/io/dynamic_file_queue.h"
+#include "cpnetflux/core/io/persistent_tree_transfer.h"
 #include "cpnetflux/core/io/work_executor.h"
 #include "cpnetflux/core/io/persistent_directory_batch.h"
 #include <gtest/gtest.h>
@@ -276,6 +277,31 @@ TEST(PersistentDirectoryBatchTest, ActiveControlDisconnectReclaimsIdleDataSocket
     EXPECT_GT(::poll(&descriptor,1,1000),0) << "control disconnect must interrupt data without waiting for payload timeout";
     batch.unbind(0);
     ::close(control[0]);::close(data[0]);::close(data[1]);
+}
+
+TEST(DynamicFileQueueTest, InterleaveIsBoundedAndKeepsCompletePartitions) {
+    auto files = tasks(4);
+    files[0].totalSize = 256ULL << 20;
+    files[1].totalSize = 320ULL << 20;
+    files[2].totalSize = 192ULL << 20;
+    auto expanded = expandPersistentFileRanges(files, 2);
+    ASSERT_TRUE(expanded.isOk());
+    auto& work = expanded.value();
+    interleaveDownloadRanges(work, 2);
+    ASSERT_EQ(work.size(), 13u);
+    DynamicFileQueue queue(std::move(work), 2, 1, 4, true);
+    for (unsigned i = 0; i < 13; ++i) {
+        auto lease = queue.claim(i % 2);
+        ASSERT_TRUE(lease.isOk()) << lease.status().message();
+        ASSERT_TRUE(lease.value());
+        const auto& id = lease.value()->file;
+        EXPECT_EQ(id.fileId, i < 8 ? 2 - i % 2 : i < 12 ? 3 : 4);
+        EXPECT_EQ(id.rangeId, i < 8 ? i / 2 + 1 : i < 12 ? i - 7 : 0);
+        ASSERT_TRUE(queue.markInFlight(i % 2, id).isOk());
+        ASSERT_TRUE(queue.markCommitPending(i % 2, id).isOk());
+        ASSERT_TRUE(queue.complete(i % 2, id).isOk());
+    }
+    EXPECT_EQ(queue.outstanding(), 0u);
 }
 
 TEST(DynamicFileQueueTest, RangesMustShareBaseIdentityAndPartitionOneFile) {

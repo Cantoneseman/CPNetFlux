@@ -558,6 +558,11 @@ if(CPNETFLUX_BUILD_TESTS)
         add_test(NAME cpnetflux_mapped_download_config_smoke
             COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/test/run_mapped_download_config_smoke.py
                 $<TARGET_FILE:cpnetflux-tree-download-client>)
+        add_test(NAME cpnetflux_automatic_download_smoke
+            COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/test/run_cpnetflux_automatic_download.py
+                --build-dir ${CMAKE_BINARY_DIR}
+                --fault-library $<TARGET_FILE:cpnetflux_mapped_download_fault_shim>)
+        set_tests_properties(cpnetflux_automatic_download_smoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
         add_test(NAME cpnetflux_mapped_download_fault_smoke
             COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/test/run_mapped_download_fault_smoke.py
                 --build-dir ${CMAKE_BINARY_DIR}
