@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 
-def exercise(binary, mode, mismatch=False):
+def exercise(binary, mode, mismatch=False, lanes=4):
     with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="cpnetflux-v3-test-") as folder:
         root = Path(folder)
         tx, rx = root / "tx", root / "rx"
@@ -20,7 +20,7 @@ def exercise(binary, mode, mismatch=False):
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         size = 161 * 2**20 + 137
-        args = ["127.0.0.1", "127.0.0.1", str(port), "4", str(size)]
+        args = ["127.0.0.1", "127.0.0.1", str(port), str(lanes), str(size)]
         env = {"PATH": os.defpath}
         with subprocess.Popen([binary, "send", *args, mode, tx], env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
@@ -39,7 +39,7 @@ def exercise(binary, mode, mismatch=False):
             source, target = json.loads(output), json.loads(client.stdout)
             for row in source, target:
                 assert row["transport"] == "v3_tcp" and row["checksum"] == "crc32c"
-                assert row["mode"] == mode and row["lanes"] == 4 and row["ranges"] == 8
+                assert row["mode"] == mode and row["lanes"] == lanes and row["ranges"] == (4 if lanes == 1 else lanes * 2), (row, lanes)
                 assert row["bytes"] == size == sum(c["bytes"] for c in row["connections"])
                 assert row["transfer_s"] > 0 and row["gbps"] > 0
             assert source["sha256"] == target["sha256"]
@@ -57,3 +57,4 @@ if __name__ == "__main__":
         raise SystemExit(77)
     assert len({exercise(sys.argv[1], m) for m in ("mm", "cold", "mf", "ff")}) == 1
     exercise(sys.argv[1], "mm", True)
+    exercise(sys.argv[1], "mm", lanes=1)

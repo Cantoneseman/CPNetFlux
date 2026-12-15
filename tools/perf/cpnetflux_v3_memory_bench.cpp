@@ -246,8 +246,7 @@ int run(int argc, char** argv) {
     const std::string root(argv[8]);
     check(fs::is_directory(root) && fs::is_empty(root), "fresh empty directory required");
     Id id{1, 1, n, "sample", "12b3e4c5111f4df983bd01967a351dc2", MiB, 1700000000, crc, {}};
-    auto expanded = take(io::expandPersistentFileRanges({id}, lanes));
-    check(expanded.size() >= 2 && expanded.front().rangeId, "use a striped object and at least two lanes");
+    auto expanded = take(io::expandPersistentFileRanges({id}, std::max(lanes, 2U)));
     Plan plan(std::move(expanded));
     const bool memory = sender ? mode != "ff" : memoryTarget;
     const auto path = (fs::path(root) / id.relativePath).string();
