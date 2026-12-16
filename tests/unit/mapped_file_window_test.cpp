@@ -1,4 +1,4 @@
-#include "cpnetflux/core/io/receive_locality.h"
+#include "cpnetflux/core/io/receive_handoff.h"
 #include "cpnetflux/storage/mapped_file_window.h"
 #include "cpnetflux/storage/posix_file.h"
 
@@ -499,6 +499,59 @@ TEST(ReceiveLocality, StableMajorityFillsEachLaneAndKeepsUnknownFallback) {
     owners = assign(std::array{3,6,6,3}, 2, true);
     EXPECT_EQ(owners[0], 0);
     EXPECT_EQ(owners[3], 1);
+}
+
+TEST(ReceiveLocality, HandoffOnlyAtFrameBoundariesAndStopsAfterMisses) {
+    using namespace cpnetflux::core::io::receive_locality;
+    HandoffCursor c;
+    c.preferred = 0;
+    unsigned calls = 0;
+    auto away = [&] { ++calls; return 1; };
+    EXPECT_FALSE(c.afterFrame(c.interval - 1, away));
+    EXPECT_EQ(calls, 0U);
+    EXPECT_TRUE(c.afterFrame(1, away));
+    EXPECT_FALSE(c.afterFrame(c.interval, [] { return 0; }));
+    EXPECT_TRUE(c.afterFrame(c.interval, away));
+    EXPECT_TRUE(c.afterFrame(c.interval, away));
+    EXPECT_FALSE(c.afterFrame(c.interval, away));
+    EXPECT_FALSE(c.afterFrame(c.interval, away));
+    EXPECT_EQ(calls, 4U);
+    EXPECT_EQ(c.yields, 3U);
+    HandoffCursor unknown;
+    unknown.preferred = 0;
+    EXPECT_FALSE(unknown.afterFrame(c.interval, [] { return -1; }));
+    EXPECT_FALSE(unknown.afterFrame(c.interval, away));
+    EXPECT_EQ(calls, 4U);
+}
+
+TEST(ReceiveLocality, HandoffResumesExclusivelyAndHonorsErrorsAndExpiry) {
+    using namespace cpnetflux::core::io::receive_locality;
+    using cpnetflux::common::Status;
+    EXPECT_THROW(HandoffPool(0), std::invalid_argument);
+    EXPECT_THROW(HandoffPool(9), std::invalid_argument);
+    HandoffPool pool(8);
+    EXPECT_EQ(pool.size(), 24U);
+    std::vector<std::jthread> lanes;
+    for (unsigned i = 0; i < 8; ++i) lanes.emplace_back([&] {
+        double wait = 0;
+        HandoffCursor cursor;
+        std::thread::id previous;
+        unsigned count = 0;
+        auto job = [&] {
+            EXPECT_NE(previous, std::this_thread::get_id());
+            previous = std::this_thread::get_id();
+            cursor.yielded = true;
+            if (++count == 16) return Status::runtimeError("terminal");
+            return Status::ok();
+        };
+        auto result = pool.run(job, cursor, wait, {});
+        EXPECT_EQ(result.message(), "terminal");
+        EXPECT_EQ(count, 16U);
+        EXPECT_FALSE(pool.run(job, cursor, wait, std::chrono::steady_clock::now()).isOk());
+        EXPECT_EQ(count, 16U);
+        EXPECT_FALSE(pool.run([]() -> Status { throw 1; }, cursor, wait, {}).isOk());
+        EXPECT_TRUE(pool.run([] { return Status::ok(); }, cursor, wait, {}).isOk());
+    });
 }
 
 TEST(ReceiveLocality, RunsEachOwnerOnceAndJoinsBeforeReturning) {

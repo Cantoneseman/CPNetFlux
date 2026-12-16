@@ -160,7 +160,7 @@ def main():
                            "buffered_node_other_bytes")) == expected
                 shutil.rmtree(dest)
             # Worker owns the socket for this range and returns errors to the lane.
-            for execution in ("worker", "pool"):
+            for execution in ("worker", "pool", "handoff"):
                 worker = env | {key: execution, "CPNETFLUX_TMPFS_WINDOWS": "1"}
                 failed = subprocess.run(trial, env=faulty | worker | {"CPNETFLUX_MAPPED_FAULT_ROOT": str(dest) + "/"},
                                         capture_output=True, timeout=25)
@@ -176,6 +176,7 @@ def main():
                     total = sum((source / name).stat().st_size for name in ("a", "b"))
                     assert info["worker_readv_bytes"] == (total if not resume and execution == "worker" else 0)
                     assert info["pool_readv_bytes"] == (total if not resume and execution == "pool" else 0)
+                    assert info["handoff_readv_bytes"] == (total if not resume and execution == "handoff" else 0)
                     tids = set()
                     for t in info["file_timings"]:
                         if resume or t["relative_path"] not in ("a", "b"):
@@ -183,7 +184,10 @@ def main():
                             continue
                         assert t["receiver_payload_execution"] == execution
                         tids.add(t["receive_worker_tid"])
-                        assert t["receive_pool_workers"] == (info["connections"] if execution == "pool" else 0)
+                        assert t["receive_pool_workers"] == info["connections"] * {"pool":1, "worker":0, "handoff":3}[execution]
+                        assert t["receive_handoffs"] <= t["length"] // (4 << 20)
+                        if execution != "handoff":
+                            assert t["receive_handoffs"] == 0 and t["receive_preferred_node"] == -1
                         assert t["receive_pool_wait_seconds"] >= 0
                         assert t["tmpfs_tick_ms"] == 50 and not t["tmpfs_time_overflow"]
                         ticks = t["tmpfs_time"]

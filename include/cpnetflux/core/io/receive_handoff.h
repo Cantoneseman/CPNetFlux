@@ -1,0 +1,165 @@
+#pragma once
+
+#include "cpnetflux/common/status.h"
+#include "cpnetflux/core/io/receive_locality.h"
+
+#include <chrono>
+#include <functional>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+
+namespace cpnetflux::core::io::receive_locality {
+
+// A single calling lane owns the range, even when its successive pieces
+// execute on different threads. Never yield with a frame or IO credit open.
+struct HandoffCursor {
+    static constexpr std::uint64_t interval = 4ULL << 20;
+    static constexpr unsigned maxMisses = 3;
+    int preferred = -1;
+    std::uint64_t remaining = interval;
+    unsigned misses = 0;
+    unsigned yields = 0;
+    bool yielded = false;
+
+    template<class Sample>
+    bool afterFrame(std::size_t bytes, Sample sample) noexcept {
+        if (preferred < 0 || misses >= maxMisses) return false;
+        if (bytes < remaining) {
+            remaining -= bytes;
+            return false;
+        }
+        remaining = interval;
+        const int here = sample();
+        if (here < 0) {
+            preferred = -1;
+            return false;
+        }
+        if (here == preferred) {
+            misses = 0;
+            return false;
+        }
+        if (++misses >= maxMisses) return false;
+        ++yields;
+        yielded = true;
+        return true;
+    }
+};
+
+// Each slot is reserved until its operation returns. Prefer the last observed
+// execution node, without waiting for a particular CPU or queueing behind
+// another socket. The caller waits on the stack-owned job before reuse.
+class HandoffPool {
+    using Clock = std::chrono::steady_clock;
+    struct Job {
+        std::function<common::Status()> operation;
+        std::optional<Clock::time_point> deadline;
+        Clock::time_point queued;
+        double wait = 0;
+        common::Status result;
+        bool done = false;
+        std::condition_variable completed;
+    };
+    struct Slot {
+        std::condition_variable wake;
+        Job* job = nullptr;
+        int node = -1;
+    };
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::array<Slot, maxCandidates> slots_;
+    std::vector<std::thread> workers_;
+    unsigned arrived_ = 0;
+    int preferred_ = -1;
+    bool stopping_ = false;
+
+    void serve(unsigned index) {
+        auto& slot = slots_[index];
+        std::unique_lock lock(mutex_);
+        slot.node = currentNode();
+        ++arrived_;
+        ready_.notify_one();
+        for (;;) {
+            slot.wake.wait(lock, [&] { return slot.job || stopping_; });
+            if (!slot.job) return;
+            auto& job = *slot.job;
+            lock.unlock();
+            const auto start = Clock::now();
+            job.wait = std::chrono::duration<double>(start - job.queued).count();
+            try {
+                if (job.deadline && start >= *job.deadline)
+                    job.result = common::Status::runtimeError("receive handoff deadline exceeded");
+                else
+                    job.result = job.operation();
+            } catch (...) {
+                job.result = common::Status::runtimeError("receive handoff job threw an exception");
+            }
+            const int here = currentNode();
+            lock.lock();
+            slot.node = here;
+            slot.job = nullptr;
+            job.done = true;
+            job.completed.notify_one();
+        }
+    }
+
+    void stop() {
+        { std::lock_guard lock(mutex_); stopping_ = true; }
+        for (auto& slot : slots_) slot.wake.notify_one();
+        for (auto& worker : workers_) worker.join();
+    }
+ public:
+    explicit HandoffPool(unsigned lanes) {
+        if (!lanes || lanes > maxLanes) throw std::invalid_argument("invalid receive handoff lanes");
+        const auto count = lanes * 3;
+        workers_.reserve(count);
+        try {
+            for (unsigned i = 0; i < count; ++i)
+                workers_.emplace_back([this,i] { serve(i); });
+            std::unique_lock lock(mutex_);
+            ready_.wait(lock, [&] { return arrived_ == count; });
+            unsigned largest = 0;
+            for (unsigned i = 0; i < count; ++i) {
+                const int node = slots_[i].node;
+                if (node < 0) continue;
+                unsigned votes = 0;
+                for (unsigned j = 0; j < count; ++j) votes += slots_[j].node == node;
+                if (votes > largest) { preferred_ = node; largest = votes; }
+            }
+        } catch (...) { stop(); throw; }
+    }
+    ~HandoffPool() { stop(); }
+    unsigned size() const noexcept { return static_cast<unsigned>(workers_.size()); }
+    int preferred() const noexcept { return preferred_; }
+
+    common::Status run(std::function<common::Status()> op, HandoffCursor& cursor,
+                       double& wait, std::optional<Clock::time_point> deadline) {
+        Job job;
+        job.operation = std::move(op);
+        job.deadline = deadline;
+        cursor.preferred = preferred_;
+        unsigned previous = size();
+        do {
+            cursor.yielded = false;
+            job.queued = Clock::now();
+            std::unique_lock lock(mutex_);
+            unsigned chosen = size();
+            for (unsigned i = 0; i < size(); ++i) {
+                if (slots_[i].job || i == previous) continue;
+                if (chosen == size()) chosen = i;
+                if (slots_[i].node == preferred_) { chosen = i; break; }
+            }
+            if (chosen == size() || stopping_)
+                return common::Status::runtimeError("receive handoff capacity exhausted");
+            previous = chosen;
+            job.done = false;
+            slots_[chosen].job = &job;
+            slots_[chosen].wake.notify_one();
+            job.completed.wait(lock, [&] { return job.done; });
+            wait += job.wait;
+        } while (job.result.isOk() && cursor.yielded);
+        return std::move(job.result);
+    }
+};
+
+}  // namespace cpnetflux::core::io::receive_locality

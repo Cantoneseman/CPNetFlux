@@ -1119,6 +1119,7 @@ struct TreeRunStats {
     std::atomic<std::uint64_t> transferredBytes{0};
     std::atomic<std::uint64_t> bufferedTmpfsBytes{0};
     std::atomic<std::uint64_t> workerReadvBytes{0};
+    std::atomic<std::uint64_t> handoffReadvBytes{0};
     std::atomic<std::uint64_t> poolReadvBytes{0};
     std::atomic<std::uint64_t> wireBytes{0};
     std::atomic<std::uint64_t> compressionAttempts{0};
@@ -1706,6 +1707,7 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
     output << "  \"tmpfs_write_requested\": \"" << config::tmpfsReceiveName(options.tmpfsMode) << "\",\n";
     output << "  \"buffered_tmpfs_bytes\": " << stats.bufferedTmpfsBytes.load() << ",\n";
     output << "  \"worker_readv_bytes\": " << stats.workerReadvBytes.load() << ",\n";
+    output << "  \"handoff_readv_bytes\": " << stats.handoffReadvBytes.load() << ",\n";
     output << "  \"pool_readv_bytes\": " << stats.poolReadvBytes.load() << ",\n";
     output << "  \"data_frame_logical_bytes\": " << options.dataFrameBytes << ",\n";
     output << "  \"control_tls_verified\": "
@@ -3247,6 +3249,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         transferredBytes += channel->observed.payloadBytes;
         stats->bufferedTmpfsBytes += channel->observed.bufferedTmpfsBytes;
         stats->workerReadvBytes += channel->observed.workerReadvBytes;
+        stats->handoffReadvBytes += channel->observed.handoffReadvBytes;
         stats->poolReadvBytes += channel->observed.poolReadvBytes;
         wireBytes += channel->observed.wireBytes;
         stats->compressionAttempts.fetch_add(channel->observed.runtime.compressionAttempts);

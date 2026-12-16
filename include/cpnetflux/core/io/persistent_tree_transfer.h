@@ -130,6 +130,8 @@ struct TmpfsTimeBucket {
 };
 struct PersistentFileTiming {
     std::uint32_t receivePoolWorkers = 0;
+    unsigned receiveHandoffs = 0;
+    int receivePreferredNode = -1;
     double receivePoolWaitSeconds = 0;
     bool tmpfsTimeOverflow = false;
     std::vector<TmpfsTimeBucket> tmpfsTime;
@@ -199,6 +201,7 @@ struct PersistentTreeStats {
     std::uint32_t receiverRangeCheckpointBatchChunks = 0; // 0 means no range observed.
     std::uint64_t bytes = 0;
     std::uint64_t bufferedTmpfsBytes = 0, workerReadvBytes = 0, poolReadvBytes = 0;
+    std::uint64_t handoffReadvBytes = 0;
     std::uint64_t payloadBytes = 0, skippedBytes = 0, loadedVerifiedChunks = 0, removedCorruptChunks = 0;
     storage::FileIoStats fileIoStats;
     std::vector<PersistentTreeChunkCrc> verifiedChunkCrcs;

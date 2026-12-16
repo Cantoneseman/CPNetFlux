@@ -1,5 +1,5 @@
 #include "cpnetflux/core/io/persistent_tree_transfer.h"
-#include "cpnetflux/core/io/receive_locality.h"
+#include "cpnetflux/core/io/receive_handoff.h"
 #include "cpnetflux/core/io/persistent_directory.h"
 #include "cpnetflux/core/io/payload_pipeline.h"
 #include "cpnetflux/core/io/compression_controller.h"
@@ -108,6 +108,7 @@ struct PersistentTransferContext {
     // Separate from writerPool. A receive job may wait on the socket for an
     // entire range, so every lane must be able to run its single job at once.
     std::shared_ptr<ReadyIoExecutor> receivePool;
+    std::shared_ptr<receive_locality::HandoffPool> handoffs;
 };
 std::shared_ptr<PersistentTransferContext> makePersistentTransferContext(const PersistentTransferPolicy& policy) {
     auto context = std::make_shared<PersistentTransferContext>();
@@ -3019,7 +3020,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 // Decide from the actual leased descriptor. Resume, small files,
                 // non-tmpfs and files outside the trial retain the existing path.
                 if (mode != TmpfsMode::Off && timing.receiverTmpfsDirect && !requestedResume &&
-                    id.totalSize <= (8ULL << 30)) {
+                    (mode == TmpfsMode::HandoffReadv ?
+                        channelCount <= receive_locality::maxLanes && id.totalSize <= (16ULL << 30) :
+                        id.totalSize <= (8ULL << 30))) {
                     timing.tmpfsMode = mode;
                     timing.receiverTmpfsDirect = config::usesReceiveWorker(mode);
                     timing.receiverMappedPayload = mode != TmpfsMode::QueuedPwrite;
@@ -3104,10 +3107,10 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             }
         } writerGuard{&receiverPipeline, &receiverWriter};
         // Only the thread completing writes mutates this trace. Allocate before
-        // launching any worker. Cap it at 128 windows for a fresh 8 GiB range.
+        // launching any worker. Keep 128 time buckets. Byte windows are separately bounded by file size.
         constexpr std::uint64_t progressBytes = 64ULL << 20;
         if (stats->phaseTiming && rangeEntry && rangeEntry->tmpfsDirect && !requestedResume &&
-            id.totalSize <= (8ULL << 30)) {
+            id.totalSize <= (16ULL << 30)) {
             const auto* windows = std::getenv("CPNETFLUX_TMPFS_WINDOWS");
             if (windows && std::string_view(windows) == "1") {
                 timing.tmpfsProgress.reserve((id.rangeLength + progressBytes - 1) / progressBytes);
@@ -3305,6 +3308,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         // Transfer exclusive ownership of the socket, incoming frame and
         // current V3 lease for exactly one range. The lane waits for FILE_END
         // or an error before touching the lease, flushing or reading again.
+        receive_locality::HandoffCursor cursor;
         auto receivePayload = [&]() -> Status {
             for (;;) {
                 if (diagnose && !bucket.bytes) {
@@ -3478,6 +3482,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         stats->workerReadvBytes += directLogicalBytes;
                     else if (timing.tmpfsMode == TmpfsMode::PoolReadv)
                         stats->poolReadvBytes += directLogicalBytes;
+                    else if (timing.tmpfsMode == TmpfsMode::HandoffReadv)
+                        stats->handoffReadvBytes += directLogicalBytes;
                     if (observation && id.rangeId != 0) {
                         ++observation->dataFrameCount;
                         observation->effectiveDataBytes += directLogicalBytes;
@@ -3486,6 +3492,11 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         ++payloadObservation->dataFrameCount;
                         payloadObservation->framePayloadBytes += receivedHeader.payloadSize;
                     }
+                    // Yield only between certified frames. The next owner resumes
+                    // at readNextHeader with the same live V3 lease and mapping.
+                    if (timing.tmpfsMode == TmpfsMode::HandoffReadv &&
+                        cursor.afterFrame(directLogicalBytes, receive_locality::currentNode))
+                        return Status::ok();
                     continue;
                 }
                 const double bufferedReadSeconds = secondsSince(payloadStarted);
@@ -3652,10 +3663,24 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     if (stats->phaseTiming) timing.receiveWorkerTid = ::gettid();
                     const double start = threadCpuSeconds(timing.rangeObservationEnabled);
                     auto result = receivePayload();
-                    timing.receiveWorkerCpuSeconds = threadCpuSeconds(timing.rangeObservationEnabled) - start;
+                    timing.receiveWorkerCpuSeconds += threadCpuSeconds(timing.rangeObservationEnabled) - start;
                     return result;
                 };
-                if (timing.tmpfsMode == TmpfsMode::PoolReadv) {
+                if (timing.tmpfsMode == TmpfsMode::HandoffReadv) {
+                    std::shared_ptr<receive_locality::HandoffPool> pool;
+                    {
+                        std::lock_guard lock(context->mutex);
+                        if (!context->handoffs)
+                            context->handoffs = std::make_shared<receive_locality::HandoffPool>(channelCount);
+                        pool = context->handoffs;
+                    }
+                    timing.receivePoolWorkers = pool->size();
+                    timing.receivePreferredNode = pool->preferred();
+                    auto result = pool->run(work, cursor, timing.receivePoolWaitSeconds,
+                                            context->policy.limits.taskDeadline);
+                    timing.receiveHandoffs = cursor.yields;
+                    if (!result.isOk()) return result;
+                } else if (timing.tmpfsMode == TmpfsMode::PoolReadv) {
                     std::shared_ptr<ReadyIoExecutor> pool;
                     {
                         std::lock_guard lock(context->mutex);
@@ -3858,6 +3883,8 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
         out << ",\"range_observation_enabled\":" << (t.rangeObservationEnabled ? "true" : "false")
             << ",\"range_observation_scope\":\"local_range_begin_write_complete_subintervals_overlap_not_wall\""
             << ",\"lane_tid\":" << t.laneTid << ",\"producer_tid\":" << t.producerTid
+            << ",\"receive_handoffs\":" << t.receiveHandoffs
+            << ",\"receive_preferred_node\":" << t.receivePreferredNode
             << ",\"receive_pool_workers\":" << t.receivePoolWorkers
             << ",\"receive_pool_wait_seconds\":" << t.receivePoolWaitSeconds
             << ",\"receive_worker_tid\":" << t.receiveWorkerTid
@@ -3890,6 +3917,7 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"lane_thread_cpu_seconds\":" << t.laneThreadCpuSeconds
             << ",\"lane_thread_cpu_scope\":\"" << (t.sender ? "payload_prepare_send_and_join" : "file_begin_through_result") << "\""
             << ",\"receiver_payload_execution\":\"" << (t.sender ? "not_receiver" :
+                t.tmpfsMode == config::TmpfsReceiveMode::HandoffReadv ? "handoff" :
                 t.tmpfsMode == config::TmpfsReceiveMode::PoolReadv ? "pool" :
                 t.tmpfsMode == config::TmpfsReceiveMode::WorkerReadv ? "worker" :
                 t.receiverInlinePayload ? "inline" : "queued") << "\""
