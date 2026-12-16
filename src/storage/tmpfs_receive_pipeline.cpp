@@ -109,7 +109,7 @@ common::Result<unsigned> PageWorkers::parseLimit(std::string_view setting) {
     if (setting == "adaptive") return 0U;
     if (setting.size() == 1 && setting[0] >= '1' && setting[0] <= '8')
         return static_cast<unsigned>(setting[0] - '0');
-    return common::Status::invalidArgument("CPNETFLUX_TMPFS_PREPARE must be off, adaptive, local, local_adaptive, inline1..inline8 or 1..8");
+    return common::Status::invalidArgument("CPNETFLUX_TMPFS_PREPARE must be off, adaptive, probe, local, local_adaptive, inline1..inline8 or 1..8");
 }
 
 void PageConcurrency::update(double rate, bool starved, bool pressure,
@@ -147,8 +147,43 @@ void PageConcurrency::update(double rate, bool starved, bool pressure,
     previousRate_ = rate;
 }
 
-PageFile::PageFile(unsigned fixed)
-    : permits_(std::clamp(fixed, 1U, PageWorkers::kMaximum)), control_(fixed), since_(Clock::now()) {}
+void PageTrial::sample(std::uint64_t received, int node, double cpu, double seconds,
+                       std::uint32_t reordered, PagePreparationStats& stats) {
+    if (!received || state_ == State::Stopped) return;
+    bytes_ += received;
+    elapsed_ += seconds;
+    cpu_ += cpu;
+    reorder_ += reordered;
+    if (node >= 0 && state_ == State::Direct) {
+        if (firstNode_ < 0) firstNode_ = node;
+        (node == firstNode_ ? same_ : other_) += received;
+    }
+    if (bytes_ < interval) return;
+    const double rate = elapsed_ > 0 ? bytes_ * 8e-9 / elapsed_ : 0;
+    if (state_ == State::Direct) {
+        baseline_ = stats.baselineGbps = rate;
+        // Avoid probing when execution is already concentrated or fast.
+        if (rate > 0 && rate < 42 && std::min(same_, other_) >= bytes_ / 8) {
+            state_ = State::Prepared;
+            ++stats.probeStarts;
+        } else {
+            state_ = State::Stopped;
+        }
+    } else {
+        ++stats.probeWindows;
+        stats.probeGbps = rate;
+        if (rate < baseline_ * 1.05 || cpu_ * (1ULL << 30) / bytes_ > 1.6 ||
+            (reorder_ >= 1024 && rate < baseline_ * 1.20))
+            state_ = State::Stopped;
+    }
+    if (state_ == State::Stopped) ++stats.exits;
+    bytes_ = reorder_ = 0;
+    elapsed_ = cpu_ = 0;
+}
+
+PageFile::PageFile(unsigned fixed, bool trial)
+    : permits_(std::clamp(fixed, 1U, PageWorkers::kMaximum)), trial_(trial),
+      control_(fixed), since_(Clock::now()) {}
 
 PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait) {
     const auto t = Clock::now();
@@ -190,7 +225,7 @@ std::future<PageBatch> PageWorkers::schedule(std::shared_ptr<PageFile> file,
         std::lock_guard lock(mutex_);
         // Pair with observeBatch under the same mutex. Other lanes may
         // have checked bypass() just before the controller switched off.
-        if (job.file->control_.stopped()) return {};
+        if (job.file->bypass()) return {};
         queue_.push_back(std::move(job));
     }
     changed_.notify_one();
@@ -225,6 +260,35 @@ void PageWorkers::run(int preferredNode) {
         // A file that was at its limit may now have an eligible job.
         // This worker immediately scans the queue again.
     }
+}
+
+bool PageWorkers::directBlock(PageFile& file, std::uint64_t received, double cpu, int socket,
+                              std::uint32_t& prior, PagePreparationStats& stats) {
+    int node = -1;
+    std::uint32_t reordered = 0;
+#ifdef __linux__
+#ifdef SYS_getcpu
+    unsigned current = 0;
+    if (::syscall(SYS_getcpu, nullptr, &current, nullptr) == 0) node = static_cast<int>(current);
+#endif
+    tcp_info info{};
+    socklen_t length = sizeof(info);
+    if (socket >= 0 && ::getsockopt(socket, IPPROTO_TCP, TCP_INFO, &info, &length) == 0)
+        reordered = incomingReordering(info, length, &prior);
+#endif
+    stats.reordered += reordered;
+    std::lock_guard lock(mutex_);
+    if (file.bypass()) return false;
+    const auto now = Clock::now();
+    if (!file.samples_++) file.since_ = now;
+    if (received) {
+        file.probe_.sample(received, node, cpu, std::chrono::duration<double>(now-file.since_).count(),
+                           reordered, stats);
+        file.since_ = now;
+    }
+    if (file.probe_.state() == PageTrial::State::Stopped)
+        file.bypass_.store(true, std::memory_order_release);
+    return file.probe_.state() == PageTrial::State::Direct;
 }
 
 void PageWorkers::observe(PageFile& file, std::uint64_t received, double waited,

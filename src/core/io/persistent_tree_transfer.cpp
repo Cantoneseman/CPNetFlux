@@ -1130,10 +1130,16 @@ class RangeFileCoordinator {
             return Status::invalidArgument("CPNETFLUX_RANGE_DIRECT_WRITE must be serial, parallel, file_serial or file_dual");
         std::optional<unsigned> pageLimit;
         bool prefer = false;
-        bool inlinePages = false;
+        bool inlinePages = false, trialPages = false;
         if (download && context.policy.automaticTcpDownload && !resume && plainTcpSocket >= 0) {
             const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
-            if (prepare && (std::string_view(prepare) == "local" ||
+            if (prepare && std::string_view(prepare) == "probe") {
+                // Only sample long ranges on a machine with multiple available
+                // nodes. chooseNode queries topology without changing policy.
+                trialPages = true;
+                if (id.totalSize >= (1ULL << 30) && storage::PagePreference::chooseNode() >= 0)
+                    pageLimit = storage::PageWorkers::kMaximum;
+            } else if (prepare && (std::string_view(prepare) == "local" ||
                             std::string_view(prepare) == "local_adaptive")) {
                 prefer = true;
                 if (std::string_view(prepare) == "local_adaptive") pageLimit = 0;
@@ -1198,7 +1204,7 @@ class RangeFileCoordinator {
                     try {
                         if (!inlinePages && !context.pageWorkers)
                             context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
-                        entry->pageFile = std::make_shared<storage::PageFile>(*pageLimit);
+                        entry->pageFile = std::make_shared<storage::PageFile>(*pageLimit, trialPages);
                     } catch (const std::system_error& error) {
                         return Status::systemError("start tmpfs page workers", error.code().value());
                     }
@@ -3743,6 +3749,11 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"failures\":" << t.mappedWrite.pages.failures
             << ",\"peak\":" << t.mappedWrite.pages.peak
             << ",\"inline_batches\":" << t.mappedWrite.pages.inlineBatches
+            << ",\"baseline_bytes\":" << t.mappedWrite.pages.baselineBytes
+            << ",\"baseline_gbps\":" << t.mappedWrite.pages.baselineGbps
+            << ",\"probe_starts\":" << t.mappedWrite.pages.probeStarts
+            << ",\"probe_windows\":" << t.mappedWrite.pages.probeWindows
+            << ",\"probe_gbps\":" << t.mappedWrite.pages.probeGbps
             << ",\"guard_exits\":" << t.mappedWrite.pages.exits
             << ",\"bypass_bytes\":" << t.mappedWrite.pages.bypassBytes
             << ",\"incoming_reordered\":" << t.mappedWrite.pages.reordered

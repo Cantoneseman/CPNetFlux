@@ -33,6 +33,8 @@ class PagePreference {
 };
 
 struct PagePreparationStats {
+    std::uint64_t baselineBytes = 0, probeStarts = 0, probeWindows = 0;
+    double baselineGbps = 0, probeGbps = 0;
     int preferredNode = -1;
     std::uint64_t preferredBatches = 0;
     std::uint64_t bypassBytes = 0, exits = 0, reordered = 0, inlineBatches = 0;
@@ -69,10 +71,27 @@ struct PageBatch {
     double seconds = 0, cpuSeconds = 0;
 };
 
+// Called under the download worker mutex. Each window counts only
+// completed direct DATA. Do not let a quick speculative batch count as IO.
+class PageTrial {
+ public:
+    static constexpr std::uint64_t interval = 256ULL << 20;
+    enum class State { Direct, Prepared, Stopped };
+    State state() const noexcept { return state_; }
+    void sample(std::uint64_t received, int node, double cpu, double seconds,
+                std::uint32_t reordered, PagePreparationStats& stats);
+ private:
+    State state_ = State::Direct;
+    std::uint64_t bytes_ = 0, same_ = 0, other_ = 0, reorder_ = 0;
+    int firstNode_ = -1;
+    double elapsed_ = 0, cpu_ = 0, baseline_ = 0;
+};
+
 class PageFile {
     friend class PageWorkers;
  public:
-    explicit PageFile(unsigned fixed);
+    explicit PageFile(unsigned fixed, bool trial = false);
+    bool trial() const noexcept { return trial_; }
     bool bypass() const noexcept { return bypass_.load(std::memory_order_acquire); }
     // Called synchronously by the receiving lane. The permit only covers the
     // kernel page operation, never socket I/O, CRC, a checkpoint or publication.
@@ -81,6 +100,8 @@ class PageFile {
     std::counting_semaphore<8> permits_;
     std::atomic<unsigned> populating_{0};
     std::atomic<bool> bypass_{false};
+    const bool trial_;
+    PageTrial probe_;
     PageConcurrency control_;
     unsigned active_ = 0;
     std::uint64_t received_ = 0;
@@ -102,6 +123,9 @@ class PageWorkers {
     PageWorkers(const PageWorkers&) = delete;
     PageWorkers& operator=(const PageWorkers&) = delete;
     std::future<PageBatch> schedule(std::shared_ptr<PageFile> file, void* start, std::size_t bytes);
+    // True means receive the next block without preparation.
+    bool directBlock(PageFile& file, std::uint64_t received, double cpu, int socket,
+                     std::uint32_t& prior, PagePreparationStats& stats);
     void observe(PageFile& file, std::uint64_t received, double waited, int socket,
                  PagePreparationStats& stats, double cpu = 0,
                  std::uint32_t* previousOutOfOrder = nullptr);

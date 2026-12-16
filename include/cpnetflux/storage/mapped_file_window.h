@@ -51,6 +51,7 @@ class MappedFileWindow {
     void prepareInline(std::shared_ptr<PageFile> file, std::uint64_t rangeEnd);
     void recordDirectReceive(std::size_t bytes) {
         if (bypassed_ && directOffset_ >= readyEnd_) stats_.pages.bypassBytes += bytes;
+        if (baseline_) stats_.pages.baselineBytes += bytes;
         if (workers_) received_ += bytes;
         ++stats_.directReceiveCalls;
         stats_.directReceivedBytes += bytes;
@@ -67,7 +68,8 @@ class MappedFileWindow {
     std::future<PageBatch> job_;
     std::uint64_t rangeEnd_ = 0, readyEnd_ = 0, submittedEnd_ = 0, received_ = 0;
     std::uint32_t previousOutOfOrder_ = UINT32_MAX;
-    bool bypassed_ = false;
+    bool bypassed_ = false, baseline_ = false;
+    double batchCpu_ = 0;
     std::uint64_t directOffset_ = 0;
     int socket_ = -1;
     int fd_;

@@ -515,3 +515,64 @@ TEST(ReceiveLocality, RunsEachOwnerOnceAndJoinsBeforeReturning) {
     for (bool group : {false, true}) EXPECT_EQ(run(8, group, work), 0);
     for (auto& count : calls) EXPECT_EQ(count.load(), 2U);
 }
+
+TEST(TmpfsPagePipeline, TrialRequiresSlowMixedExecutionAndPaysForItself) {
+    using namespace cpnetflux::storage;
+    constexpr auto half = PageTrial::interval / 2;
+    for (const auto node : {0, -1, 2}) {
+        for (const auto elapsed : {0.01, 0.05}) {
+            PageTrial probe;
+            PagePreparationStats stats;
+            probe.sample(half, 0, 0, elapsed, 0, stats);
+            ASSERT_EQ(probe.state(), PageTrial::State::Direct);
+            probe.sample(half, node, 0, elapsed, 0, stats);
+            if (node != 2 || elapsed < 0.05) {
+                EXPECT_EQ(probe.state(), PageTrial::State::Stopped);
+                EXPECT_EQ(stats.probeStarts, 0U);
+                EXPECT_EQ(stats.exits, 1U);
+                continue;
+            }
+            ASSERT_EQ(probe.state(), PageTrial::State::Prepared);
+            EXPECT_EQ(stats.probeStarts, 1U);
+            probe.sample(2 * half, 0, 0.2, 0.07, 0, stats);
+            EXPECT_EQ(probe.state(), PageTrial::State::Prepared);
+            probe.sample(2 * half, 0, 0.2, 0.10, 0, stats);
+            EXPECT_EQ(probe.state(), PageTrial::State::Stopped);
+            probe.sample(2 * half, 0, 0.2, 0.01, 0, stats);
+            EXPECT_EQ(stats.exits, 1U);
+            EXPECT_EQ(stats.probeWindows, 2U);
+        }
+    }
+}
+
+TEST(TmpfsPagePipeline, TrialRejectsHighWorkerCpuOrReorderingWithMarginalGain) {
+    using namespace cpnetflux::storage;
+    for (bool expensive : {false, true}) {
+        PageTrial probe;
+        PagePreparationStats stats;
+        probe.sample(PageTrial::interval/2, 1, 0, 0.05, 0, stats);
+        probe.sample(PageTrial::interval/2, 0, 0, 0.05, 0, stats);
+        probe.sample(PageTrial::interval, 0, expensive ? 0.5 : 0.2, 0.09, expensive ? 0 : 2048, stats);
+        EXPECT_EQ(probe.state(), PageTrial::State::Stopped);
+        EXPECT_EQ(stats.exits, 1U);
+    }
+}
+
+TEST(TmpfsPagePipeline, TrialStartsDirectAcrossWindowEdgeAndHonorsTail) {
+    using namespace cpnetflux::storage;
+    WindowFile temp;
+    constexpr auto edge = MappedFileWindow::kWindowBytes;
+    constexpr auto end = edge + 23;
+    ASSERT_TRUE(temp.file.resize(end).isOk());
+    MappedFileWindow window(temp.file.fd(),end);
+    window.prepareAhead(std::make_shared<PageWorkers>(),std::make_shared<PageFile>(8,true),end,-1);
+    ASSERT_TRUE(window.writableSpan(edge-4096,4096).isOk());
+    window.recordDirectReceive(4096);
+    ASSERT_TRUE(window.writableSpan(edge,23).isOk());
+    window.recordDirectReceive(23);
+    EXPECT_FALSE(window.writableSpan(end,1).isOk());
+    EXPECT_TRUE(window.close().isOk());
+    EXPECT_EQ(window.stats().pages.baselineBytes, 4096+23);
+    EXPECT_EQ(window.stats().pages.batches, 0U);
+    EXPECT_EQ(window.stats().mapCalls, window.stats().unmapCalls);
+}

@@ -199,7 +199,8 @@ int MappedFileWindow::drainPageJob(bool consume) {
     pages.node0 += result.node == 0;
     pages.node1 += result.node == 1;
     readyEnd_ = submittedEnd_;
-    if (consume) workers_->observe(*pageFile_, received_, wait, socket_, pages,
+    if (pageFile_->trial()) batchCpu_ = result.cpuSeconds;
+    else if (consume) workers_->observe(*pageFile_, received_, wait, socket_, pages,
                                     result.cpuSeconds, &previousOutOfOrder_);
     received_ = 0;
     return 0;
@@ -236,6 +237,16 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
             readyEnd_ = offset + length;
         }
         return common::Status::ok();
+    }
+    if (pageFile_->trial()) {
+        baseline_ = workers_->directBlock(*pageFile_, received_, batchCpu_, socket_,
+                                          previousOutOfOrder_, stats_.pages);
+        received_ = 0;
+        batchCpu_ = 0;
+        if (baseline_) {
+            readyEnd_ = std::min<std::uint64_t>(end, offset + std::max(count, PageWorkers::kBatch));
+            return common::Status::ok();
+        }
     }
     auto schedule = [&](std::uint64_t begin) {
         const auto length = std::min<std::uint64_t>(end - begin, PageWorkers::kBatch);
