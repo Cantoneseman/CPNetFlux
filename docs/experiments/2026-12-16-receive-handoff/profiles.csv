@@ -1,0 +1,7 @@
+batch,label,paired,samples,fault,cache_lock,quota_lock,minor_pct,handoffs,process_minor_faults,oob,retrans
+rx-perfcycles-nodes,double-1-0-cp,1,37579,32512,12536,629,42.8741455078125,0,4220786,0,29
+rx-perfcycles-nodes,double-1-0-handoff,1,18687,12523,782,43,0.12359619140625,9,4223634,55,106
+rx-perfcycles-nodes,double-1-1-cp,1,38200,33011,12811,730,50.0,0,4224139,0,2
+rx-perfcycles-nodes,double-1-1-handoff,1,16918,12229,1198,39,0.11138916015625,9,4225856,0,58
+rx-perfcycles-nodes,wide-1-0-cp,0,21440,16173,3,4521,37.5,0,4208596,50,56
+rx-perfcycles-nodes,wide-1-0-handoff,0,14058,9082,3,129,0.08544921875,5,4206573,1974,2009
