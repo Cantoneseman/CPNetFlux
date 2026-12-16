@@ -1,0 +1,5 @@
+mode,batch,label,src,work,exclude,samples,minor_faults,fault,copy,irq,network,unmap,rest,spin_in_fault,page_cache_lock,quota_lock,page_cache_slow,quota_slow,slowpath,unlock_irq,shmem_fault,shmem_alloc,shmem_insert,shmem_acct,stack_sha256
+cp,rx-perfcycles-nodes,large-1-0-cp,1,large,,18524,2108009,15930,1631,249,274,153,287,7723,6835,489,5969,431,6442,20,12255,11515,8269,2197,bc0cdaaaace5b618f494599c2a1732bff51ac5b2a612626a0476f3b121de4d11
+group,rx-perfcycles-nodes,large-1-0-group,1,large,,17124,2108604,14664,1706,69,277,156,252,6696,6042,333,5218,271,5526,8,11046,10283,7455,1877,c3a1f39b21a53b2a6aa7394c3d57e942ff7544c16660bcc28dc20ef131b15272
+cp,rx-perfcycles-nodes,large-1-1-cp,1,large,,18658,2107898,15956,1885,86,308,160,263,7547,6875,352,5900,291,6218,21,12022,11175,8245,1972,bb1e388fbfcd0a67c59bd4dae06cb256a67d6cd427a75bb88086e9e6e85efb95
+group,rx-perfcycles-nodes,large-1-1-group,1,large,,16487,2108182,13815,1793,162,297,160,260,6207,5601,323,4730,285,5057,9,10416,9694,6991,1773,f557c2d04b981e4f59de195d4d319a6efb28e92695eb92937caafa0870ce82ce
