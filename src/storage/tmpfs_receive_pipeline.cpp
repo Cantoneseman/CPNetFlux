@@ -27,6 +27,21 @@ bool lowWindow(const Info& info, socklen_t length) {
     }
     return false;
 }
+// Incoming out-of-order packets are a local pressure signal. The sender's
+// retransmission count is not available in the receiving socket's TCP_INFO.
+template <typename Info>
+std::uint32_t incomingReordering(const Info& info, socklen_t length, std::uint32_t* prior) {
+    if constexpr (requires { info.tcpi_rcv_ooopack; }) {
+        if (prior && length >= offsetof(Info, tcpi_rcv_ooopack) + sizeof(info.tcpi_rcv_ooopack)) {
+            const auto count = info.tcpi_rcv_ooopack;
+            const auto delta = *prior == UINT32_MAX || count < *prior ? 0U : count - *prior;
+            *prior = count;
+            return delta;
+        }
+    }
+    return 0;
+}
+
 double cpuSeconds() {
     timespec ts{};
     if (::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts)) return 0;
@@ -94,11 +109,25 @@ common::Result<unsigned> PageWorkers::parseLimit(std::string_view setting) {
     if (setting == "adaptive") return 0U;
     if (setting.size() == 1 && setting[0] >= '1' && setting[0] <= '8')
         return static_cast<unsigned>(setting[0] - '0');
-    return common::Status::invalidArgument("CPNETFLUX_TMPFS_PREPARE must be off, adaptive, local, local_adaptive or 1..8");
+    return common::Status::invalidArgument("CPNETFLUX_TMPFS_PREPARE must be off, adaptive, local, local_adaptive, inline1..inline8 or 1..8");
 }
 
-void PageConcurrency::update(double rate, bool starved, bool pressure) noexcept {
-    if (fixed_ || rate <= 0) return;
+void PageConcurrency::update(double rate, bool starved, bool pressure,
+                             double cpuPerGiB, bool reordered) noexcept {
+    if (fixed_ || stopped_ || rate <= 0) return;
+    // Two consecutive costly windows. Do not penalize a single cold start.
+    // Once stopped, no further probes on this inode, including new ranges.
+    const bool expensive = cpuPerGiB >= 0.75;
+    const bool regressed = previousRate_ > 0 && rate < previousRate_ * 0.90;
+    if ((starved && pressure && (expensive || regressed)) ||
+        (reordered && (expensive || starved))) {
+        if (++slowWindows_ >= 2) {
+            stopped_ = true;
+            return;
+        }
+    } else {
+        slowWindows_ = 0;
+    }
     if (hold_) {
         --hold_;
     } else if (previousLimit_) {
@@ -118,7 +147,20 @@ void PageConcurrency::update(double rate, bool starved, bool pressure) noexcept 
     previousRate_ = rate;
 }
 
-PageFile::PageFile(unsigned fixed) : control_(fixed), since_(Clock::now()) {}
+PageFile::PageFile(unsigned fixed)
+    : permits_(std::clamp(fixed, 1U, PageWorkers::kMaximum)), control_(fixed), since_(Clock::now()) {}
+
+PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait) {
+    const auto t = Clock::now();
+    permits_.acquire();
+    wait = std::chrono::duration<double>(Clock::now() - t).count();
+    const auto active = ++populating_;
+    auto batch = populate(start, length);
+    batch.peak = active;
+    --populating_;
+    permits_.release();
+    return batch;
+}
 
 PageWorkers::PageWorkers(int preferredNode) {
     try {
@@ -146,6 +188,9 @@ std::future<PageBatch> PageWorkers::schedule(std::shared_ptr<PageFile> file,
     auto future = job.done.get_future();
     {
         std::lock_guard lock(mutex_);
+        // Pair with observeBatch under the same mutex. Other lanes may
+        // have checked bypass() just before the controller switched off.
+        if (job.file->control_.stopped()) return {};
         queue_.push_back(std::move(job));
     }
     changed_.notify_one();
@@ -183,22 +228,36 @@ void PageWorkers::run(int preferredNode) {
 }
 
 void PageWorkers::observe(PageFile& file, std::uint64_t received, double waited,
-                          int socket, PagePreparationStats& stats) {
+                          int socket, PagePreparationStats& stats, double cpu,
+                          std::uint32_t* previousOutOfOrder) {
+    std::uint32_t reordered = 0;
     bool low = false, backlog = false;
 #ifdef __linux__
     if (socket >= 0) {
         tcp_info info{};
         socklen_t length = sizeof(info);
-        if (::getsockopt(socket, IPPROTO_TCP, TCP_INFO, &info, &length) == 0)
+        if (::getsockopt(socket, IPPROTO_TCP, TCP_INFO, &info, &length) == 0) {
             low = lowWindow(info, length);
+            reordered = incomingReordering(info, length, previousOutOfOrder);
+        }
         int queued = 0;
         backlog = ::ioctl(socket, FIONREAD, &queued) == 0 && queued >= 256 * 1024;
     }
 #endif
+    observeBatch(file, received, waited, stats, cpu, low, backlog, reordered);
+}
+
+void PageWorkers::observeBatch(PageFile& file, std::uint64_t received, double waited,
+                               PagePreparationStats& stats, double cpu, bool low,
+                               bool backlog, std::uint32_t reordered) {
+    stats.reordered += reordered;
     ++stats.samples;
     stats.lowWindow += low;
     stats.backlog += backlog;
     std::lock_guard lock(mutex_);
+    if (file.control_.stopped()) return;
+    file.cpu_ += cpu;
+    file.reordered_ += reordered;
     file.received_ += received;
     ++file.samples_;
     file.stalled_ += waited >= 0.00005;
@@ -209,7 +268,14 @@ void PageWorkers::observe(PageFile& file, std::uint64_t received, double waited,
         const auto seconds = std::chrono::duration<double>(now - file.since_).count();
         if (seconds > 0)
             file.control_.update(file.received_ / seconds, file.stalled_ * 4 >= file.samples_,
-                                file.pressure_ * 4 >= file.samples_);
+                                file.pressure_ * 4 >= file.samples_,
+                                file.cpu_ * (1ULL << 30) / file.received_, file.reordered_ >= 32);
+        if (file.control_.stopped()) {
+            file.bypass_.store(true, std::memory_order_release);
+            ++stats.exits;
+        }
+        file.cpu_ = 0;
+        file.reordered_ = 0;
         file.received_ = 0;
         file.samples_ = file.stalled_ = file.pressure_ = 0;
         file.since_ = now;

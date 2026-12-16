@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
+#include <semaphore>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -33,6 +35,7 @@ class PagePreference {
 struct PagePreparationStats {
     int preferredNode = -1;
     std::uint64_t preferredBatches = 0;
+    std::uint64_t bypassBytes = 0, exits = 0, reordered = 0, inlineBatches = 0;
     std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
     std::uint64_t samples = 0, lowWindow = 0, backlog = 0, adjustments = 0;
     std::uint64_t node0 = 0, node1 = 0;
@@ -46,12 +49,15 @@ class PageConcurrency {
  public:
     explicit PageConcurrency(unsigned fixed) : fixed_(fixed), limit_(fixed ? fixed : 4) {}
     unsigned limit() const noexcept { return limit_; }
-    void update(double bytesPerSecond, bool starved, bool pressure) noexcept;
+    void update(double bytesPerSecond, bool starved, bool pressure,
+                double cpuPerGiB = 0, bool reordered = false) noexcept;
+    bool stopped() const noexcept { return stopped_; }
  private:
     unsigned fixed_, limit_;
     unsigned previousLimit_ = 0;
     double previousRate_ = 0;
-    unsigned hold_ = 0;
+    unsigned hold_ = 0, slowWindows_ = 0;
+    bool stopped_ = false;
 };
 
 struct PageBatch {
@@ -67,10 +73,19 @@ class PageFile {
     friend class PageWorkers;
  public:
     explicit PageFile(unsigned fixed);
+    bool bypass() const noexcept { return bypass_.load(std::memory_order_acquire); }
+    // Called synchronously by the receiving lane. The permit only covers the
+    // kernel page operation, never socket I/O, CRC, a checkpoint or publication.
+    PageBatch populateHere(void* start, std::size_t length, double& wait);
  private:
+    std::counting_semaphore<8> permits_;
+    std::atomic<unsigned> populating_{0};
+    std::atomic<bool> bypass_{false};
     PageConcurrency control_;
     unsigned active_ = 0;
     std::uint64_t received_ = 0;
+    double cpu_ = 0;
+    std::uint64_t reordered_ = 0;
     unsigned samples_ = 0, stalled_ = 0, pressure_ = 0;
     std::chrono::steady_clock::time_point since_;
 };
@@ -88,7 +103,11 @@ class PageWorkers {
     PageWorkers& operator=(const PageWorkers&) = delete;
     std::future<PageBatch> schedule(std::shared_ptr<PageFile> file, void* start, std::size_t bytes);
     void observe(PageFile& file, std::uint64_t received, double waited, int socket,
-                 PagePreparationStats& stats);
+                 PagePreparationStats& stats, double cpu = 0,
+                 std::uint32_t* previousOutOfOrder = nullptr);
+    void observeBatch(PageFile& file, std::uint64_t received, double waited,
+                      PagePreparationStats& stats, double cpu, bool low, bool backlog,
+                      std::uint32_t reordered);
  private:
     struct Job {
         std::shared_ptr<PageFile> file;

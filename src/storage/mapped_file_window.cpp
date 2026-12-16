@@ -172,6 +172,11 @@ void MappedFileWindow::prepareAhead(std::shared_ptr<PageWorkers> workers,
     socket_ = socket;
 }
 
+void MappedFileWindow::prepareInline(std::shared_ptr<PageFile> file, std::uint64_t rangeEnd) {
+    pageFile_ = std::move(file);
+    rangeEnd_ = std::min(rangeEnd, fileSize_);
+}
+
 int MappedFileWindow::drainPageJob(bool consume) {
     if (!job_.valid()) return 0;
     using namespace std::chrono;
@@ -194,7 +199,8 @@ int MappedFileWindow::drainPageJob(bool consume) {
     pages.node0 += result.node == 0;
     pages.node1 += result.node == 1;
     readyEnd_ = submittedEnd_;
-    if (consume) workers_->observe(*pageFile_, received_, wait, socket_, pages);
+    if (consume) workers_->observe(*pageFile_, received_, wait, socket_, pages,
+                                    result.cpuSeconds, &previousOutOfOrder_);
     received_ = 0;
     return 0;
 }
@@ -203,6 +209,34 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
     if (offset >= rangeEnd_ || count > rangeEnd_ - offset)
         return common::Status::invalidArgument("tmpfs preparation outside range");
     const auto end = std::min(rangeEnd_, base_ + stats_.activeMappedBytes);
+    if (!workers_) {
+        // Populate only this lane's bounded partition. Never touch bytes beyond
+        // the range end. No temporary file or final assembly pass.
+        auto& pages = stats_.pages;
+        const auto length = std::min<std::uint64_t>(end - offset, std::max<std::size_t>(1U << 20, count));
+        double wait = 0;
+        const auto batch = pageFile_->populateHere(static_cast<std::uint8_t*>(mapping_) + (offset - base_),
+                                                   length, wait);
+        ++pages.inlineBatches;
+        ++pages.batches;
+        pages.waitSeconds += wait;
+        pages.waits += wait >= 0.00005;
+        pages.prepareSeconds += batch.seconds;
+        pages.cpuSeconds += batch.cpuSeconds;
+        pages.peak = std::max(pages.peak, batch.peak);
+        if (batch.error) {
+            ++pages.failures;
+            if (batch.error != ENOTSUP && batch.error != EINVAL && batch.error != ENOSYS)
+                return common::Status::systemError("inline tmpfs page preparation", batch.error);
+            pageFile_.reset();
+        } else {
+            pages.bytes += length;
+            pages.node0 += batch.node == 0;
+            pages.node1 += batch.node == 1;
+            readyEnd_ = offset + length;
+        }
+        return common::Status::ok();
+    }
     auto schedule = [&](std::uint64_t begin) {
         const auto length = std::min<std::uint64_t>(end - begin, PageWorkers::kBatch);
         job_ = workers_->schedule(pageFile_, static_cast<std::uint8_t*>(mapping_) + (begin - base_), length);
@@ -211,16 +245,26 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
     // Sequential, fresh ranges only. The next batch is prepared while the
     // current one is receiving DATA, with no second mapping or payload copy.
     while (offset + count > readyEnd_) {
+        // Never skip an already submitted batch, even when another lane
+        // tripped the guard. A real failure must reach the transaction.
+        if (!job_.valid() && pageFile_->bypass()) break;
         if (!job_.valid()) schedule(std::max(readyEnd_, offset));
         if (const int error = drainPageJob(true)) {
             if (error == ENOTSUP || error == EINVAL || error == ENOSYS) {
+                pageFile_.reset();
                 workers_.reset();  // unchanged direct receive on unsupported kernels
                 return common::Status::ok();
             }
             return common::Status::systemError("tmpfs page preparation", error);
         }
     }
-    if (!job_.valid() && readyEnd_ < end) schedule(readyEnd_);
+    if (pageFile_->bypass()) {
+        bypassed_ = true;
+        workers_.reset();
+        pageFile_.reset();
+    } else if (!job_.valid() && readyEnd_ < end) {
+        schedule(readyEnd_);
+    }
     return common::Status::ok();
 }
 
@@ -341,7 +385,10 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
     const auto status = ensureMapped(offset);
     if (!status.isOk()) return status;
     const auto count = std::min<std::uint64_t>(requested, stats_.activeMappedBytes - (offset - base_));
-    if (workers_ && count == requested && offset + count > readyEnd_) {
+    if (pageFile_ || bypassed_) directOffset_ = offset;
+    if (rangeEnd_ && (offset >= rangeEnd_ || count > rangeEnd_ - offset))
+        return common::Status::invalidArgument("tmpfs span outside range");
+    if (pageFile_ && count == requested && offset + count > readyEnd_) {
         const auto prepared = prepare(offset, count);
         if (!prepared.isOk()) return prepared;
     }

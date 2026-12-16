@@ -77,7 +77,7 @@ def main():
             adaptive = env | {"CPNETFLUX_TMPFS_PREPARE": "adaptive"}
             fault = adaptive | {"LD_PRELOAD": str(args.fault_library.resolve()),
                                 "CPNETFLUX_TEST_PAGE_FAILURE": "1"}
-            modes = ["2", "adaptive", "local", "local_adaptive"]
+            modes = ["2", "adaptive", "local", "local_adaptive", "inline2"]
             if ctypes.CDLL(str(args.fault_library.resolve())).cpnetflux_test_can_fault_pages():
                 failed = subprocess.run(trial, env=fault, capture_output=True, timeout=25)
                 assert failed.returncode > 0 and b"injected page ENOMEM" in failed.stderr, failed.stderr
@@ -100,8 +100,11 @@ def main():
                                                          not any(x["batches"] for x in pages)):
                         assert not any(x["batches"] for x in pages), pages
                     elif not any(x["failures"] for x in pages):
-                        assert sum(x["bytes"] for x in pages) == original.stat().st_size, pages
-                        assert 0 < max(x["peak"] for x in pages) <= (2 if mode == "2" else 8)
+                        assert sum(x["bytes"] + x["bypass_bytes"] for x in pages) == original.stat().st_size, pages
+                        assert 0 < max(x["peak"] for x in pages) <= (2 if mode in ("2", "inline2") else 8)
+                        if mode == "inline2":
+                            assert all(x["inline_batches"] == x["batches"] > 0 for x in pages)
+                        assert sum(x["guard_exits"] for x in pages) <= 1
                     else:
                         # Old kernels may reject MADV_POPULATE_WRITE on this filesystem.
                         assert all(x["failures"] == x["batches"] == 1 for x in pages), pages

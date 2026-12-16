@@ -48,7 +48,9 @@ class MappedFileWindow {
     common::Result<std::span<std::uint8_t>> writableSpan(std::uint64_t offset, std::size_t requested);
     void prepareAhead(std::shared_ptr<PageWorkers> workers, std::shared_ptr<PageFile> file,
                       std::uint64_t rangeEnd, int socket);
+    void prepareInline(std::shared_ptr<PageFile> file, std::uint64_t rangeEnd);
     void recordDirectReceive(std::size_t bytes) {
+        if (bypassed_ && directOffset_ >= readyEnd_) stats_.pages.bypassBytes += bytes;
         if (workers_) received_ += bytes;
         ++stats_.directReceiveCalls;
         stats_.directReceivedBytes += bytes;
@@ -64,6 +66,9 @@ class MappedFileWindow {
     std::shared_ptr<PageFile> pageFile_;
     std::future<PageBatch> job_;
     std::uint64_t rangeEnd_ = 0, readyEnd_ = 0, submittedEnd_ = 0, received_ = 0;
+    std::uint32_t previousOutOfOrder_ = UINT32_MAX;
+    bool bypassed_ = false;
+    std::uint64_t directOffset_ = 0;
     int socket_ = -1;
     int fd_;
     std::uint64_t fileSize_, base_ = 0;

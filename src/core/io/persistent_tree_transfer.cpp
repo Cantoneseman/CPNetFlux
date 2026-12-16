@@ -1129,12 +1129,20 @@ class RangeFileCoordinator {
             return Status::invalidArgument("CPNETFLUX_RANGE_DIRECT_WRITE must be serial, parallel, file_serial or file_dual");
         std::optional<unsigned> pageLimit;
         bool prefer = false;
+        bool inlinePages = false;
         if (download && context.policy.automaticTcpDownload && !resume && plainTcpSocket >= 0) {
             const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
             if (prepare && (std::string_view(prepare) == "local" ||
                             std::string_view(prepare) == "local_adaptive")) {
                 prefer = true;
                 if (std::string_view(prepare) == "local_adaptive") pageLimit = 0;
+            } else if (prepare && std::string_view(prepare).starts_with("inline")) {
+                const auto value = std::string_view(prepare).substr(6);
+                const auto limit = storage::PageWorkers::parseLimit(value);
+                if (!limit.isOk() || !limit.value())
+                    return Status::invalidArgument("inline preparation requires a quota of 1..8");
+                pageLimit = limit.value();
+                inlinePages = true;
             } else if (prepare && std::string_view(prepare) != "off") {
                 const auto limit = storage::PageWorkers::parseLimit(prepare);
                 if (!limit.isOk()) return limit.status();
@@ -1187,7 +1195,7 @@ class RangeFileCoordinator {
                 }
                 if (entry->tmpfsDirect && pageLimit) {
                     try {
-                        if (!context.pageWorkers)
+                        if (!inlinePages && !context.pageWorkers)
                             context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
                         entry->pageFile = std::make_shared<storage::PageFile>(*pageLimit);
                     } catch (const std::system_error& error) {
@@ -1271,9 +1279,13 @@ class RangeFileCoordinator {
             const bool profile = observation && requested && std::string_view(requested) == "1";
             slot.mapped = entry->transaction->mappedWindow(profile, diagnoseWindows);
             if (entry->pageFile && !resume && plainTcpSocket >= 0 && id.chunkSize == (1U << 20) &&
-                id.rangeOffset % id.chunkSize == 0)
-                slot.mapped->prepareAhead(context.pageWorkers, entry->pageFile,
-                                          id.rangeOffset + id.rangeLength, plainTcpSocket);
+                id.rangeOffset % id.chunkSize == 0) {
+                const auto end = id.rangeOffset + id.rangeLength;
+                if (inlinePages)
+                    slot.mapped->prepareInline(entry->pageFile, end);
+                else if (context.pageWorkers)
+                    slot.mapped->prepareAhead(context.pageWorkers, entry->pageFile, end, plainTcpSocket);
+            }
         }
         slot.checksum = checksum::ChecksumComputer(id.checksumAlgorithm);
         for (const auto& missing:entry->transaction->missingRanges()) {
@@ -3718,6 +3730,10 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"bytes\":" << t.mappedWrite.pages.bytes
             << ",\"failures\":" << t.mappedWrite.pages.failures
             << ",\"peak\":" << t.mappedWrite.pages.peak
+            << ",\"inline_batches\":" << t.mappedWrite.pages.inlineBatches
+            << ",\"guard_exits\":" << t.mappedWrite.pages.exits
+            << ",\"bypass_bytes\":" << t.mappedWrite.pages.bypassBytes
+            << ",\"incoming_reordered\":" << t.mappedWrite.pages.reordered
             << ",\"preferred_node\":" << t.mappedWrite.pages.preferredNode
             << ",\"preferred_batches\":" << t.mappedWrite.pages.preferredBatches
             << ",\"limit\":" << t.mappedWrite.pages.limit

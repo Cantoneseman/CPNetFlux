@@ -403,3 +403,78 @@ TEST(TmpfsPagePipeline, ScopedPreferenceRestoresAndRespectsCallerPolicy) {
 }
 #endif
 #endif
+
+TEST(TmpfsPagePipeline, ExitRequiresSustainedCostAndIsStickyPerFile) {
+    using cpnetflux::storage::PageConcurrency;
+    PageConcurrency adaptive(0), fixed(4), other(0);
+    adaptive.update(100, true, true, 1.1);
+    EXPECT_FALSE(adaptive.stopped());
+    adaptive.update(101, false, false, 0.3);
+    adaptive.update(92, true, true, 1.3);
+    EXPECT_FALSE(adaptive.stopped());
+    adaptive.update(80, true, false, 1.1, true);
+    EXPECT_TRUE(adaptive.stopped());
+    adaptive.update(120, false, false, 0.1);
+    EXPECT_TRUE(adaptive.stopped());
+    for (int i = 0; i < 8; ++i) {
+        fixed.update(80, true, true, 2.5, true);
+        other.update(90, true, true, 0.2);
+    }
+    EXPECT_FALSE(fixed.stopped());
+    EXPECT_FALSE(other.stopped());
+}
+
+TEST(TmpfsPagePipeline, ExitDrainsOutstandingBatchAndSkipsLaterRanges) {
+    using namespace cpnetflux::storage;
+    constexpr auto batch = PageWorkers::kBatch;
+    constexpr auto end = 4 * batch;
+    WindowFile temp;
+    ASSERT_TRUE(temp.file.resize(end).isOk());
+    auto file = std::make_shared<PageFile>(0);
+    auto workers = std::make_shared<PageWorkers>();
+    MappedFileWindow window(temp.file.fd(), end);
+    window.prepareAhead(workers, file, 3*batch, -1);
+    ASSERT_TRUE(window.writableSpan(0,batch).isOk());
+    if (window.stats().pages.failures) GTEST_SKIP() << "MADV_POPULATE_WRITE unavailable";
+    window.recordDirectReceive(batch);
+    PagePreparationStats probe;
+    for (int i = 0; i < 2; ++i)
+        workers->observeBatch(*file, 128ULL<<20, 0.01, probe, 0.5, true, false, 40);
+    EXPECT_EQ(probe.exits, 1U);
+    ASSERT_TRUE(file->bypass());
+    EXPECT_FALSE(workers->schedule(file, nullptr, 0).valid());
+    for (int i=1; i<3; ++i) {
+        ASSERT_TRUE(window.writableSpan(i*batch,batch).isOk());
+        window.recordDirectReceive(batch);
+    }
+    ASSERT_TRUE(window.close().isOk());
+    EXPECT_EQ(window.stats().pages.bytes, 2*batch);
+    EXPECT_EQ(window.stats().pages.bypassBytes, batch);
+    EXPECT_EQ(window.stats().directReceivedBytes, 3*batch);
+    MappedFileWindow next(temp.file.fd(),end);
+    next.prepareAhead(workers,file,end,-1);
+    ASSERT_TRUE(next.writableSpan(3*batch,batch).isOk());
+    next.recordDirectReceive(batch);
+    ASSERT_TRUE(next.close().isOk());
+    EXPECT_EQ(next.stats().pages.batches, 0U);
+    EXPECT_EQ(next.stats().pages.bypassBytes, batch);
+}
+
+TEST(TmpfsPagePipeline, InlineOnlyPreparesCurrentPartitionAndClipsTail) {
+    using namespace cpnetflux::storage;
+    WindowFile temp;
+    constexpr std::uint64_t end = (2U<<20)+17;
+    ASSERT_TRUE(temp.file.resize(end+8192).isOk());
+    MappedFileWindow window(temp.file.fd(),end+8192);
+    window.prepareInline(std::make_shared<PageFile>(2),end);
+    ASSERT_TRUE(window.writableSpan(1U<<20,4096).isOk());
+    if (window.stats().pages.failures) GTEST_SKIP() << "MADV_POPULATE_WRITE unavailable";
+    EXPECT_EQ(window.stats().pages.bytes, 1U<<20);
+    EXPECT_FALSE(window.writableSpan(2U<<20,18).isOk());
+    ASSERT_TRUE(window.writableSpan(2U<<20,17).isOk());
+    ASSERT_TRUE(window.close().isOk());
+    EXPECT_EQ(window.stats().pages.bytes, (1U<<20)+17);
+    EXPECT_EQ(window.stats().pages.inlineBatches, 2U);
+    EXPECT_EQ(window.stats().pages.preferredBatches, 0U);
+    EXPECT_EQ(window.stats().directReceivedBytes, 0U);
+}
