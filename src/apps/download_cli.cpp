@@ -42,6 +42,17 @@ int cpnetflux::apps::download(int argc, char** argv, config::DownloadDefaults de
             return 2;
         }
     }
+    const auto* rawHandoffInterval = std::getenv("CPNETFLUX_EXPERIMENTAL_HANDOFF_INTERVAL_MIB");
+    if (rawHandoffInterval) {
+        const bool handoffSelected = options.value().automaticTcpDownload && !options.value().resume &&
+            (options.value().autoTmpfsHandoff || mode == Mode::HandoffReadv);
+        const auto interval = cpnetflux::config::parseExperimentalHandoffIntervalMiB(rawHandoffInterval);
+        if (!handoffSelected || !interval) {
+            std::cerr << "CPNETFLUX_EXPERIMENTAL_HANDOFF_INTERVAL_MIB must be 4, 16 or 64 and requires an active TCP handoff download\n";
+            return 2;
+        }
+        options.value().receiveHandoffIntervalBytes = *interval;
+    }
     // As with experimental mapped downloads, allocation failure on a store
     // can raise SIGBUS. Keep this opt-in confined to the download process.
     if (options.value().experimentalMappedDownload || mode == Mode::InlineCopy || mode == Mode::QueuedCopy) {

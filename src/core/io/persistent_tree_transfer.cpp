@@ -3321,7 +3321,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         // Transfer exclusive ownership of the socket, incoming frame and
         // current V3 lease for exactly one range. The lane waits for FILE_END
         // or an error before touching the lease, flushing or reading again.
-        receive_locality::HandoffCursor cursor;
+        receive_locality::HandoffCursor cursor(context->policy.receiveHandoffIntervalBytes);
         auto receivePayload = [&]() -> Status {
             for (;;) {
                 if (diagnose && !bucket.bytes) {

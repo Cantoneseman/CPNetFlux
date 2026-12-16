@@ -1,3 +1,4 @@
+#include "cpnetflux/config/tmpfs_receive_mode.h"
 #include "cpnetflux/core/io/receive_handoff.h"
 #include "cpnetflux/storage/mapped_file_window.h"
 #include "cpnetflux/storage/posix_file.h"
@@ -527,6 +528,33 @@ TEST(ReceiveLocality, AutomaticHandoffChecksLimitsAndFallsBackBeforeReading) {
         [](unsigned) -> std::shared_ptr<HandoffPool> { throw std::bad_alloc(); }));
     EXPECT_EQ(probes, 2);
     EXPECT_FALSE(allocation.pool);
+}
+
+TEST(ReceiveLocality, ParsesOnlySupportedExperimentalHandoffIntervals) {
+    using cpnetflux::config::parseExperimentalHandoffIntervalMiB;
+    EXPECT_EQ(parseExperimentalHandoffIntervalMiB("4"), 4ULL << 20);
+    EXPECT_EQ(parseExperimentalHandoffIntervalMiB("16"), 16ULL << 20);
+    EXPECT_EQ(parseExperimentalHandoffIntervalMiB("64"), 64ULL << 20);
+    EXPECT_FALSE(parseExperimentalHandoffIntervalMiB(""));
+    EXPECT_FALSE(parseExperimentalHandoffIntervalMiB("8"));
+    EXPECT_FALSE(parseExperimentalHandoffIntervalMiB("16x"));
+    EXPECT_FALSE(parseExperimentalHandoffIntervalMiB("4294967296"));
+}
+
+TEST(ReceiveLocality, HandoffCursorUsesConfiguredFrameCheckInterval) {
+    using namespace cpnetflux::core::io::receive_locality;
+    constexpr std::uint64_t interval = 16ULL << 20;
+    HandoffCursor cursor(interval);
+    EXPECT_EQ(cursor.interval, interval);
+    EXPECT_EQ(cursor.remaining, interval);
+    EXPECT_THROW(HandoffCursor(0), std::invalid_argument);
+    cursor.preferred = 0;
+    EXPECT_FALSE(cursor.afterFrame(interval - 1, [] { return 1; }));
+    EXPECT_EQ(cursor.remaining, std::uint64_t{1});
+    EXPECT_TRUE(cursor.afterFrame(1, [] { return 1; }));
+    EXPECT_EQ(cursor.remaining, interval);
+    HandoffCursor defaults;
+    EXPECT_EQ(defaults.interval, 4ULL << 20);
 }
 
 TEST(ReceiveLocality, HandoffOnlyAtFrameBoundariesAndStopsAfterMisses) {

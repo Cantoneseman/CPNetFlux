@@ -1706,6 +1706,8 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
     output << "  \"automatic_tcp_download\": " << (options.automaticTcpDownload ? "true" : "false") << ",\n";
     output << "  \"tmpfs_write_requested\": \"" << config::tmpfsReceiveName(options.tmpfsMode) << "\",\n";
     output << "  \"automatic_tmpfs_handoff_enabled\": " << (options.autoTmpfsHandoff ? "true" : "false") << ",\n";
+    output << "  \"receive_handoff_interval_bytes\": "
+           << (stats.handoffReadvBytes.load() ? options.receiveHandoffIntervalBytes : 0) << ",\n";
     output << "  \"buffered_tmpfs_bytes\": " << stats.bufferedTmpfsBytes.load() << ",\n";
     output << "  \"worker_readv_bytes\": " << stats.workerReadvBytes.load() << ",\n";
     output << "  \"handoff_readv_bytes\": " << stats.handoffReadvBytes.load() << ",\n";
@@ -2950,6 +2952,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         receiverPolicy.autoTmpfsHandoff = options.autoTmpfsHandoff && expectedTotalFiles == 1 &&
             options.linkSetLinks <= 1 && !options.reconnectAttempt &&
             !std::getenv("CPNETFLUX_RECEIVE_LOCALITY");
+        receiverPolicy.receiveHandoffIntervalBytes = options.receiveHandoffIntervalBytes;
     }
     receiverPolicy.experimentalMappedDownload = !upload && options.experimentalMappedDownload;
     receiverPolicy.limits.taskDeadline = options.transferDeadline;

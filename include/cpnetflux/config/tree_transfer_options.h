@@ -76,6 +76,7 @@ struct TreeTransferOptions {
     storage::FileIoConfig fileIo;
     bool automaticTcpDownload = false;
     bool autoTmpfsHandoff = false; // Only the download CLI opts in by default.
+    std::uint64_t receiveHandoffIntervalBytes = 4ULL << 20;
     config::TmpfsReceiveMode tmpfsMode = config::TmpfsReceiveMode::Off;
     bool experimentalMappedDownload = false; // Set only by the opt-in download executable.
     std::uint32_t rangeCheckpointBatchChunks = 0; // 0 preserves runtime environment/default.

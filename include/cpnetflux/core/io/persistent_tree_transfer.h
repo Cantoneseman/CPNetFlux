@@ -36,6 +36,7 @@ struct PersistentTransferPolicy {
     std::uint64_t rangeWriteBatchBytes = 0;
     bool automaticTcpDownload = false;
     bool autoTmpfsHandoff = false; // Known single-file CLI transfer, no override.
+    std::uint64_t receiveHandoffIntervalBytes = 4ULL << 20;
     config::TmpfsReceiveMode tmpfsMode = config::TmpfsReceiveMode::Off;
     bool experimentalMappedDownload = false;
     PersistentTransferLimits limits;

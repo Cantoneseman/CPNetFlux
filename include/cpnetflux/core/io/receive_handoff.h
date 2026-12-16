@@ -4,6 +4,7 @@
 #include "cpnetflux/core/io/receive_locality.h"
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -15,10 +16,15 @@ namespace cpnetflux::core::io::receive_locality {
 // A single calling lane owns the range, even when its successive pieces
 // execute on different threads. Never yield with a frame or IO credit open.
 struct HandoffCursor {
-    static constexpr std::uint64_t interval = 4ULL << 20;
+    static constexpr std::uint64_t defaultInterval = 4ULL << 20;
     static constexpr unsigned maxMisses = 3;
+    explicit HandoffCursor(std::uint64_t intervalBytes = defaultInterval)
+        : interval(intervalBytes), remaining(intervalBytes) {
+        if (!intervalBytes) throw std::invalid_argument("zero receive handoff interval");
+    }
     int preferred = -1;
-    std::uint64_t remaining = interval;
+    const std::uint64_t interval;
+    std::uint64_t remaining;
     unsigned misses = 0;
     unsigned yields = 0;
     bool yielded = false;
