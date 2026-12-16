@@ -124,7 +124,15 @@ struct TmpfsProgressWindow {
     std::uint64_t node0 = 0, node1 = 0, other = 0;
     double elapsed = 0;
 };
+struct TmpfsTimeBucket {
+    static constexpr std::uint64_t intervalMs = 50;
+    std::uint64_t tick = 0, node0 = 0, node1 = 0, other = 0;
+};
 struct PersistentFileTiming {
+    std::uint32_t receivePoolWorkers = 0;
+    double receivePoolWaitSeconds = 0;
+    bool tmpfsTimeOverflow = false;
+    std::vector<TmpfsTimeBucket> tmpfsTime;
     int receiveWorkerTid = 0;
     double receiveWorkerCpuSeconds = 0;
     std::vector<TmpfsProgressWindow> tmpfsProgress;
@@ -190,7 +198,7 @@ struct PersistentTreeStats {
     std::uint64_t rangeCompletions = 0;
     std::uint32_t receiverRangeCheckpointBatchChunks = 0; // 0 means no range observed.
     std::uint64_t bytes = 0;
-    std::uint64_t bufferedTmpfsBytes = 0, workerReadvBytes = 0;
+    std::uint64_t bufferedTmpfsBytes = 0, workerReadvBytes = 0, poolReadvBytes = 0;
     std::uint64_t payloadBytes = 0, skippedBytes = 0, loadedVerifiedChunks = 0, removedCorruptChunks = 0;
     storage::FileIoStats fileIoStats;
     std::vector<PersistentTreeChunkCrc> verifiedChunkCrcs;

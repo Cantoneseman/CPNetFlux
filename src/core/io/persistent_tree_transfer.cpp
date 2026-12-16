@@ -104,6 +104,10 @@ struct PersistentTransferContext {
     std::optional<int> pageNode;
     std::shared_ptr<storage::PageWorkers> pageWorkers;
     std::shared_ptr<RangeCheckpointQueue> checkpoints; // destroyed/joined before files
+    const std::chrono::steady_clock::time_point progressOrigin = std::chrono::steady_clock::now();
+    // Separate from writerPool. A receive job may wait on the socket for an
+    // entire range, so every lane must be able to run its single job at once.
+    std::shared_ptr<ReadyIoExecutor> receivePool;
 };
 std::shared_ptr<PersistentTransferContext> makePersistentTransferContext(const PersistentTransferPolicy& policy) {
     auto context = std::make_shared<PersistentTransferContext>();
@@ -3017,7 +3021,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 if (mode != TmpfsMode::Off && timing.receiverTmpfsDirect && !requestedResume &&
                     id.totalSize <= (8ULL << 30)) {
                     timing.tmpfsMode = mode;
-                    timing.receiverTmpfsDirect = mode == TmpfsMode::WorkerReadv;
+                    timing.receiverTmpfsDirect = config::usesReceiveWorker(mode);
                     timing.receiverMappedPayload = mode != TmpfsMode::QueuedPwrite;
                 }
                 stats->receiverRangeCheckpointBatchChunks = rangeEntry->checkpointBatch;
@@ -3105,11 +3109,27 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         if (stats->phaseTiming && rangeEntry && rangeEntry->tmpfsDirect && !requestedResume &&
             id.totalSize <= (8ULL << 30)) {
             const auto* windows = std::getenv("CPNETFLUX_TMPFS_WINDOWS");
-            if (windows && std::string_view(windows) == "1")
+            if (windows && std::string_view(windows) == "1") {
                 timing.tmpfsProgress.reserve((id.rangeLength + progressBytes - 1) / progressBytes);
+                timing.tmpfsTime.reserve(128);
+            }
         }
         auto recordProgress = [&](int node, std::uint64_t bytes) {
             if (!timing.tmpfsProgress.capacity()) return;
+            // All lanes in this download share an epoch. Attribute the whole
+            // completed frame to its finish tick, with no inter-lane lock.
+            auto& series = timing.tmpfsTime;
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                Clock::now() - context->progressOrigin).count();
+            const auto tick = ms / TmpfsTimeBucket::intervalMs;
+            if (series.empty() || series.back().tick != tick) {
+                if (series.size() < 128) series.push_back({tick});
+                else timing.tmpfsTimeOverflow = true;
+            }
+            if (!timing.tmpfsTimeOverflow) {
+                auto& sample = series.back();
+                (node == 0 ? sample.node0 : node == 1 ? sample.node1 : sample.other) += bytes;
+            }
             while (bytes) {
                 auto& trace = timing.tmpfsProgress;
                 if (trace.empty() || trace.back().node0 + trace.back().node1 + trace.back().other == progressBytes) {
@@ -3180,7 +3200,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                                 const auto i = first + n;
                                 stats->payloadBytes += logical[i].size();
                                 if (timing.tmpfsMode != TmpfsMode::Off &&
-                                    timing.tmpfsMode != TmpfsMode::WorkerReadv) {
+                                    !config::usesReceiveWorker(timing.tmpfsMode)) {
                                     const auto size = logical[i].size();
                                     stats->bufferedTmpfsBytes += size;
                                     if (stats->phaseTiming) {
@@ -3456,6 +3476,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     stats->payloadBytes += directLogicalBytes;
                     if (timing.tmpfsMode == TmpfsMode::WorkerReadv)
                         stats->workerReadvBytes += directLogicalBytes;
+                    else if (timing.tmpfsMode == TmpfsMode::PoolReadv)
+                        stats->poolReadvBytes += directLogicalBytes;
                     if (observation && id.rangeId != 0) {
                         ++observation->dataFrameCount;
                         observation->effectiveDataBytes += directLogicalBytes;
@@ -3624,18 +3646,33 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 if (!status.isOk()) { drainReceiverWriter(); return finishTransport(status); }
             }
         };
-        if (timing.tmpfsMode == TmpfsMode::WorkerReadv) {
+        if (config::usesReceiveWorker(timing.tmpfsMode)) {
             try {
-                // Explicit launch prevents deferred execution on the lane.
-                auto worker = std::async(std::launch::async, [&]() -> Status {
+                auto work = [&]() -> Status {
                     if (stats->phaseTiming) timing.receiveWorkerTid = ::gettid();
                     const double start = threadCpuSeconds(timing.rangeObservationEnabled);
                     auto result = receivePayload();
                     timing.receiveWorkerCpuSeconds = threadCpuSeconds(timing.rangeObservationEnabled) - start;
                     return result;
-                });
-                const auto result = worker.get();
-                if (!result.isOk()) return result;
+                };
+                if (timing.tmpfsMode == TmpfsMode::PoolReadv) {
+                    std::shared_ptr<ReadyIoExecutor> pool;
+                    {
+                        std::lock_guard lock(context->mutex);
+                        if (!context->receivePool)
+                            context->receivePool = std::make_shared<ReadyIoExecutor>(channelCount, channelCount);
+                        pool = context->receivePool;
+                    }
+                    // run() releases the closure before completing the promise.
+                    // The lane never submits a second job while one is active.
+                    timing.receivePoolWorkers = channelCount;
+                    auto result = pool->run(work, &timing.receivePoolWaitSeconds,
+                                            context->policy.limits.taskDeadline);
+                    if (!result.isOk()) return result;
+                } else {
+                    const auto result = std::async(std::launch::async, work).get();
+                    if (!result.isOk()) return result;
+                }
             } catch (const std::system_error& e) {
                 return Status::systemError("tmpfs receive worker", e.code().value());
             } catch (const std::exception& e) {
@@ -3821,10 +3858,20 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
         out << ",\"range_observation_enabled\":" << (t.rangeObservationEnabled ? "true" : "false")
             << ",\"range_observation_scope\":\"local_range_begin_write_complete_subintervals_overlap_not_wall\""
             << ",\"lane_tid\":" << t.laneTid << ",\"producer_tid\":" << t.producerTid
+            << ",\"receive_pool_workers\":" << t.receivePoolWorkers
+            << ",\"receive_pool_wait_seconds\":" << t.receivePoolWaitSeconds
             << ",\"receive_worker_tid\":" << t.receiveWorkerTid
             << ",\"receive_worker_cpu_seconds\":" << t.receiveWorkerCpuSeconds;
         if (!t.tmpfsProgress.empty()) {
-            out << ",\"tmpfs_progress\":[";
+            out << ",\"tmpfs_tick_ms\":" << TmpfsTimeBucket::intervalMs
+                << ",\"tmpfs_time_overflow\":" << (t.tmpfsTimeOverflow ? "true" : "false")
+                << ",\"tmpfs_time\":[";
+            for (const auto& sample : t.tmpfsTime) {
+                if (&sample != &t.tmpfsTime.front()) out << ',';
+                out << "{\"tick\":" << sample.tick << ",\"node0\":" << sample.node0
+                    << ",\"node1\":" << sample.node1 << ",\"other\":" << sample.other << '}';
+            }
+            out << "],\"tmpfs_progress\":[";
             bool comma = false;
             for (const auto& w : t.tmpfsProgress) {
                 if (comma) out << ',';
@@ -3843,6 +3890,7 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"lane_thread_cpu_seconds\":" << t.laneThreadCpuSeconds
             << ",\"lane_thread_cpu_scope\":\"" << (t.sender ? "payload_prepare_send_and_join" : "file_begin_through_result") << "\""
             << ",\"receiver_payload_execution\":\"" << (t.sender ? "not_receiver" :
+                t.tmpfsMode == config::TmpfsReceiveMode::PoolReadv ? "pool" :
                 t.tmpfsMode == config::TmpfsReceiveMode::WorkerReadv ? "worker" :
                 t.receiverInlinePayload ? "inline" : "queued") << "\""
             << ",\"sender_payload_execution\":\"" << (!t.sender ? "not_sender" : t.senderInlinePayload ? "inline" : "queued") << "\""
@@ -3978,7 +4026,7 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
                 << "\"clock\":\"CLOCK_THREAD_CPUTIME_ID\","
                 << "\"scope\":\"exact wrapper CPU includes timer cost; read/CRC/state on lane or receive worker; push on lane; pop/lease on lane or worker; write on lane/worker/pool; physical nested in range nested in write; excludes begin/finalize/background; counts are attempts not certified progress; read includes FILE_END; sleeping excluded\","
                 << "\"write_cpu_owner\":\"" << (t.stageWritePool ? "pool" :
-                    t.tmpfsMode == config::TmpfsReceiveMode::WorkerReadv ? "worker" :
+                    config::usesReceiveWorker(t.tmpfsMode) ? "worker" :
                     t.receiverInlinePayload ? "lane" : "writer") << "\","
                 << "\"local_work_executor\":" << (p.localWorkExecutor ? "true" : "false") << ','
                 << "\"socket_read_calls\":" << p.socketReadCalls << ",\"crc_calls\":" << p.crcCalls

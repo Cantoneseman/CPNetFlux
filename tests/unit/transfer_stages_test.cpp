@@ -2,6 +2,8 @@
 #include <gtest/gtest.h>
 #include "cpnetflux/core/io/dynamic_file_queue.h"
 #include <future>
+#include <set>
+#include <mutex>
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -165,4 +167,36 @@ TEST(ReadyIoExecutorTest, SelectionElidesPoolAtNaturalLaneBound) {
  ASSERT_TRUE(source.isOk());EXPECT_FALSE(source.value()->writerPool);ASSERT_TRUE(shared.isOk());ASSERT_TRUE(natural.isOk());EXPECT_TRUE(shared.value()->writerPool);EXPECT_FALSE(natural.value()->writerPool);
  setenv("CPNETFLUX_STAGE_WRITE_EXECUTOR","admission",1);auto admission=TransferStages::create(4,2,true);ASSERT_TRUE(admission.isOk());EXPECT_FALSE(admission.value()->writerPool);
  unsetenv("CPNETFLUX_STAGE_WRITE_EXECUTOR");unsetenv("CPNETFLUX_STAGE_WRITE_CONCURRENCY");
+}
+TEST(ReadyIoExecutorTest, ReusesBoundedThreadsForMultipleWavesOfExclusiveLanes) {
+    constexpr int lanes = 4;
+    ReadyIoExecutor pool(lanes, lanes);
+    std::set<std::thread::id> workers;
+    std::mutex guard;
+    for (int wave = 0; wave < 3; ++wave) {
+        std::promise<void> release;
+        auto gate = release.get_future().share();
+        std::vector<std::future<cpnetflux::common::Status>> jobs;
+        std::atomic<int> entered{0};
+        for (int i = 0; i < lanes; ++i) {
+            jobs.push_back(std::async(std::launch::async, [&] {
+                return pool.run([&] {
+                    {
+                        std::lock_guard lock(guard);
+                        workers.insert(std::this_thread::get_id());
+                    }
+                    ++entered;
+                    gate.wait();
+                    return cpnetflux::common::Status::ok();
+                });
+            }));
+        }
+        const auto limit = std::chrono::steady_clock::now() + 3s;
+        while (entered.load() < lanes && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(1ms);
+        EXPECT_EQ(entered.load(), lanes);
+        release.set_value();
+        for (auto& job : jobs) EXPECT_TRUE(job.get().isOk());
+        EXPECT_EQ(workers.size(), lanes);
+    }
 }
