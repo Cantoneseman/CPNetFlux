@@ -159,6 +159,41 @@ def main():
                 assert sum(t[k] for t in frames for k in ("buffered_node0_bytes", "buffered_node1_bytes",
                            "buffered_node_other_bytes")) == expected
                 shutil.rmtree(dest)
+            # Worker owns the socket for this range and returns errors to the lane.
+            worker = env | {key: "worker", "CPNETFLUX_TMPFS_WINDOWS": "1"}
+            failed = subprocess.run(trial, env=faulty | worker | {"CPNETFLUX_MAPPED_FAULT_ROOT": str(dest) + "/"},
+                                    capture_output=True, timeout=25)
+            assert failed.returncode > 0 and b"injected mmap ENOMEM" in failed.stderr, failed.stderr
+            assert not (dest / "a").exists() and not (dest / "b").exists()
+            for resume in (True, False):
+                run = subprocess.run(trial + (["--resume"] if resume else []), env=worker,
+                                     capture_output=True, timeout=25)
+                assert run.returncode == 0, run.stderr
+                info = json.loads(summary.read_text())
+                assert info["tmpfs_write_requested"] == ("off" if resume else "tmpfs_worker_readv")
+                assert not info["buffered_tmpfs_bytes"]
+                total = sum((source / name).stat().st_size for name in ("a", "b"))
+                assert info["worker_readv_bytes"] == (0 if resume else total)
+                for t in info["file_timings"]:
+                    if resume or t["relative_path"] not in ("a", "b"):
+                        assert t["receive_worker_tid"] == 0 and "tmpfs_progress" not in t
+                        continue
+                    assert t["receiver_payload_execution"] == "worker"
+                    assert t["receiver_write_backend"] == "tmpfs_worker_readv"
+                    assert t["receive_worker_tid"] > 0 and t["receive_worker_tid"] != t["lane_tid"]
+                    assert t["receive_worker_cpu_seconds"] > 0 and t["payload_pipeline_depth"] == 0
+                    m = t["mapped_write"]
+                    assert m["direct_received_bytes"] == t["length"] and m["written_bytes"] == 0
+                    assert m["map_calls"] == m["unmap_calls"] and not m["active_mapped_bytes"]
+                    left, prev = t["length"], 0
+                    for w in t["tmpfs_progress"]:
+                        size = w["node0"] + w["node1"] + w["other"]
+                        assert size == min(left, 64 << 20) and w["elapsed"] >= prev
+                        left, prev = left - size, w["elapsed"]
+                    assert left == 0
+                for original in source.iterdir():
+                    assert file_sha256(original) == file_sha256(dest / original.name)
+                shutil.rmtree(dest)
             # Exercise the actual filesystem hash, below the chunk-reuse threshold.
             names = {"a/x": b"nested", "a-.bin": b"prefix", "empty": b"", "space name": b"data"}
             for name, payload in names.items():

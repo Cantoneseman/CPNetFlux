@@ -37,6 +37,7 @@
 #include <mutex>
 #include <semaphore>
 #include <thread>
+#include <future>
 #include <ostream>
 #include <iomanip>
 #include <functional>
@@ -3016,7 +3017,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 if (mode != TmpfsMode::Off && timing.receiverTmpfsDirect && !requestedResume &&
                     id.totalSize <= (8ULL << 30)) {
                     timing.tmpfsMode = mode;
-                    timing.receiverTmpfsDirect = false;
+                    timing.receiverTmpfsDirect = mode == TmpfsMode::WorkerReadv;
                     timing.receiverMappedPayload = mode != TmpfsMode::QueuedPwrite;
                 }
                 stats->receiverRangeCheckpointBatchChunks = rangeEntry->checkpointBatch;
@@ -3098,6 +3099,31 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 }
             }
         } writerGuard{&receiverPipeline, &receiverWriter};
+        // Only the thread completing writes mutates this trace. Allocate before
+        // launching any worker. Cap it at 128 windows for a fresh 8 GiB range.
+        constexpr std::uint64_t progressBytes = 64ULL << 20;
+        if (stats->phaseTiming && rangeEntry && rangeEntry->tmpfsDirect && !requestedResume &&
+            id.totalSize <= (8ULL << 30)) {
+            const auto* windows = std::getenv("CPNETFLUX_TMPFS_WINDOWS");
+            if (windows && std::string_view(windows) == "1")
+                timing.tmpfsProgress.reserve((id.rangeLength + progressBytes - 1) / progressBytes);
+        }
+        auto recordProgress = [&](int node, std::uint64_t bytes) {
+            if (!timing.tmpfsProgress.capacity()) return;
+            while (bytes) {
+                auto& trace = timing.tmpfsProgress;
+                if (trace.empty() || trace.back().node0 + trace.back().node1 + trace.back().other == progressBytes) {
+                    if (trace.size() == trace.capacity()) return;
+                    trace.emplace_back();
+                }
+                auto& w = trace.back();
+                const auto amount = std::min(bytes, progressBytes - w.node0 - w.node1 - w.other);
+                (node == 0 ? w.node0 : node == 1 ? w.node1 : w.other) += amount;
+                bytes -= amount;
+                if (w.node0 + w.node1 + w.other == progressBytes)
+                    w.elapsed = secondsSince(fileStarted);
+            }
+        };
         auto writePayloads = [&](std::span<const PreparedPayload> slots) {
             const auto count = slots.size();
             bool stop = false;
@@ -3153,7 +3179,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                             for (std::size_t n = 0; n < group; ++n) {
                                 const auto i = first + n;
                                 stats->payloadBytes += logical[i].size();
-                                if (timing.tmpfsMode != TmpfsMode::Off) {
+                                if (timing.tmpfsMode != TmpfsMode::Off &&
+                                    timing.tmpfsMode != TmpfsMode::WorkerReadv) {
                                     const auto size = logical[i].size();
                                     stats->bufferedTmpfsBytes += size;
                                     if (stats->phaseTiming) {
@@ -3161,6 +3188,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                                         if (node == 0) timing.bufferedNode0 += size;
                                         else if (node == 1) timing.bufferedNode1 += size;
                                         else timing.bufferedNodeOther += size;
+                                        recordProgress(node, size);
                                     }
                                 }
                                 if (observation && id.rangeId != 0) {
@@ -3254,340 +3282,371 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             (void)::getsockname(socket->fd(), reinterpret_cast<sockaddr*>(&localEndpoint), &localLength);
             (void)::getpeername(socket->fd(), reinterpret_cast<sockaddr*>(&peerEndpoint), &peerLength);
         }
-        for (;;) {
-            if (diagnose && !bucket.bytes) {
-                bucket.hasFaults = ::getrusage(RUSAGE_THREAD, &bucket.previous) == 0;
-                bucket.started = Clock::now();
-            }
-            const auto payloadStarted = Clock::now();
-            const auto previousCapacity = incoming.payload.capacity();
-            protocol::FrameHeader receivedHeader;
-            OptionalThreadCpuTimer socketCpu(receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
-            if (receiverCpu.enabled) ++receiverCpu.socketReadCalls;
-            status = PersistentDataSession::readNextHeader(socket, socket->dataPayloadLimit(), &receivedHeader);
-            socketCpu.stop();
-            if (!status.isOk()) {
-                drainReceiverWriter();
-                (void)notify(callback, id, status, true);
-                return finishTransport(status);
-            }
-            bool directReceived = false;
-            std::size_t directLogicalBytes = 0;
-            std::uint32_t directCrc = 0;
-            double directReadSeconds = secondsSince(payloadStarted);
-            double directChecksumSeconds = 0;
-            const bool directEligible = (timing.receiverTmpfsDirect || directMmapReceive.value()) &&
-                rangeEntry && timing.receiverMappedPayload &&
-                timing.receiverInlinePayload && socket->transport() == DataTransport::Tcp &&
-                !socket->tlsEnabled() && receivedHeader.type == FrameType::Data &&
-                receivedHeader.flags == protocol::kDataChecksum &&
-                receivedHeader.payloadSize > 4 &&
-                id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c;
-            if (directEligible) {
-                directLogicalBytes = receivedHeader.payloadSize - 4;
-                bool directLeaseStarted = false;
-                if (ready) {
-                    OptionalThreadCpuTimer leaseCpu(
-                        receiverCpu.enabled ? &receiverCpu.leaseCpuSeconds : nullptr);
-                    if (receiverCpu.enabled) ++receiverCpu.leaseStartCalls;
-                    status = executor->startIo(*lease, directLogicalBytes);
-                    if (!status.isOk()) {
-                        drainReceiverWriter();
-                        (void)notify(callback, id, status, true);
-                        return finishTransport(status);
-                    }
-                    directLeaseStarted = true;
+        // Transfer exclusive ownership of the socket, incoming frame and
+        // current V3 lease for exactly one range. The lane waits for FILE_END
+        // or an error before touching the lease, flushing or reading again.
+        auto receivePayload = [&]() -> Status {
+            for (;;) {
+                if (diagnose && !bucket.bytes) {
+                    bucket.hasFaults = ::getrusage(RUSAGE_THREAD, &bucket.previous) == 0;
+                    bucket.started = Clock::now();
                 }
-                auto direct = RangeFileCoordinator::receiveDirect(rangeEntry, id, receivedHeader.offset,
-                    directLogicalBytes, [&](std::span<std::uint8_t> destination)
-                        -> common::Result<checksum::ChecksumValue> {
-                        std::uint32_t expectedChecksum = 0;
-                        const auto readStarted = Clock::now();
-                        {
-                            OptionalThreadCpuTimer directSocketCpu(
-                                receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
-                            status = PersistentDataSession::readDataPayloadInto(socket, receivedHeader,
-                                destination.data(), destination.size(), &expectedChecksum);
-                        }
-                        directReadSeconds += secondsSince(readStarted);
-                        if (!status.isOk()) return status;
-
-                        const auto checksumStarted = Clock::now();
-                        OptionalThreadCpuTimer crcCpu(receiverCpu.enabled ? &receiverCpu.crcCpuSeconds : nullptr);
-                        if (receiverCpu.enabled) {
-                            ++receiverCpu.crcCalls;
-                            receiverCpu.crcBytes += destination.size();
-                        }
-                        auto verified = PersistentDataSession::verifyDataPayloadChecksum(
-                            destination.data(), destination.size(), expectedChecksum);
-                        crcCpu.stop();
-                        if (payloadObservation) {
-                            payloadObservation->frameCrcBytes += destination.size();
-                            payloadObservation->frameCrcSeconds += secondsSince(checksumStarted);
-                        }
-                        if (!verified.isOk()) return verified.status();
-
-                        auto logicalHeader = receivedHeader;
-                        logicalHeader.flags = 0;
-                        logicalHeader.payloadSize = static_cast<std::uint32_t>(destination.size());
-                        OptionalThreadCpuTimer stateCpu(
-                            receiverCpu.enabled ? &receiverCpu.stateCpuSeconds : nullptr);
-                        if (receiverCpu.enabled) ++receiverCpu.stateCalls;
-                        status = state.dataWithChecksum(logicalHeader, destination.size(), verified.value());
-                        stateCpu.stop();
-                        if (!status.isOk()) return status;
-                        directCrc = verified.value().value;
-                        directChecksumSeconds += secondsSince(checksumStarted);
-                        return verified.value();
-                    }, observation);
-                Status directStatus = direct.isOk() ? Status::ok() : direct.status();
-                if (directLeaseStarted) {
-                    OptionalThreadCpuTimer leaseCpu(
-                        receiverCpu.enabled ? &receiverCpu.leaseCpuSeconds : nullptr);
-                    if (receiverCpu.enabled) ++receiverCpu.leaseFinishCalls;
-                    const auto finished = executor->finishIo(*lease, directLogicalBytes);
-                    if (directStatus.isOk() && !finished.isOk()) directStatus = finished;
-                }
-                if (!directStatus.isOk()) {
-                    drainReceiverWriter();
-                    (void)notify(callback, id, directStatus, true);
-                    return finishTransport(directStatus);
-                }
-                directReceived = direct.value();
-            }
-            if (directReceived) {
-                if (stats->phaseTiming) {
-                    // Sample execution after each successful direct frame. This
-                    // measures the lane, not the NUMA placement of file pages.
-                    const int node = receive_locality::currentNode();
-                    if (node == 0) timing.directNode0 += directLogicalBytes;
-                    else if (node == 1) timing.directNode1 += directLogicalBytes;
-                    else timing.directNodeOther += directLogicalBytes;
-                }
-                incoming.header = receivedHeader;
-                incoming.payload.clear();
-            } else {
-                OptionalThreadCpuTimer bufferedSocketCpu(
-                    receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
-                status = PersistentDataSession::readPayload(socket, receivedHeader,
-                    socket->dataPayloadLimit(), &incoming);
-                bufferedSocketCpu.stop();
+                const auto payloadStarted = Clock::now();
+                const auto previousCapacity = incoming.payload.capacity();
+                protocol::FrameHeader receivedHeader;
+                OptionalThreadCpuTimer socketCpu(receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
+                if (receiverCpu.enabled) ++receiverCpu.socketReadCalls;
+                status = PersistentDataSession::readNextHeader(socket, socket->dataPayloadLimit(), &receivedHeader);
+                socketCpu.stop();
                 if (!status.isOk()) {
                     drainReceiverWriter();
                     (void)notify(callback, id, status, true);
                     return finishTransport(status);
                 }
-            }
-            const auto& data = incoming;
-            stats->wireBytes += protocol::kFrameHeaderSize + data.header.payloadSize;
-            if (data.header.type == FrameType::FileEnd) {
-                tracePersistentProtocol("receiver", "file_end_read", channelIndex, &id);
-                receiverPipeline.close();
-                if (receiverWriter.joinable()) {
-                    const auto joinStarted = observeMember ? memberWorkNow() : 0;
-                    receiverWriter.join();
-                    if (observeMember) {
-                        memberSample.splitJoin(joinStarted, workerLoopExit, memberWorkNow());
-                        memberSample.workerEntrySeconds = workerEntered - createStarted;
+                bool directReceived = false;
+                std::size_t directLogicalBytes = 0;
+                std::uint32_t directCrc = 0;
+                double directReadSeconds = secondsSince(payloadStarted);
+                double directChecksumSeconds = 0;
+                const bool directEligible = (timing.receiverTmpfsDirect || directMmapReceive.value()) &&
+                    rangeEntry && timing.receiverMappedPayload &&
+                    timing.receiverInlinePayload && socket->transport() == DataTransport::Tcp &&
+                    !socket->tlsEnabled() && receivedHeader.type == FrameType::Data &&
+                    receivedHeader.flags == protocol::kDataChecksum &&
+                    receivedHeader.payloadSize > 4 &&
+                    id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c;
+                if (directEligible) {
+                    directLogicalBytes = receivedHeader.payloadSize - 4;
+                    bool directLeaseStarted = false;
+                    if (ready) {
+                        OptionalThreadCpuTimer leaseCpu(
+                            receiverCpu.enabled ? &receiverCpu.leaseCpuSeconds : nullptr);
+                        if (receiverCpu.enabled) ++receiverCpu.leaseStartCalls;
+                        status = executor->startIo(*lease, directLogicalBytes);
+                        if (!status.isOk()) {
+                            drainReceiverWriter();
+                            (void)notify(callback, id, status, true);
+                            return finishTransport(status);
+                        }
+                        directLeaseStarted = true;
+                    }
+                    auto direct = RangeFileCoordinator::receiveDirect(rangeEntry, id, receivedHeader.offset,
+                        directLogicalBytes, [&](std::span<std::uint8_t> destination)
+                            -> common::Result<checksum::ChecksumValue> {
+                            std::uint32_t expectedChecksum = 0;
+                            const auto readStarted = Clock::now();
+                            {
+                                OptionalThreadCpuTimer directSocketCpu(
+                                    receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
+                                status = PersistentDataSession::readDataPayloadInto(socket, receivedHeader,
+                                    destination.data(), destination.size(), &expectedChecksum);
+                            }
+                            directReadSeconds += secondsSince(readStarted);
+                            if (!status.isOk()) return status;
+
+                            const auto checksumStarted = Clock::now();
+                            OptionalThreadCpuTimer crcCpu(receiverCpu.enabled ? &receiverCpu.crcCpuSeconds : nullptr);
+                            if (receiverCpu.enabled) {
+                                ++receiverCpu.crcCalls;
+                                receiverCpu.crcBytes += destination.size();
+                            }
+                            auto verified = PersistentDataSession::verifyDataPayloadChecksum(
+                                destination.data(), destination.size(), expectedChecksum);
+                            crcCpu.stop();
+                            if (payloadObservation) {
+                                payloadObservation->frameCrcBytes += destination.size();
+                                payloadObservation->frameCrcSeconds += secondsSince(checksumStarted);
+                            }
+                            if (!verified.isOk()) return verified.status();
+
+                            auto logicalHeader = receivedHeader;
+                            logicalHeader.flags = 0;
+                            logicalHeader.payloadSize = static_cast<std::uint32_t>(destination.size());
+                            OptionalThreadCpuTimer stateCpu(
+                                receiverCpu.enabled ? &receiverCpu.stateCpuSeconds : nullptr);
+                            if (receiverCpu.enabled) ++receiverCpu.stateCalls;
+                            status = state.dataWithChecksum(logicalHeader, destination.size(), verified.value());
+                            stateCpu.stop();
+                            if (!status.isOk()) return status;
+                            directCrc = verified.value().value;
+                            directChecksumSeconds += secondsSince(checksumStarted);
+                            return verified.value();
+                        }, observation);
+                    Status directStatus = direct.isOk() ? Status::ok() : direct.status();
+                    if (directLeaseStarted) {
+                        OptionalThreadCpuTimer leaseCpu(
+                            receiverCpu.enabled ? &receiverCpu.leaseCpuSeconds : nullptr);
+                        if (receiverCpu.enabled) ++receiverCpu.leaseFinishCalls;
+                        const auto finished = executor->finishIo(*lease, directLogicalBytes);
+                        if (directStatus.isOk() && !finished.isOk()) directStatus = finished;
+                    }
+                    if (!directStatus.isOk()) {
+                        drainReceiverWriter();
+                        (void)notify(callback, id, directStatus, true);
+                        return finishTransport(directStatus);
+                    }
+                    directReceived = direct.value();
+                }
+                if (directReceived) {
+                    if (stats->phaseTiming) {
+                        // Sample execution after each successful direct frame. This
+                        // measures the executing CPU, not the location of file pages.
+                        const int node = receive_locality::currentNode();
+                        if (node == 0) timing.directNode0 += directLogicalBytes;
+                        else if (node == 1) timing.directNode1 += directLogicalBytes;
+                        else timing.directNodeOther += directLogicalBytes;
+                        recordProgress(node, directLogicalBytes);
+                    }
+                    incoming.header = receivedHeader;
+                    incoming.payload.clear();
+                } else {
+                    OptionalThreadCpuTimer bufferedSocketCpu(
+                        receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
+                    status = PersistentDataSession::readPayload(socket, receivedHeader,
+                        socket->dataPayloadLimit(), &incoming);
+                    bufferedSocketCpu.stop();
+                    if (!status.isOk()) {
+                        drainReceiverWriter();
+                        (void)notify(callback, id, status, true);
+                        return finishTransport(status);
                     }
                 }
-                timing.payloadPipelineDepth = timing.receiverInlinePayload ? 0 : static_cast<std::uint32_t>(receiverDepth.value());
-                timing.pipelineBudgetBytes = timing.receiverInlinePayload ? 0 : receiverPipelineChunkBytes * receiverDepth.value();
-                timing.pipelineHighWatermarkBytes = receiverPipeline.highWatermarkBytes();
-                timing.pipelineProducerWaits = receiverPipeline.producerWaitCount();
-                timing.pipelineConsumerWaits = receiverPipeline.consumerWaitCount();
-                timing.pipelineProducerWaitSeconds = receiverPipeline.producerWaitSeconds();
-                timing.pipelineConsumerWaitSeconds = receiverPipeline.consumerWaitSeconds();
-                if (!writerTerminal.isOk()) return finishTransport(writerTerminal);
-                auto ended = state.end(data.header, data.payload.data(), data.payload.size());
-                if (!ended.isOk()) return ended.status();
-                const auto resultDeadline = lifetime.beginResult(id);
-                if (ready) {
-                    status = executor->awaitResult(*lease, WorkClock::now(), resultDeadline);
-                    if (!status.isOk()) return finishTransport(status);
+                const auto& data = incoming;
+                stats->wireBytes += protocol::kFrameHeaderSize + data.header.payloadSize;
+                if (data.header.type == FrameType::FileEnd) {
+                    tracePersistentProtocol("receiver", "file_end_read", channelIndex, &id);
+                    receiverPipeline.close();
+                    if (receiverWriter.joinable()) {
+                        const auto joinStarted = observeMember ? memberWorkNow() : 0;
+                        receiverWriter.join();
+                        if (observeMember) {
+                            memberSample.splitJoin(joinStarted, workerLoopExit, memberWorkNow());
+                            memberSample.workerEntrySeconds = workerEntered - createStarted;
+                        }
+                    }
+                    timing.payloadPipelineDepth = timing.receiverInlinePayload ? 0 : static_cast<std::uint32_t>(receiverDepth.value());
+                    timing.pipelineBudgetBytes = timing.receiverInlinePayload ? 0 : receiverPipelineChunkBytes * receiverDepth.value();
+                    timing.pipelineHighWatermarkBytes = receiverPipeline.highWatermarkBytes();
+                    timing.pipelineProducerWaits = receiverPipeline.producerWaitCount();
+                    timing.pipelineConsumerWaits = receiverPipeline.consumerWaitCount();
+                    timing.pipelineProducerWaitSeconds = receiverPipeline.producerWaitSeconds();
+                    timing.pipelineConsumerWaitSeconds = receiverPipeline.consumerWaitSeconds();
+                    if (!writerTerminal.isOk()) return finishTransport(writerTerminal);
+                    auto ended = state.end(data.header, data.payload.data(), data.payload.size());
+                    if (!ended.isOk()) return ended.status();
+                    const auto resultDeadline = lifetime.beginResult(id);
+                    if (ready) {
+                        status = executor->awaitResult(*lease, WorkClock::now(), resultDeadline);
+                        if (!status.isOk()) return finishTransport(status);
+                    }
+                    if (fileStatus.isOk() && rangeEntry) {
+                        Timer finalized{&timing.finalizeSeconds};
+                        fileStatus = RangeFileCoordinator::complete(rangeEntry, ended.value(), ended.value().checksum,
+                            (data.header.flags & protocol::kRangeSkipped) != 0, observation);
+                    }
+                    return Status::ok();
                 }
-                if (fileStatus.isOk() && rangeEntry) {
-                    Timer finalized{&timing.finalizeSeconds};
-                    fileStatus = RangeFileCoordinator::complete(rangeEntry, ended.value(), ended.value().checksum,
-                        (data.header.flags & protocol::kRangeSkipped) != 0, observation);
-                }
-                break;
-            }
-            if (directReceived) {
-                timing.payloadIoSeconds += directReadSeconds;
-                timing.checksumSeconds += directChecksumSeconds;
-                if (!timing.firstPayloadSeconds) timing.firstPayloadSeconds = secondsSince(fileStarted);
-                // Only reuse a CRC after verification, range certification and lease completion.
-                stats->verifiedChunkCrcs.push_back(PersistentTreeChunkCrc{
-                    id.relativePath, id.totalSize, receivedHeader.offset, directLogicalBytes, directCrc});
-                stats->payloadBytes += directLogicalBytes;
-                if (observation && id.rangeId != 0) {
-                    ++observation->dataFrameCount;
-                    observation->effectiveDataBytes += directLogicalBytes;
-                }
-                if (payloadObservation) {
-                    ++payloadObservation->dataFrameCount;
-                    payloadObservation->framePayloadBytes += receivedHeader.payloadSize;
-                }
-                continue;
-            }
-            const double bufferedReadSeconds = secondsSince(payloadStarted);
-            timing.payloadIoSeconds += bufferedReadSeconds;
-            if (!timing.firstPayloadSeconds) timing.firstPayloadSeconds = secondsSince(fileStarted);
-            const auto checksumStarted = Clock::now();
-            // Validate before either writer path consumes or recycles this frame storage.
-            std::span<const std::uint8_t> logical(data.payload);
-            std::vector<std::uint8_t> decodedPayload;
-            if (payloadObservation) {
-                auto& p = *payloadObservation;
-                ++p.dataFrameCount;
-                const bool allocated = data.payload.capacity() > previousCapacity;
-                p.framePayloadAllocations += allocated;
-                p.framePayloadReuses += !allocated;
-                if (allocated) p.framePayloadAllocatedCapacityBytes += data.payload.capacity();
-                p.framePayloadPeakCapacityBytes = std::max<std::uint64_t>(
-                    p.framePayloadPeakCapacityBytes, data.payload.capacity());
-                p.framePayloadBytes += data.payload.size();
-                p.framePayloadCapacityBytes += data.payload.capacity();
-            }
-            std::optional<std::uint32_t> expectedDigest;
-            if (data.header.flags & protocol::kDataChecksum) {
-                if (id.checksumAlgorithm==checksum::ChecksumAlgorithm::None || logical.size()<=4) {
-                    drainReceiverWriter();
-                    return Status::invalidArgument("unexpected DATA checksum");
-                }
-                expectedDigest=(static_cast<std::uint32_t>(logical[0])<<24)|
-                    (static_cast<std::uint32_t>(logical[1])<<16)|
-                    (static_cast<std::uint32_t>(logical[2])<<8)|logical[3];
-                logical = logical.subspan(4);
-            }
-            if (data.header.flags & protocol::kDataCompressed) {
-                const auto decoding = payloadObservation ? Clock::now() : Clock::time_point{};
-                auto codec = protocol::compressedDataPayloadCodec(logical.data(),logical.size());
-                if (!codec.isOk()) { drainReceiverWriter(); return codec.status(); }
-                // Zlib predates negotiation; any other codec must have been offered in the request.
-                if (codec.value() != protocol::CompressionCodec::Zlib &&
-                    !(context->policy.options.hotPathCompression.codecMask &
-                      protocol::compressionCodecBit(codec.value()))) {
-                    drainReceiverWriter();
-                    return Status::invalidArgument("compressed DATA codec was not negotiated for this V3 session");
-                }
-                auto size = protocol::compressedDataPayloadLogicalLength(logical.data(),logical.size());
-                if (!size.isOk()) { drainReceiverWriter(); return size.status(); }
-                auto decoded = protocol::decodeCompressedDataPayload(logical.data(),logical.size(),
-                    size.value(),PersistentDataSession::kMaxPayload);
-                if (!decoded.isOk()) { ++stats->runtime.decompressionFailures; drainReceiverWriter(); return decoded.status(); }
-                ++timing.compressedFrames;
-                decodedPayload = std::move(decoded.value());
-                logical = decodedPayload;
-                if (payloadObservation) {
-                    ++payloadObservation->decompressionCalls;
-                    payloadObservation->decompressionSeconds += secondsSince(decoding);
-                }
-                ++stats->runtime.compressedFrames;
-                stats->runtime.compressedLogicalBytes += logical.size();
-                stats->runtime.compressedWireBytes += data.payload.size();
-            }
-            if (id.checksumAlgorithm!=checksum::ChecksumAlgorithm::None && !expectedDigest) {
-                drainReceiverWriter();
-                return Status::invalidArgument("DATA checksum is required before checkpointing");
-            }
-            if (expectedDigest) {
-                const auto checking = payloadObservation || diagnose ? Clock::now() : Clock::time_point{};
-                OptionalThreadCpuTimer crcCpu(receiverCpu.enabled ? &receiverCpu.crcCpuSeconds : nullptr);
-                if (receiverCpu.enabled) { ++receiverCpu.crcCalls; receiverCpu.crcBytes += logical.size(); }
-                checksum::ChecksumComputer checksum(id.checksumAlgorithm);
-                checksum.update(logical.data(),logical.size());
-                const auto actualDigest = checksum.finalize().value;
-                if (payloadObservation || diagnose) {
-                    const auto elapsed = secondsSince(checking);
-                    if (diagnose) bucket.crc += elapsed;
+                if (directReceived) {
+                    timing.payloadIoSeconds += directReadSeconds;
+                    timing.checksumSeconds += directChecksumSeconds;
+                    if (!timing.firstPayloadSeconds) timing.firstPayloadSeconds = secondsSince(fileStarted);
+                    // Only reuse a CRC after verification, range certification and lease completion.
+                    stats->verifiedChunkCrcs.push_back(PersistentTreeChunkCrc{
+                        id.relativePath, id.totalSize, receivedHeader.offset, directLogicalBytes, directCrc});
+                    stats->payloadBytes += directLogicalBytes;
+                    if (timing.tmpfsMode == TmpfsMode::WorkerReadv)
+                        stats->workerReadvBytes += directLogicalBytes;
+                    if (observation && id.rangeId != 0) {
+                        ++observation->dataFrameCount;
+                        observation->effectiveDataBytes += directLogicalBytes;
+                    }
                     if (payloadObservation) {
-                        payloadObservation->frameCrcBytes += logical.size();
-                        payloadObservation->frameCrcSeconds += elapsed;
+                        ++payloadObservation->dataFrameCount;
+                        payloadObservation->framePayloadBytes += receivedHeader.payloadSize;
                     }
+                    continue;
                 }
-                if (actualDigest!=*expectedDigest) {
+                const double bufferedReadSeconds = secondsSince(payloadStarted);
+                timing.payloadIoSeconds += bufferedReadSeconds;
+                if (!timing.firstPayloadSeconds) timing.firstPayloadSeconds = secondsSince(fileStarted);
+                const auto checksumStarted = Clock::now();
+                // Validate before either writer path consumes or recycles this frame storage.
+                std::span<const std::uint8_t> logical(data.payload);
+                std::vector<std::uint8_t> decodedPayload;
+                if (payloadObservation) {
+                    auto& p = *payloadObservation;
+                    ++p.dataFrameCount;
+                    const bool allocated = data.payload.capacity() > previousCapacity;
+                    p.framePayloadAllocations += allocated;
+                    p.framePayloadReuses += !allocated;
+                    if (allocated) p.framePayloadAllocatedCapacityBytes += data.payload.capacity();
+                    p.framePayloadPeakCapacityBytes = std::max<std::uint64_t>(
+                        p.framePayloadPeakCapacityBytes, data.payload.capacity());
+                    p.framePayloadBytes += data.payload.size();
+                    p.framePayloadCapacityBytes += data.payload.capacity();
+                }
+                std::optional<std::uint32_t> expectedDigest;
+                if (data.header.flags & protocol::kDataChecksum) {
+                    if (id.checksumAlgorithm==checksum::ChecksumAlgorithm::None || logical.size()<=4) {
+                        drainReceiverWriter();
+                        return Status::invalidArgument("unexpected DATA checksum");
+                    }
+                    expectedDigest=(static_cast<std::uint32_t>(logical[0])<<24)|
+                        (static_cast<std::uint32_t>(logical[1])<<16)|
+                        (static_cast<std::uint32_t>(logical[2])<<8)|logical[3];
+                    logical = logical.subspan(4);
+                }
+                if (data.header.flags & protocol::kDataCompressed) {
+                    const auto decoding = payloadObservation ? Clock::now() : Clock::time_point{};
+                    auto codec = protocol::compressedDataPayloadCodec(logical.data(),logical.size());
+                    if (!codec.isOk()) { drainReceiverWriter(); return codec.status(); }
+                    // Zlib predates negotiation; any other codec must have been offered in the request.
+                    if (codec.value() != protocol::CompressionCodec::Zlib &&
+                        !(context->policy.options.hotPathCompression.codecMask &
+                          protocol::compressionCodecBit(codec.value()))) {
+                        drainReceiverWriter();
+                        return Status::invalidArgument("compressed DATA codec was not negotiated for this V3 session");
+                    }
+                    auto size = protocol::compressedDataPayloadLogicalLength(logical.data(),logical.size());
+                    if (!size.isOk()) { drainReceiverWriter(); return size.status(); }
+                    auto decoded = protocol::decodeCompressedDataPayload(logical.data(),logical.size(),
+                        size.value(),PersistentDataSession::kMaxPayload);
+                    if (!decoded.isOk()) { ++stats->runtime.decompressionFailures; drainReceiverWriter(); return decoded.status(); }
+                    ++timing.compressedFrames;
+                    decodedPayload = std::move(decoded.value());
+                    logical = decodedPayload;
+                    if (payloadObservation) {
+                        ++payloadObservation->decompressionCalls;
+                        payloadObservation->decompressionSeconds += secondsSince(decoding);
+                    }
+                    ++stats->runtime.compressedFrames;
+                    stats->runtime.compressedLogicalBytes += logical.size();
+                    stats->runtime.compressedWireBytes += data.payload.size();
+                }
+                if (id.checksumAlgorithm!=checksum::ChecksumAlgorithm::None && !expectedDigest) {
                     drainReceiverWriter();
-                    return Status::invalidArgument("DATA checksum mismatch before write");
+                    return Status::invalidArgument("DATA checksum is required before checkpointing");
                 }
-            }
-            auto logicalHeader=data.header;
-            logicalHeader.flags=0;logicalHeader.payloadSize=logical.size();
-            OptionalThreadCpuTimer stateCpu(receiverCpu.enabled ? &receiverCpu.stateCpuSeconds : nullptr);
-            if (receiverCpu.enabled) ++receiverCpu.stateCalls;
-            status = expectedDigest
-                ? state.dataWithChecksum(logicalHeader, logical.size(),
-                    checksum::ChecksumValue{id.checksumAlgorithm, *expectedDigest})
-                : state.data(logicalHeader, logical.size(), logical.data());
-            stateCpu.stop();
-            timing.checksumSeconds += secondsSince(checksumStarted);
-            if (!status.isOk()) { drainReceiverWriter(); return finishTransport(status); }
-            PreparedPayload prepared;
-            prepared.offset = data.header.offset;
-            prepared.frameChecksum = expectedDigest.value_or(0);
-            prepared.checksumPresent = expectedDigest.has_value();
-            if (!decodedPayload.empty()) {
-                prepared.bytes = std::move(decodedPayload);
-                prepared.logicalBytes = prepared.bytes.size();
-            } else {
-                prepared.bytes = std::move(incoming.payload);
-                prepared.logicalOffset = expectedDigest ? 4 : 0;
-                prepared.logicalBytes = logical.size();
-            }
-            if (timing.receiverInlinePayload) {
-                const bool traceData = traceDataOffset(id, prepared.offset, prepared.logicalBytes);
-                if (traceData)
-                    tracePersistentProtocol("receiver", "data_inline_write_begin", channelIndex,
-                        &id, prepared.offset, prepared.logicalBytes);
-                const auto writeStarted = diagnose ? Clock::now() : Clock::time_point{};
-                status = writePayloads({&prepared, 1});
-                if (diagnose && status.isOk()) {
-                    bucket.write += secondsSince(writeStarted);
-                    bucket.read += bufferedReadSeconds;
-                    if (bufferedReadSeconds >= 25e-6) {
-                        ++bucket.slowReads;
-                        bucket.slowRead += bufferedReadSeconds;
+                if (expectedDigest) {
+                    const auto checking = payloadObservation || diagnose ? Clock::now() : Clock::time_point{};
+                    OptionalThreadCpuTimer crcCpu(receiverCpu.enabled ? &receiverCpu.crcCpuSeconds : nullptr);
+                    if (receiverCpu.enabled) { ++receiverCpu.crcCalls; receiverCpu.crcBytes += logical.size(); }
+                    checksum::ChecksumComputer checksum(id.checksumAlgorithm);
+                    checksum.update(logical.data(),logical.size());
+                    const auto actualDigest = checksum.finalize().value;
+                    if (payloadObservation || diagnose) {
+                        const auto elapsed = secondsSince(checking);
+                        if (diagnose) bucket.crc += elapsed;
+                        if (payloadObservation) {
+                            payloadObservation->frameCrcBytes += logical.size();
+                            payloadObservation->frameCrcSeconds += elapsed;
+                        }
                     }
-                    bucket.bytes += prepared.logicalBytes;
-                    ++bucket.frames;
-                    const auto end = prepared.offset + prepared.logicalBytes;
-                    if (bucket.bytes >= diagnosticBucketBytes || end == id.rangeOffset + id.rangeLength) {
-                        const auto finished = Clock::now();
-                        rusage usage{};
-                        const auto faults = ::getrusage(RUSAGE_THREAD, &usage) == 0 && bucket.hasFaults
-                            ? usage.ru_minflt - bucket.previous.ru_minflt : -1L;
-                        using Ns = std::chrono::nanoseconds;
-                        const auto from = std::chrono::duration_cast<Ns>(bucket.started.time_since_epoch());
-                        const auto to = std::chrono::duration_cast<Ns>(finished.time_since_epoch());
-                        emitStderrObservation(
-                            "CPNETFLUX_RX_RANGE_BUCKET {\"channel\":%u,\"tid\":%ld,\"range_id\":%llu,"
-                            "\"local_port\":%u,\"peer_port\":%u,\"end_offset\":%llu,\"bytes\":%llu,"
-                            "\"begin_ns\":%lld,\"end_ns\":%lld,\"frames\":%llu,\"slow_reads\":%llu,"
-                            "\"read_seconds\":%.9f,\"slow_read_seconds\":%.9f,\"crc_seconds\":%.9f,"
-                            "\"write_seconds\":%.9f,\"minor_faults\":%ld}\n",
-                            channelIndex, static_cast<long>(::gettid()), static_cast<unsigned long long>(id.rangeId),
-                            static_cast<unsigned>(ntohs(localEndpoint.sin_port)),
-                            static_cast<unsigned>(ntohs(peerEndpoint.sin_port)),
-                            static_cast<unsigned long long>(end), static_cast<unsigned long long>(bucket.bytes),
-                            static_cast<long long>(from.count()), static_cast<long long>(to.count()),
-                            static_cast<unsigned long long>(bucket.frames),
-                            static_cast<unsigned long long>(bucket.slowReads), bucket.read, bucket.slowRead,
-                            bucket.crc, bucket.write, faults);
-                        bucket = {};
+                    if (actualDigest!=*expectedDigest) {
+                        drainReceiverWriter();
+                        return Status::invalidArgument("DATA checksum mismatch before write");
                     }
                 }
-                if (traceData)
-                    tracePersistentProtocol("receiver", "data_inline_write_end", channelIndex,
-                        &id, prepared.offset, prepared.logicalBytes, status.isOk() ? 0 : 1);
-                incoming.payload = std::move(prepared.bytes);
-            } else {
-                OptionalThreadCpuTimer pushCpu(receiverCpu.enabled ? &receiverCpu.pushCpuSeconds : nullptr);
-                if (receiverCpu.enabled) ++receiverCpu.pushCalls;
-                status = receiverPipeline.push(std::move(prepared), &incoming.payload);
+                auto logicalHeader=data.header;
+                logicalHeader.flags=0;logicalHeader.payloadSize=logical.size();
+                OptionalThreadCpuTimer stateCpu(receiverCpu.enabled ? &receiverCpu.stateCpuSeconds : nullptr);
+                if (receiverCpu.enabled) ++receiverCpu.stateCalls;
+                status = expectedDigest
+                    ? state.dataWithChecksum(logicalHeader, logical.size(),
+                        checksum::ChecksumValue{id.checksumAlgorithm, *expectedDigest})
+                    : state.data(logicalHeader, logical.size(), logical.data());
+                stateCpu.stop();
+                timing.checksumSeconds += secondsSince(checksumStarted);
+                if (!status.isOk()) { drainReceiverWriter(); return finishTransport(status); }
+                PreparedPayload prepared;
+                prepared.offset = data.header.offset;
+                prepared.frameChecksum = expectedDigest.value_or(0);
+                prepared.checksumPresent = expectedDigest.has_value();
+                if (!decodedPayload.empty()) {
+                    prepared.bytes = std::move(decodedPayload);
+                    prepared.logicalBytes = prepared.bytes.size();
+                } else {
+                    prepared.bytes = std::move(incoming.payload);
+                    prepared.logicalOffset = expectedDigest ? 4 : 0;
+                    prepared.logicalBytes = logical.size();
+                }
+                if (timing.receiverInlinePayload) {
+                    const bool traceData = traceDataOffset(id, prepared.offset, prepared.logicalBytes);
+                    if (traceData)
+                        tracePersistentProtocol("receiver", "data_inline_write_begin", channelIndex,
+                            &id, prepared.offset, prepared.logicalBytes);
+                    const auto writeStarted = diagnose ? Clock::now() : Clock::time_point{};
+                    status = writePayloads({&prepared, 1});
+                    if (diagnose && status.isOk()) {
+                        bucket.write += secondsSince(writeStarted);
+                        bucket.read += bufferedReadSeconds;
+                        if (bufferedReadSeconds >= 25e-6) {
+                            ++bucket.slowReads;
+                            bucket.slowRead += bufferedReadSeconds;
+                        }
+                        bucket.bytes += prepared.logicalBytes;
+                        ++bucket.frames;
+                        const auto end = prepared.offset + prepared.logicalBytes;
+                        if (bucket.bytes >= diagnosticBucketBytes || end == id.rangeOffset + id.rangeLength) {
+                            const auto finished = Clock::now();
+                            rusage usage{};
+                            const auto faults = ::getrusage(RUSAGE_THREAD, &usage) == 0 && bucket.hasFaults
+                                ? usage.ru_minflt - bucket.previous.ru_minflt : -1L;
+                            using Ns = std::chrono::nanoseconds;
+                            const auto from = std::chrono::duration_cast<Ns>(bucket.started.time_since_epoch());
+                            const auto to = std::chrono::duration_cast<Ns>(finished.time_since_epoch());
+                            emitStderrObservation(
+                                "CPNETFLUX_RX_RANGE_BUCKET {\"channel\":%u,\"tid\":%ld,\"range_id\":%llu,"
+                                "\"local_port\":%u,\"peer_port\":%u,\"end_offset\":%llu,\"bytes\":%llu,"
+                                "\"begin_ns\":%lld,\"end_ns\":%lld,\"frames\":%llu,\"slow_reads\":%llu,"
+                                "\"read_seconds\":%.9f,\"slow_read_seconds\":%.9f,\"crc_seconds\":%.9f,"
+                                "\"write_seconds\":%.9f,\"minor_faults\":%ld}\n",
+                                channelIndex, static_cast<long>(::gettid()), static_cast<unsigned long long>(id.rangeId),
+                                static_cast<unsigned>(ntohs(localEndpoint.sin_port)),
+                                static_cast<unsigned>(ntohs(peerEndpoint.sin_port)),
+                                static_cast<unsigned long long>(end), static_cast<unsigned long long>(bucket.bytes),
+                                static_cast<long long>(from.count()), static_cast<long long>(to.count()),
+                                static_cast<unsigned long long>(bucket.frames),
+                                static_cast<unsigned long long>(bucket.slowReads), bucket.read, bucket.slowRead,
+                                bucket.crc, bucket.write, faults);
+                            bucket = {};
+                        }
+                    }
+                    if (traceData)
+                        tracePersistentProtocol("receiver", "data_inline_write_end", channelIndex,
+                            &id, prepared.offset, prepared.logicalBytes, status.isOk() ? 0 : 1);
+                    incoming.payload = std::move(prepared.bytes);
+                } else {
+                    OptionalThreadCpuTimer pushCpu(receiverCpu.enabled ? &receiverCpu.pushCpuSeconds : nullptr);
+                    if (receiverCpu.enabled) ++receiverCpu.pushCalls;
+                    status = receiverPipeline.push(std::move(prepared), &incoming.payload);
+                }
+                if (!status.isOk()) { drainReceiverWriter(); return finishTransport(status); }
             }
-            if (!status.isOk()) { drainReceiverWriter(); return finishTransport(status); }
+        };
+        if (timing.tmpfsMode == TmpfsMode::WorkerReadv) {
+            try {
+                // Explicit launch prevents deferred execution on the lane.
+                auto worker = std::async(std::launch::async, [&]() -> Status {
+                    if (stats->phaseTiming) timing.receiveWorkerTid = ::gettid();
+                    const double start = threadCpuSeconds(timing.rangeObservationEnabled);
+                    auto result = receivePayload();
+                    timing.receiveWorkerCpuSeconds = threadCpuSeconds(timing.rangeObservationEnabled) - start;
+                    return result;
+                });
+                const auto result = worker.get();
+                if (!result.isOk()) return result;
+            } catch (const std::system_error& e) {
+                return Status::systemError("tmpfs receive worker", e.code().value());
+            } catch (const std::exception& e) {
+                return Status::runtimeError(e.what());
+            }
+        } else {
+            const auto result = receivePayload();
+            if (!result.isOk()) return result;
         }
+        if (!timing.tmpfsProgress.empty() && !timing.tmpfsProgress.back().elapsed)
+            timing.tmpfsProgress.back().elapsed = secondsSince(fileStarted);
         const bool preferred = preference && preference->active();
         preference.reset();
         tracePersistentProtocol("receiver", "commit_begin", channelIndex, &id);
@@ -3762,7 +3821,20 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
         out << ",\"range_observation_enabled\":" << (t.rangeObservationEnabled ? "true" : "false")
             << ",\"range_observation_scope\":\"local_range_begin_write_complete_subintervals_overlap_not_wall\""
             << ",\"lane_tid\":" << t.laneTid << ",\"producer_tid\":" << t.producerTid
-            << ",\"buffered_node0_bytes\":" << t.bufferedNode0
+            << ",\"receive_worker_tid\":" << t.receiveWorkerTid
+            << ",\"receive_worker_cpu_seconds\":" << t.receiveWorkerCpuSeconds;
+        if (!t.tmpfsProgress.empty()) {
+            out << ",\"tmpfs_progress\":[";
+            bool comma = false;
+            for (const auto& w : t.tmpfsProgress) {
+                if (comma) out << ',';
+                out << "{\"node0\":" << w.node0 << ",\"node1\":" << w.node1
+                    << ",\"other\":" << w.other << ",\"elapsed\":" << w.elapsed << '}';
+                comma = true;
+            }
+            out << ']';
+        }
+        out << ",\"buffered_node0_bytes\":" << t.bufferedNode0
             << ",\"buffered_node1_bytes\":" << t.bufferedNode1
             << ",\"buffered_node_other_bytes\":" << t.bufferedNodeOther
             << ",\"direct_node0_bytes\":" << t.directNode0
@@ -3770,7 +3842,9 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"direct_node_other_bytes\":" << t.directNodeOther
             << ",\"lane_thread_cpu_seconds\":" << t.laneThreadCpuSeconds
             << ",\"lane_thread_cpu_scope\":\"" << (t.sender ? "payload_prepare_send_and_join" : "file_begin_through_result") << "\""
-            << ",\"receiver_payload_execution\":\"" << (t.sender ? "not_receiver" : t.receiverInlinePayload ? "inline" : "queued") << "\""
+            << ",\"receiver_payload_execution\":\"" << (t.sender ? "not_receiver" :
+                t.tmpfsMode == config::TmpfsReceiveMode::WorkerReadv ? "worker" :
+                t.receiverInlinePayload ? "inline" : "queued") << "\""
             << ",\"sender_payload_execution\":\"" << (!t.sender ? "not_sender" : t.senderInlinePayload ? "inline" : "queued") << "\""
             << ",\"receiver_write_backend\":\"" << (t.sender ? "not_receiver" :
                 t.tmpfsMode != config::TmpfsReceiveMode::Off ? config::tmpfsReceiveName(t.tmpfsMode) :
@@ -3902,8 +3976,10 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             const auto& p = t.receiverCpuObservation;
             out << "{\"schema\":\"cpnetflux_receiver_cpu_observation_v1\","
                 << "\"clock\":\"CLOCK_THREAD_CPUTIME_ID\","
-                << "\"scope\":\"exact wrapper CPU includes timer cost; read/CRC/state/push on lane; pop/lease on lane or writer; write on lane/writer/pool; physical nested in range nested in write; excludes begin/finalize/background; counts are attempts not certified progress; read includes FILE_END; sleeping excluded\","
-                << "\"write_cpu_owner\":\"" << (t.stageWritePool ? "pool" : t.receiverInlinePayload ? "lane" : "writer") << "\","
+                << "\"scope\":\"exact wrapper CPU includes timer cost; read/CRC/state on lane or receive worker; push on lane; pop/lease on lane or worker; write on lane/worker/pool; physical nested in range nested in write; excludes begin/finalize/background; counts are attempts not certified progress; read includes FILE_END; sleeping excluded\","
+                << "\"write_cpu_owner\":\"" << (t.stageWritePool ? "pool" :
+                    t.tmpfsMode == config::TmpfsReceiveMode::WorkerReadv ? "worker" :
+                    t.receiverInlinePayload ? "lane" : "writer") << "\","
                 << "\"local_work_executor\":" << (p.localWorkExecutor ? "true" : "false") << ','
                 << "\"socket_read_calls\":" << p.socketReadCalls << ",\"crc_calls\":" << p.crcCalls
                 << ",\"crc_bytes\":" << p.crcBytes << ",\"state_calls\":" << p.stateCalls

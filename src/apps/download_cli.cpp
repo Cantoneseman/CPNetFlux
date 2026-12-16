@@ -29,11 +29,12 @@ int cpnetflux::apps::download(int argc, char** argv, config::DownloadDefaults de
     if (const auto* raw = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE");
         raw && options.value().automaticTcpDownload && !options.value().resume) {
         const std::string_view requested(raw);
-        if (requested == "inline") mode = Mode::InlineCopy;
+        if (requested == "worker") mode = Mode::WorkerReadv;
+        else if (requested == "inline") mode = Mode::InlineCopy;
         else if (requested == "queue") mode = Mode::QueuedCopy;
         else if (requested == "pwrite") mode = Mode::QueuedPwrite;
         else if (requested != "off") {
-            std::cerr << "CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE must be off, inline, queue or pwrite\n";
+            std::cerr << "CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE must be off, worker, inline, queue or pwrite\n";
             return 2;
         }
     }

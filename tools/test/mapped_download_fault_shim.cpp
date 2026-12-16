@@ -31,7 +31,11 @@ extern "C" void* mmap(void* address, std::size_t size, int protection, int flags
     void* mapped = realMmap(address, size, protection, flags, fd, offset);
     // Range zero has certified its first 64 MiB before entering its second window.
     if (mapped != MAP_FAILED && match && std::strcmp(mode, "truncate") == 0 &&
-        offset == 64LL * 1024 * 1024 && ::ftruncate(fd, offset)) ::_exit(90);
+        offset == 64LL * 1024 * 1024) {
+        if (::ftruncate(fd, offset)) ::_exit(90);
+        constexpr char marker[] = "cpnetflux-test: truncated mapped file\n";
+        (void)::write(STDERR_FILENO, marker, sizeof(marker) - 1);
+    }
     return mapped;
 }
 

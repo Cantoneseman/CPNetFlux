@@ -80,7 +80,11 @@ def main():
                 if mode == "fail":
                     assert "cpnetflux-test: injected mmap ENOMEM" in result.stderr, result.stderr
                 else:
-                    assert "TCP scatter receive failed" in result.stderr, result.stderr
+                    # An fstat on a new mapping can reject the truncated extent
+                    # before another lane faults inside its in-flight readv.
+                    assert "cpnetflux-test: truncated mapped file" in result.stderr, result.stderr
+                    assert ("experimental download write backing file truncated" in result.stderr or
+                            "TCP scatter receive failed" in result.stderr), result.stderr
                 assert not (destination / "payload.bin").exists(), mode
                 if summary.exists():
                     assert json.loads(summary.read_text())["result"] == "fail"
