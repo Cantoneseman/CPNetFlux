@@ -26,8 +26,10 @@ int cpnetflux::apps::download(int argc, char** argv, config::DownloadDefaults de
     if (!configured.isOk()) { std::cerr << configured.message() << '\n'; return 2; }
     using Mode = config::TmpfsReceiveMode;
     auto& mode = options.value().tmpfsMode;
-    if (const auto* raw = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE");
-        raw && options.value().automaticTcpDownload && !options.value().resume) {
+    const auto* raw = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE");
+    options.value().autoTmpfsHandoff = !raw && options.value().automaticTcpDownload &&
+                                       !options.value().resume;
+    if (raw && options.value().automaticTcpDownload && !options.value().resume) {
         const std::string_view requested(raw);
         if (requested == "worker") mode = Mode::WorkerReadv;
         else if (requested == "handoff") mode = Mode::HandoffReadv;

@@ -35,6 +35,7 @@ struct PersistentTransferPolicy {
     // Internal S2 experiment; 0 keeps the existing direct/explicit file-IO policy.
     std::uint64_t rangeWriteBatchBytes = 0;
     bool automaticTcpDownload = false;
+    bool autoTmpfsHandoff = false; // Known single-file CLI transfer, no override.
     config::TmpfsReceiveMode tmpfsMode = config::TmpfsReceiveMode::Off;
     bool experimentalMappedDownload = false;
     PersistentTransferLimits limits;

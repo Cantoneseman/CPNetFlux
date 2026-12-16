@@ -109,6 +109,7 @@ struct PersistentTransferContext {
     // entire range, so every lane must be able to run its single job at once.
     std::shared_ptr<ReadyIoExecutor> receivePool;
     std::shared_ptr<receive_locality::HandoffPool> handoffs;
+    receive_locality::AutomaticHandoff automaticHandoff;
 };
 std::shared_ptr<PersistentTransferContext> makePersistentTransferContext(const PersistentTransferPolicy& policy) {
     auto context = std::make_shared<PersistentTransferContext>();
@@ -2820,15 +2821,19 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
 
     using TmpfsMode = config::TmpfsReceiveMode;
     const auto mode = context->policy.tmpfsMode;
-    if (mode != TmpfsMode::Off) {
+    const bool automaticHandoff = mode == TmpfsMode::Off && context->policy.autoTmpfsHandoff &&
+        !std::getenv("CPNETFLUX_TMPFS_PREPARE");
+    const auto compatible = [&] {
         const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
-        if (!download || !context->policy.automaticTcpDownload || context->policy.experimentalMappedDownload ||
-            socket->transport() != DataTransport::Tcp || socket->tlsEnabled() ||
-            receiverInline.value() || directMmapReceive.value() || receiverWriteBatch.value() != 1 ||
-            stages->writerPool || std::getenv("CPNETFLUX_RANGE_DIRECT_WRITE") ||
-            (prepare && std::string_view(prepare) != "off"))
-            return Status::invalidArgument("experimental tmpfs write needs plain automatic TCP without competing write policies");
-    }
+        return download && context->policy.automaticTcpDownload && !context->policy.experimentalMappedDownload &&
+            socket->transport() == DataTransport::Tcp && !socket->tlsEnabled() &&
+            !receiverInline.value() && !directMmapReceive.value() && receiverWriteBatch.value() == 1 &&
+            !stages->writerPool && !std::getenv("CPNETFLUX_RANGE_DIRECT_WRITE") &&
+            (!prepare || std::string_view(prepare) == "off");
+    };
+    if (mode != TmpfsMode::Off && !compatible())
+        return Status::invalidArgument("experimental tmpfs write needs plain automatic TCP without competing write policies");
+    const bool tryHandoff = automaticHandoff && compatible();
     if (context->policy.experimentalMappedDownload) {
         const auto& options = context->policy.options;
         const auto* direct = std::getenv("CPNETFLUX_RANGE_DIRECT_WRITE");
@@ -3019,7 +3024,15 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 timing.receiverMappedPayload = context->policy.experimentalMappedDownload || timing.receiverTmpfsDirect;
                 // Decide from the actual leased descriptor. Resume, small files,
                 // non-tmpfs and files outside the trial retain the existing path.
-                if (mode != TmpfsMode::Off && timing.receiverTmpfsDirect && !requestedResume &&
+                if (tryHandoff && timing.receiverTmpfsDirect && !requestedResume) {
+                    std::lock_guard lock(context->mutex);
+                    auto& choice = context->automaticHandoff;
+                    if (choice.select(channelCount, id.totalSize, storage::PagePreference::chooseNode,
+                                      [](unsigned n) { return std::make_shared<receive_locality::HandoffPool>(n); })) {
+                        context->handoffs = choice.pool;
+                        timing.tmpfsMode = TmpfsMode::HandoffReadv;
+                    }
+                } else if (mode != TmpfsMode::Off && timing.receiverTmpfsDirect && !requestedResume &&
                     (mode == TmpfsMode::HandoffReadv ?
                         channelCount <= receive_locality::maxLanes && id.totalSize <= (16ULL << 30) :
                         id.totalSize <= (8ULL << 30))) {

@@ -501,6 +501,34 @@ TEST(ReceiveLocality, StableMajorityFillsEachLaneAndKeepsUnknownFallback) {
     EXPECT_EQ(owners[3], 1);
 }
 
+TEST(ReceiveLocality, AutomaticHandoffChecksLimitsAndFallsBackBeforeReading) {
+    using namespace cpnetflux::core::io::receive_locality;
+    constexpr auto gib = 1ULL << 30;
+    int probes = 0, starts = 0;
+    auto available = [&] { ++probes; return 0; };
+    auto fail = [&](unsigned) -> std::shared_ptr<HandoffPool> {
+        ++starts;
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    };
+    AutomaticHandoff decision;
+    EXPECT_FALSE(decision.select(4, 8*gib, available, fail));
+    EXPECT_FALSE(decision.select(8, 8*gib - 1, available, fail));
+    EXPECT_FALSE(decision.select(8, 16*gib + 1, available, fail));
+    EXPECT_EQ(probes, 0);
+    EXPECT_FALSE(decision.select(8, 8*gib, available, fail));
+    EXPECT_FALSE(decision.select(8, 8*gib, available, fail));
+    EXPECT_EQ(probes, 1);
+    EXPECT_EQ(starts, 1);
+    AutomaticHandoff single;
+    EXPECT_FALSE(single.select(8, 16*gib, [] { return -1; }, fail));
+    EXPECT_EQ(starts, 1);
+    AutomaticHandoff allocation;
+    EXPECT_FALSE(allocation.select(8, 16*gib, available,
+        [](unsigned) -> std::shared_ptr<HandoffPool> { throw std::bad_alloc(); }));
+    EXPECT_EQ(probes, 2);
+    EXPECT_FALSE(allocation.pool);
+}
+
 TEST(ReceiveLocality, HandoffOnlyAtFrameBoundariesAndStopsAfterMisses) {
     using namespace cpnetflux::core::io::receive_locality;
     HandoffCursor c;

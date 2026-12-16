@@ -59,6 +59,7 @@ def main():
             assert result.returncode == 0, result.stderr
             report = json.loads(summary.read_text())
             assert report["automatic_tcp_download"] and report["actual_transport"] == "v3"
+            assert not report["automatic_tmpfs_handoff_enabled"] and not report["handoff_readv_bytes"]
             assert report["data_transport"] == "tcp" and report["result"] == "pass"
             times = report["file_timings"]
             for original in source.iterdir():
@@ -172,6 +173,7 @@ def main():
                     assert run.returncode == 0, run.stderr
                     info = json.loads(summary.read_text())
                     assert info["tmpfs_write_requested"] == ("off" if resume else f"tmpfs_{execution}_readv")
+                    assert not info["automatic_tmpfs_handoff_enabled"]
                     assert not info["buffered_tmpfs_bytes"]
                     total = sum((source / name).stat().st_size for name in ("a", "b"))
                     assert info["worker_readv_bytes"] == (total if not resume and execution == "worker" else 0)

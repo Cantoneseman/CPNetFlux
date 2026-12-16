@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -159,6 +160,33 @@ class HandoffPool {
             wait += job.wait;
         } while (job.result.isOk() && cursor.yielded);
         return std::move(job.result);
+    }
+};
+
+// Called under the transfer mutex, before the first socket operation by a
+// worker. A failed topology check or pool startup must leave inline IO usable.
+struct AutomaticHandoff {
+    bool attempted = false;
+    std::shared_ptr<HandoffPool> pool;
+
+    template<class Query, class Create>
+    bool select(unsigned lanes, std::uint64_t bytes, Query query, Create create) noexcept {
+        if (lanes != maxLanes || bytes < (8ULL << 30) || bytes > (16ULL << 30))
+            return false;
+        if (!attempted) {
+            attempted = true;
+            try {
+                if (query() >= 0) {
+                    auto candidate = create(lanes);
+                    if (candidate && candidate->preferred() >= 0) pool = std::move(candidate);
+                }
+            } catch (const std::system_error&) {
+                return false;
+            } catch (const std::bad_alloc&) {
+                return false;
+            }
+        }
+        return static_cast<bool>(pool);
     }
 };
 
