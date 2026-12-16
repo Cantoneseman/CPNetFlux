@@ -1,0 +1,318 @@
+{
+  "phase": {
+    "revisions": {
+      "eeec19609": [
+        "eeec19609aaf7032fe841b8c6308e6577f16dacd",
+        "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo",
+        "CPNETFLUX_BUILD_DESKTOP:BOOL=OFF",
+        "CPNETFLUX_BUILD_TESTS:BOOL=ON",
+        "CPNETFLUX_ENABLE_CROSS_DOMAIN_TESTS:BOOL=OFF",
+        "CPNETFLUX_ENABLE_IO_URING:BOOL=ON",
+        "CPNETFLUX_ENABLE_ISAL:BOOL=ON",
+        "CPNETFLUX_ENABLE_RDMA:BOOL=ON",
+        "CPNETFLUX_ENABLE_TLS:BOOL=ON",
+        "CMAKE_GENERATOR:INTERNAL=Ninja",
+        "878b3cfcf8e435372c64fd002df748d927be1e60718e7b58764ab07c8e8e2031  bin/cpnetflux",
+        "f7085919e01dc43faa897572b4f16c87bdb75ee1b71e4351e3fe8ee15c82d636  bin/cpnetflux-gridftp-server",
+        "b6baf3c8eb87cfb976e1d44a40de1748cff7d8a41e621cddebc2a01e093cd0da  bin/cpnetflux-tree-download-client",
+        "f595b5722fe5dea5f254eadf3d270137c526f6062dcc9fcad49bb52e76f2a6a5  share/cpnetflux/build-info.json"
+      ]
+    },
+    "environment": {
+      "1": {
+        "ip route get 192.168.100.2 from 192.168.100.1": "192.168.100.2 from 192.168.100.1 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0",
+        "memory_allowed": "0",
+        "mtu": 1500
+      },
+      "2": {
+        "ip route get 192.168.100.1 from 192.168.100.2": "192.168.100.1 from 192.168.100.2 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0-1",
+        "memory_allowed": "0-1",
+        "mtu": 1500
+      }
+    },
+    "snapshot_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "end_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "count": 18,
+    "cleaned": true,
+    "sources": {
+      "large-source-1": [
+        "f00000:9c31137293d4aa157e7edea5c763aaf5952ef97db700979b3cf68e3471a25052"
+      ],
+      "large-source-2": [
+        "f00000:9c31137293d4aa157e7edea5c763aaf5952ef97db700979b3cf68e3471a25052"
+      ],
+      "one-source-1": [
+        "f00000:a110c53382d90198328a45c24dfc98a504911e2abf65c16d6c879ae958528cbd"
+      ],
+      "one-source-2": [
+        "f00000:a110c53382d90198328a45c24dfc98a504911e2abf65c16d6c879ae958528cbd"
+      ]
+    }
+  },
+  "stock": {
+    "revisions": {
+      "eeec19609": [
+        "eeec19609aaf7032fe841b8c6308e6577f16dacd",
+        "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo",
+        "CPNETFLUX_BUILD_DESKTOP:BOOL=OFF",
+        "CPNETFLUX_BUILD_TESTS:BOOL=ON",
+        "CPNETFLUX_ENABLE_CROSS_DOMAIN_TESTS:BOOL=OFF",
+        "CPNETFLUX_ENABLE_IO_URING:BOOL=ON",
+        "CPNETFLUX_ENABLE_ISAL:BOOL=ON",
+        "CPNETFLUX_ENABLE_RDMA:BOOL=ON",
+        "CPNETFLUX_ENABLE_TLS:BOOL=ON",
+        "CMAKE_GENERATOR:INTERNAL=Ninja",
+        "878b3cfcf8e435372c64fd002df748d927be1e60718e7b58764ab07c8e8e2031  bin/cpnetflux",
+        "f7085919e01dc43faa897572b4f16c87bdb75ee1b71e4351e3fe8ee15c82d636  bin/cpnetflux-gridftp-server",
+        "b6baf3c8eb87cfb976e1d44a40de1748cff7d8a41e621cddebc2a01e093cd0da  bin/cpnetflux-tree-download-client",
+        "f595b5722fe5dea5f254eadf3d270137c526f6062dcc9fcad49bb52e76f2a6a5  share/cpnetflux/build-info.json"
+      ]
+    },
+    "environment": {
+      "1": {
+        "ip route get 192.168.100.2 from 192.168.100.1": "192.168.100.2 from 192.168.100.1 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0",
+        "memory_allowed": "0",
+        "mtu": 1500
+      },
+      "2": {
+        "ip route get 192.168.100.1 from 192.168.100.2": "192.168.100.1 from 192.168.100.2 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0-1",
+        "memory_allowed": "0-1",
+        "mtu": 1500
+      }
+    },
+    "snapshot_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "end_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "count": 48,
+    "cleaned": true,
+    "sources": {
+      "large-source-1": [
+        "f00000:9c31137293d4aa157e7edea5c763aaf5952ef97db700979b3cf68e3471a25052"
+      ],
+      "large-source-2": [
+        "f00000:9c31137293d4aa157e7edea5c763aaf5952ef97db700979b3cf68e3471a25052"
+      ],
+      "multi-source-1": [
+        "f00000:a110c53382d90198328a45c24dfc98a504911e2abf65c16d6c879ae958528cbd",
+        "f00001:e0660946d901034dc693858a6d990d1211f037b4294e5ce6c6ce1f9ac1b80cd6",
+        "f00002:2c9647f55a61567a8a0ef6a585a4ccf92bcb98f86115b4083c8172ac8af089fe",
+        "f00003:04366271fa7d26347cccb9638211938a1cec71b6559c242d4e6571a6e6a05466",
+        "f00004:28a6bbb43dbab8d4fa0f539be214c5da92f9cc64e16accb8d6d7bee75892d006",
+        "f00005:c7f378eda326e69a6f251e05331976671c253ecbda69db17ba60eea4b611ac55",
+        "f00006:c6245513c480e7d8391d05844a8a4978479741b2906b38a7bef3c7889f6e5663",
+        "f00007:ed791582d025916ee41f1e0fcaf433b789dc23714835a3f980d4d2c133d36aae"
+      ],
+      "multi-source-2": [
+        "f00000:a110c53382d90198328a45c24dfc98a504911e2abf65c16d6c879ae958528cbd",
+        "f00001:e0660946d901034dc693858a6d990d1211f037b4294e5ce6c6ce1f9ac1b80cd6",
+        "f00002:2c9647f55a61567a8a0ef6a585a4ccf92bcb98f86115b4083c8172ac8af089fe",
+        "f00003:04366271fa7d26347cccb9638211938a1cec71b6559c242d4e6571a6e6a05466",
+        "f00004:28a6bbb43dbab8d4fa0f539be214c5da92f9cc64e16accb8d6d7bee75892d006",
+        "f00005:c7f378eda326e69a6f251e05331976671c253ecbda69db17ba60eea4b611ac55",
+        "f00006:c6245513c480e7d8391d05844a8a4978479741b2906b38a7bef3c7889f6e5663",
+        "f00007:ed791582d025916ee41f1e0fcaf433b789dc23714835a3f980d4d2c133d36aae"
+      ],
+      "one-source-1": [
+        "f00000:a110c53382d90198328a45c24dfc98a504911e2abf65c16d6c879ae958528cbd"
+      ],
+      "one-source-2": [
+        "f00000:a110c53382d90198328a45c24dfc98a504911e2abf65c16d6c879ae958528cbd"
+      ]
+    }
+  },
+  "stock-repeat": {
+    "revisions": {
+      "eeec19609": [
+        "eeec19609aaf7032fe841b8c6308e6577f16dacd",
+        "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo",
+        "CPNETFLUX_BUILD_DESKTOP:BOOL=OFF",
+        "CPNETFLUX_BUILD_TESTS:BOOL=ON",
+        "CPNETFLUX_ENABLE_CROSS_DOMAIN_TESTS:BOOL=OFF",
+        "CPNETFLUX_ENABLE_IO_URING:BOOL=ON",
+        "CPNETFLUX_ENABLE_ISAL:BOOL=ON",
+        "CPNETFLUX_ENABLE_RDMA:BOOL=ON",
+        "CPNETFLUX_ENABLE_TLS:BOOL=ON",
+        "CMAKE_GENERATOR:INTERNAL=Ninja",
+        "878b3cfcf8e435372c64fd002df748d927be1e60718e7b58764ab07c8e8e2031  bin/cpnetflux",
+        "f7085919e01dc43faa897572b4f16c87bdb75ee1b71e4351e3fe8ee15c82d636  bin/cpnetflux-gridftp-server",
+        "b6baf3c8eb87cfb976e1d44a40de1748cff7d8a41e621cddebc2a01e093cd0da  bin/cpnetflux-tree-download-client",
+        "f595b5722fe5dea5f254eadf3d270137c526f6062dcc9fcad49bb52e76f2a6a5  share/cpnetflux/build-info.json"
+      ]
+    },
+    "environment": {
+      "1": {
+        "ip route get 192.168.100.2 from 192.168.100.1": "192.168.100.2 from 192.168.100.1 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0",
+        "memory_allowed": "0",
+        "mtu": 1500
+      },
+      "2": {
+        "ip route get 192.168.100.1 from 192.168.100.2": "192.168.100.1 from 192.168.100.2 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0-1",
+        "memory_allowed": "0-1",
+        "mtu": 1500
+      }
+    },
+    "snapshot_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "end_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "count": 20,
+    "cleaned": true,
+    "sources": {
+      "large-source-1": [
+        "f00000:9c31137293d4aa157e7edea5c763aaf5952ef97db700979b3cf68e3471a25052"
+      ],
+      "large-source-2": [
+        "f00000:9c31137293d4aa157e7edea5c763aaf5952ef97db700979b3cf68e3471a25052"
+      ],
+      "multi-source-1": [
+        "f00000:a110c53382d90198328a45c24dfc98a504911e2abf65c16d6c879ae958528cbd",
+        "f00001:e0660946d901034dc693858a6d990d1211f037b4294e5ce6c6ce1f9ac1b80cd6",
+        "f00002:2c9647f55a61567a8a0ef6a585a4ccf92bcb98f86115b4083c8172ac8af089fe",
+        "f00003:04366271fa7d26347cccb9638211938a1cec71b6559c242d4e6571a6e6a05466",
+        "f00004:28a6bbb43dbab8d4fa0f539be214c5da92f9cc64e16accb8d6d7bee75892d006",
+        "f00005:c7f378eda326e69a6f251e05331976671c253ecbda69db17ba60eea4b611ac55",
+        "f00006:c6245513c480e7d8391d05844a8a4978479741b2906b38a7bef3c7889f6e5663",
+        "f00007:ed791582d025916ee41f1e0fcaf433b789dc23714835a3f980d4d2c133d36aae"
+      ],
+      "multi-source-2": [
+        "f00000:a110c53382d90198328a45c24dfc98a504911e2abf65c16d6c879ae958528cbd",
+        "f00001:e0660946d901034dc693858a6d990d1211f037b4294e5ce6c6ce1f9ac1b80cd6",
+        "f00002:2c9647f55a61567a8a0ef6a585a4ccf92bcb98f86115b4083c8172ac8af089fe",
+        "f00003:04366271fa7d26347cccb9638211938a1cec71b6559c242d4e6571a6e6a05466",
+        "f00004:28a6bbb43dbab8d4fa0f539be214c5da92f9cc64e16accb8d6d7bee75892d006",
+        "f00005:c7f378eda326e69a6f251e05331976671c253ecbda69db17ba60eea4b611ac55",
+        "f00006:c6245513c480e7d8391d05844a8a4978479741b2906b38a7bef3c7889f6e5663",
+        "f00007:ed791582d025916ee41f1e0fcaf433b789dc23714835a3f980d4d2c133d36aae"
+      ]
+    }
+  },
+  "trace-nodes": {
+    "revisions": {
+      "eeec19609": [
+        "eeec19609aaf7032fe841b8c6308e6577f16dacd",
+        "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo",
+        "CPNETFLUX_BUILD_DESKTOP:BOOL=OFF",
+        "CPNETFLUX_BUILD_TESTS:BOOL=ON",
+        "CPNETFLUX_ENABLE_CROSS_DOMAIN_TESTS:BOOL=OFF",
+        "CPNETFLUX_ENABLE_IO_URING:BOOL=ON",
+        "CPNETFLUX_ENABLE_ISAL:BOOL=ON",
+        "CPNETFLUX_ENABLE_RDMA:BOOL=ON",
+        "CPNETFLUX_ENABLE_TLS:BOOL=ON",
+        "CMAKE_GENERATOR:INTERNAL=Ninja",
+        "878b3cfcf8e435372c64fd002df748d927be1e60718e7b58764ab07c8e8e2031  bin/cpnetflux",
+        "f7085919e01dc43faa897572b4f16c87bdb75ee1b71e4351e3fe8ee15c82d636  bin/cpnetflux-gridftp-server",
+        "b6baf3c8eb87cfb976e1d44a40de1748cff7d8a41e621cddebc2a01e093cd0da  bin/cpnetflux-tree-download-client",
+        "f595b5722fe5dea5f254eadf3d270137c526f6062dcc9fcad49bb52e76f2a6a5  share/cpnetflux/build-info.json"
+      ]
+    },
+    "environment": {
+      "1": {
+        "ip route get 192.168.100.2 from 192.168.100.1": "192.168.100.2 from 192.168.100.1 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0",
+        "memory_allowed": "0",
+        "mtu": 1500
+      },
+      "2": {
+        "ip route get 192.168.100.1 from 192.168.100.2": "192.168.100.1 from 192.168.100.2 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0-1",
+        "memory_allowed": "0-1",
+        "mtu": 1500
+      }
+    },
+    "snapshot_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "end_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "count": 9,
+    "cleaned": true,
+    "sources": {
+      "large-source-1": [
+        "f00000:9c31137293d4aa157e7edea5c763aaf5952ef97db700979b3cf68e3471a25052"
+      ]
+    }
+  },
+  "group-nodes": {
+    "revisions": {
+      "eeec19609": [
+        "eeec19609aaf7032fe841b8c6308e6577f16dacd",
+        "CMAKE_BUILD_TYPE:STRING=RelWithDebInfo",
+        "CPNETFLUX_BUILD_DESKTOP:BOOL=OFF",
+        "CPNETFLUX_BUILD_TESTS:BOOL=ON",
+        "CPNETFLUX_ENABLE_CROSS_DOMAIN_TESTS:BOOL=OFF",
+        "CPNETFLUX_ENABLE_IO_URING:BOOL=ON",
+        "CPNETFLUX_ENABLE_ISAL:BOOL=ON",
+        "CPNETFLUX_ENABLE_RDMA:BOOL=ON",
+        "CPNETFLUX_ENABLE_TLS:BOOL=ON",
+        "CMAKE_GENERATOR:INTERNAL=Ninja",
+        "878b3cfcf8e435372c64fd002df748d927be1e60718e7b58764ab07c8e8e2031  bin/cpnetflux",
+        "f7085919e01dc43faa897572b4f16c87bdb75ee1b71e4351e3fe8ee15c82d636  bin/cpnetflux-gridftp-server",
+        "b6baf3c8eb87cfb976e1d44a40de1748cff7d8a41e621cddebc2a01e093cd0da  bin/cpnetflux-tree-download-client",
+        "f595b5722fe5dea5f254eadf3d270137c526f6062dcc9fcad49bb52e76f2a6a5  share/cpnetflux/build-info.json"
+      ]
+    },
+    "environment": {
+      "1": {
+        "ip route get 192.168.100.2 from 192.168.100.1": "192.168.100.2 from 192.168.100.1 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0",
+        "memory_allowed": "0",
+        "mtu": 1500
+      },
+      "2": {
+        "ip route get 192.168.100.1 from 192.168.100.2": "192.168.100.1 from 192.168.100.2 dev eno17095np0 uid 1002 \n    cache",
+        "ethtool -g eno17095np0": "Ring parameters for eno17095np0:\nPre-set maximums:\nRX:\t\t\t8192\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t8192\nTX push buff len:\tn/a\nHDS thresh:\t\tn/a\nCurrent hardware settings:\nRX:\t\t\t1024\nRX Mini:\t\tn/a\nRX Jumbo:\t\tn/a\nTX:\t\t\t1024\nRX Buf Len:\t\tn/a\nCQE Size:\t\tn/a\nTX Push:\t\toff\nRX Push:\t\toff\nTX push buff len:\tn/a\nTCP data split:\t\tn/a\nHDS thresh:\t\tn/a",
+        "ethtool -l eno17095np0": "Channel parameters for eno17095np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t63",
+        "sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem net.core.rmem_max net.core.wmem_max": "net.ipv4.tcp_congestion_control = cubic\nnet.ipv4.tcp_rmem = 4096\t131072\t33554432\nnet.ipv4.tcp_wmem = 4096\t16384\t4194304\nnet.core.rmem_max = 4194304\nnet.core.wmem_max = 4194304",
+        "findmnt -n -o FSTYPE,OPTIONS /dev/shm": "tmpfs rw,nosuid,nodev,inode64,usrquota",
+        "numa_online": "0-1",
+        "memory_allowed": "0-1",
+        "mtu": 1500
+      }
+    },
+    "snapshot_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "end_sha256": "8556b48a2a17c45de93f4e1147363209ede820b8a4f4f3a678263fa5554c2356",
+    "count": 9,
+    "cleaned": true,
+    "sources": {
+      "large-source-1": [
+        "f00000:9c31137293d4aa157e7edea5c763aaf5952ef97db700979b3cf68e3471a25052"
+      ]
+    }
+  }
+}
