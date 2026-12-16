@@ -20,6 +20,8 @@
 
 [安装版按接收拓扑交接](tasks/2026-12-16-receive-handoff.md) 固定 d904420e0。R2 收 8、16 GiB 单文件由 25.52、24.38 提至 42.36、42.50 Gbps，十对全胜。R1 及多文件维持直收。优先追查 16 GiB 重传和缺缓冲，仍未达到无损 100 Gbps。
 
+[接收端文献机制与设计顺序](tasks/2026-12-16-receive-design-literature.md) 固定输入 dcaa6998254c9f30d689d6f4c6085a0246acb55d。下一步先做不改系统配置的小型 shmem 大 folio 探针，并对 R2 大文件 handoff 的 TCP/NIC 反压计数建立时间窗口归因。无 folio收益时停止该方向，再显式对照 4/16/64 MiB handoff 间隔。后续 V3 帧大小只做独立实验。当前自动 handoff 范围不扩展，可靠性与吞吐分别验收。
+
 最新验收：已形成[受控上机候选](release/R770_FIELD_TRIAL_CANDIDATE.md)及[上机说明](release/R770_FIELD_TRIAL_RUNBOOK.md)。阶段80五对1GiB CP30.80/GridFTP12.10Gbps；阶段85完整234任务/1807.62秒及六项跨机故障分别通过；[阶段86](tasks/2026-11-13-field-trial-tls-closeout-86-result.md)已补齐真实重启前后TLS/完整树验证，复合验收通过。运行程序不变，历史FAIL保留；RX/TX已恢复1024/1024，凭据与payload清理。仅限定内存TCP候选，不代表持续31G、磁盘持久化、加密吞吐或100G/生产ready。下一步进行新现场准入，不启动新的性能扫描。
 
 历史实测：[阶段75](tasks/2026-11-12-field-trial-comparison-75-result.md)1GiB五对中位CP31.075/Grid12.352Gbps；[阶段77](tasks/2026-11-13-field-trial-continuation-77-result.md)dense各3次0.399/0.945秒、tiny各3次3.504/2.561秒，mixed文件全对但空目录丢失。上述为旧运行时成绩，不能搬到新二进制。临时RX4096已恢复1024，阶段77现场已清理；新窗口需重新准入，不启动吞吐参数扫描。
