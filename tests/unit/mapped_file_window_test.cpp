@@ -1,3 +1,4 @@
+#include "cpnetflux/core/io/receive_locality.h"
 #include "cpnetflux/storage/mapped_file_window.h"
 #include "cpnetflux/storage/posix_file.h"
 
@@ -477,4 +478,40 @@ TEST(TmpfsPagePipeline, InlineOnlyPreparesCurrentPartitionAndClipsTail) {
     EXPECT_EQ(window.stats().pages.inlineBatches, 2U);
     EXPECT_EQ(window.stats().pages.preferredBatches, 0U);
     EXPECT_EQ(window.stats().directReceivedBytes, 0U);
+}
+
+TEST(ReceiveLocality, StableMajorityFillsEachLaneAndKeepsUnknownFallback) {
+    using cpnetflux::core::io::receive_locality::assign;
+    const std::array nodes{7, -1, 2, 1, 2, 2, 1, 7, 2};
+    auto owners = assign(nodes, 3, true);
+    EXPECT_EQ(owners[2], 0);
+    EXPECT_EQ(owners[4], 1);
+    EXPECT_EQ(owners[5], 2);
+    EXPECT_EQ(std::count(owners.begin(), owners.end(), -1), 21);
+    owners = assign(nodes, 5, true);
+    EXPECT_EQ(owners[8], 3);
+    EXPECT_EQ(owners[0], 4);
+    owners = assign(nodes, 3, false);
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(owners[i], i);
+    owners = assign(std::array{-1,-1,-1,-1}, 2, true);
+    EXPECT_EQ(owners[0], 0);
+    EXPECT_EQ(owners[1], 1);
+    owners = assign(std::array{3,6,6,3}, 2, true);
+    EXPECT_EQ(owners[0], 0);
+    EXPECT_EQ(owners[3], 1);
+}
+
+TEST(ReceiveLocality, RunsEachOwnerOnceAndJoinsBeforeReturning) {
+    using cpnetflux::core::io::receive_locality::run;
+    std::array<std::atomic<unsigned>, 8> calls{};
+    auto work = [&](unsigned index, int, unsigned started) {
+        ASSERT_LT(index, 8U);
+        EXPECT_GE(started, 8U);
+        EXPECT_LE(started, 24U);
+        ++calls[index];
+    };
+    EXPECT_EQ(run(0, true, work), EINVAL);
+    EXPECT_EQ(run(9, false, work), EINVAL);
+    for (bool group : {false, true}) EXPECT_EQ(run(8, group, work), 0);
+    for (auto& count : calls) EXPECT_EQ(count.load(), 2U);
 }

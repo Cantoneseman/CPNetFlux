@@ -1,4 +1,5 @@
 #include "cpnetflux/core/io/tree_transfer_client.h"
+#include "cpnetflux/core/io/receive_locality.h"
 #include "cpnetflux/core/io/tcp_source_port_plan.h"
 #include "cpnetflux/core/io/tree_pipeline_identity.h"
 #include "cpnetflux/core/io/transfer_stages.h"
@@ -9,6 +10,7 @@
 #include <poll.h>
 #ifdef __linux__
 #include <sched.h>
+#include <sys/vfs.h>
 #endif
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -1013,6 +1015,8 @@ struct LaneEndpoint {
     std::string controlPeer, dataPeer, controlLocal, dataLocal;
     std::uint32_t tcpReceiveBufferBytes = 0;
     TcpExactReadStats tcpExactRead;
+    unsigned receiveCandidates = 0;
+    int receiveStartNode = -1;
     std::uint16_t controlPeerPort = 0, controlLocalPort = 0, dataPeerPort = 0, dataLocalPort = 0;
     std::optional<std::uint32_t> plannedRxQueue;
     std::uint32_t sourcePortBindAttempts=0;
@@ -1781,6 +1785,8 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
                << ",\"data_local_port\":" << (endpoint.dataLocalPort ? std::to_string(endpoint.dataLocalPort) : "null")
                << ",\"data_peer_port\":" << (endpoint.dataPeerPort ? std::to_string(endpoint.dataPeerPort) : "null")
                << ",\"data_endpoint_scope\":\"last_connected_socket\""
+               << ",\"receive_candidates\":" << endpoint.receiveCandidates
+               << ",\"receive_start_node\":" << endpoint.receiveStartNode
                << ",\"planned_rx_queue\":" << (endpoint.plannedRxQueue ? std::to_string(*endpoint.plannedRxQueue) : "null")
                << ",\"source_port_bind_attempts\":" << endpoint.sourcePortBindAttempts
                << ",\"tcp_last_incoming_cpu\":" << (endpoint.tcpLastIncomingCpu ? std::to_string(*endpoint.tcpLastIncomingCpu) : "null")
@@ -2935,9 +2941,29 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
     PersistentTransferLimits transferLimits;
     transferLimits.taskDeadline = options.transferDeadline;
     workers.clear();
-    for (std::uint32_t index = 0; index < channelCount; ++index) {
-        workers.emplace_back([&, index]() {
+    bool candidates = false, group = false;
+#ifdef __linux__
+    if (!upload && options.automaticTcpDownload && !options.resume &&
+        receiveCpus.empty() && channelCount > 1 && channelCount <= receive_locality::maxLanes &&
+        options.dataTransport == DataTransport::Tcp && options.dataTlsMode == DataTlsMode::Off) {
+        const auto* raw = std::getenv("CPNETFLUX_RECEIVE_LOCALITY");
+        const std::string_view mode = raw ? raw : "off";
+        if (mode != "off" && mode != "group" && mode != "first") {
+            cancelAll();
+            return common::Status::invalidArgument("CPNETFLUX_RECEIVE_LOCALITY must be off, group or first");
+        }
+        // Only a scheduling hint. Eligibility for mapped writes is still
+        // determined by fstatfs on the actual file under its lease.
+        struct statfs fs{};
+        candidates = mode != "off" && ::statfs(options.destDir.c_str(), &fs) == 0 &&
+                     fs.f_type == 0x01021994;
+        group = mode == "group";
+    }
+#endif
+    auto runLane = [&](std::uint32_t index, int node, unsigned count) {
             auto& channel = *channels[index];
+            channel.endpoint.receiveCandidates = count;
+            channel.endpoint.receiveStartNode = node;
 #ifdef __linux__
             if (!receiveCpus.empty()) {
                 cpu_set_t selected;
@@ -3150,9 +3176,21 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
                 if (!channel.status.isOk()) recordTransferOutcome(channel.status);
                 break;
             }
-        });
+    };
+    if (candidates) {
+        if (int error = receive_locality::run(channelCount, group, runLane)) {
+            cancelAll();
+            return common::Status::systemError("start receiver candidates", error);
+        }
+    } else {
+        for (std::uint32_t index = 0; index < channelCount; ++index) {
+            workers.emplace_back([&, index] {
+                const int node = options.phaseTiming && !upload ? receive_locality::currentNode() : -1;
+                runLane(index, node, 0);
+            });
+        }
+        for (auto& worker : workers) worker.join();
     }
-    for (auto& worker : workers) worker.join();
     for (const auto& channel : channels)
         stats->controlPrepareSeconds += channel->reconnectControlPrepareSeconds;
 

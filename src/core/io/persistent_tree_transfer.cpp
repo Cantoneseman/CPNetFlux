@@ -1,4 +1,5 @@
 #include "cpnetflux/core/io/persistent_tree_transfer.h"
+#include "cpnetflux/core/io/receive_locality.h"
 #include "cpnetflux/core/io/persistent_directory.h"
 #include "cpnetflux/core/io/payload_pipeline.h"
 #include "cpnetflux/core/io/compression_controller.h"
@@ -3315,6 +3316,14 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 directReceived = direct.value();
             }
             if (directReceived) {
+                if (stats->phaseTiming) {
+                    // Sample execution after each successful direct frame. This
+                    // measures the lane, not the NUMA placement of file pages.
+                    const int node = receive_locality::currentNode();
+                    if (node == 0) timing.directNode0 += directLogicalBytes;
+                    else if (node == 1) timing.directNode1 += directLogicalBytes;
+                    else timing.directNodeOther += directLogicalBytes;
+                }
                 incoming.header = receivedHeader;
                 incoming.payload.clear();
             } else {
@@ -3713,6 +3722,9 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
         out << ",\"range_observation_enabled\":" << (t.rangeObservationEnabled ? "true" : "false")
             << ",\"range_observation_scope\":\"local_range_begin_write_complete_subintervals_overlap_not_wall\""
             << ",\"lane_tid\":" << t.laneTid << ",\"producer_tid\":" << t.producerTid
+            << ",\"direct_node0_bytes\":" << t.directNode0
+            << ",\"direct_node1_bytes\":" << t.directNode1
+            << ",\"direct_node_other_bytes\":" << t.directNodeOther
             << ",\"lane_thread_cpu_seconds\":" << t.laneThreadCpuSeconds
             << ",\"lane_thread_cpu_scope\":\"" << (t.sender ? "payload_prepare_send_and_join" : "file_begin_through_result") << "\""
             << ",\"receiver_payload_execution\":\"" << (t.sender ? "not_receiver" : t.receiverInlinePayload ? "inline" : "queued") << "\""
