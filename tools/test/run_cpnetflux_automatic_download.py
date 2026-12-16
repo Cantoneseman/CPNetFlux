@@ -120,6 +120,45 @@ def main():
                         # Old kernels may reject MADV_POPULATE_WRITE on this filesystem.
                         assert all(x["failures"] == x["batches"] == 1 for x in pages), pages
                 shutil.rmtree(dest)
+            key = "CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE"
+            invalid = subprocess.run(trial, env=env | {key: "bad"}, capture_output=True, timeout=25)
+            assert invalid.returncode == 2 and key.encode() in invalid.stderr
+            failed = subprocess.run(trial, env=faulty | {key: "queue", "CPNETFLUX_MAPPED_FAULT_ROOT":
+                                    str(dest) + "/"}, capture_output=True, timeout=25)
+            assert failed.returncode > 0 and b"injected mmap ENOMEM" in failed.stderr, failed.stderr
+            assert not (dest / "a").exists() and not (dest / "b").exists()
+            for mode, depth, backend in [("queue", 0, "tmpfs_readv"), ("inline", 2, "tmpfs_inline_copy"),
+                                         ("queue", 2, "tmpfs_queued_copy"), ("queue", 16, "tmpfs_queued_copy"),
+                                         ("pwrite", 8, "tmpfs_queued_pwrite")]:
+                child = env | {key: mode, "CPNETFLUX_PAYLOAD_PIPELINE_DEPTH": str(depth or 2)}
+                if depth == 16:
+                    child.update(CPNETFLUX_STAGE_WRITE_CONCURRENCY="2", CPNETFLUX_STAGE_WRITE_EXECUTOR="admission")
+                run = subprocess.run(trial + ([] if depth else ["--resume"]), env=child,
+                                     capture_output=True, timeout=25)
+                assert run.returncode == 0, run.stderr
+                info = json.loads(summary.read_text())
+                assert info["tmpfs_write_requested"] == (backend if depth else "off")
+                expected = sum((source / name).stat().st_size for name in ("a", "b")) if depth else 0
+                assert info["buffered_tmpfs_bytes"] == expected
+                for original in source.iterdir():
+                    assert file_sha256(original) == file_sha256(dest / original.name)
+                frames = [t for t in info["file_timings"] if t["relative_path"] in ("a", "b")]
+                assert frames
+                queued = mode != "inline" and depth
+                for t in frames:
+                    assert t["receiver_write_backend"] == backend
+                    assert t["receiver_payload_execution"] == ("queued" if queued else "inline")
+                    assert t["payload_pipeline_depth"] == (depth if queued else 0)
+                    assert t["pipeline_high_watermark_bytes"] <= t["pipeline_budget_bytes"]
+                    stage = t["stage_execution"]
+                    assert stage["payload_ownership_bound_bytes"] <= stage["payload_budget_bytes"] <= 64 << 20
+                    assert not t["mapped_write"]["active_mapped_bytes"]
+                    if depth:
+                        assert not t["mapped_write"]["direct_received_bytes"]
+                assert sum(t["mapped_write"]["written_bytes"] for t in frames) == (0 if mode == "pwrite" else expected)
+                assert sum(t[k] for t in frames for k in ("buffered_node0_bytes", "buffered_node1_bytes",
+                           "buffered_node_other_bytes")) == expected
+                shutil.rmtree(dest)
             # Exercise the actual filesystem hash, below the chunk-reuse threshold.
             names = {"a/x": b"nested", "a-.bin": b"prefix", "empty": b"", "space name": b"data"}
             for name, payload in names.items():

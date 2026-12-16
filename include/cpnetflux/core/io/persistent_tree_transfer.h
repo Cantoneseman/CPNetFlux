@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cpnetflux/config/tmpfs_receive_mode.h"
+
 #include <functional>
 #include <span>
 #include "cpnetflux/checkpoint/manifest_save_stats.h"
@@ -33,6 +35,7 @@ struct PersistentTransferPolicy {
     // Internal S2 experiment; 0 keeps the existing direct/explicit file-IO policy.
     std::uint64_t rangeWriteBatchBytes = 0;
     bool automaticTcpDownload = false;
+    config::TmpfsReceiveMode tmpfsMode = config::TmpfsReceiveMode::Off;
     bool experimentalMappedDownload = false;
     PersistentTransferLimits limits;
 };
@@ -144,6 +147,8 @@ struct PersistentFileTiming {
     bool receiverInlinePayload = false;
     bool receiverMappedPayload = false;
     bool receiverTmpfsDirect = false;
+    config::TmpfsReceiveMode tmpfsMode = config::TmpfsReceiveMode::Off;
+    std::uint64_t bufferedNode0 = 0, bufferedNode1 = 0, bufferedNodeOther = 0;
     storage::MappedWriteStats mappedWrite;
     bool receiverEmptyQueueWake = false;
     std::uint32_t receiverWriteBatchLimit = 1;
@@ -178,6 +183,7 @@ struct PersistentTreeStats {
     std::uint64_t rangeCompletions = 0;
     std::uint32_t receiverRangeCheckpointBatchChunks = 0; // 0 means no range observed.
     std::uint64_t bytes = 0;
+    std::uint64_t bufferedTmpfsBytes = 0;
     std::uint64_t payloadBytes = 0, skippedBytes = 0, loadedVerifiedChunks = 0, removedCorruptChunks = 0;
     storage::FileIoStats fileIoStats;
     std::vector<PersistentTreeChunkCrc> verifiedChunkCrcs;

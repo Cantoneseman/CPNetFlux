@@ -1311,7 +1311,7 @@ class RangeFileCoordinator {
     static Status write(const std::shared_ptr<Entry>& entry, const PersistentFileIdentity& id,
                         std::uint64_t offset, std::span<const std::uint8_t> bytes,
                         checksum::ChecksumValue verifiedChecksum, RangeObservation* observation,
-                        ReceiverCpuObservation* cpu = nullptr) {
+                        ReceiverCpuObservation* cpu = nullptr, bool bufferedCopy = false) {
         OptionalThreadCpuTimer rangeCpu(cpu ? &cpu->rangeCpuSeconds : nullptr);
         if (cpu) ++cpu->rangeCalls;
         auto physicalWrite = [&](bool independent = false, storage::MappedFileWindow* mapped = nullptr) {
@@ -1328,6 +1328,8 @@ class RangeFileCoordinator {
             bytes.size() > id.rangeOffset+id.rangeLength-offset)
             return Status::invalidArgument("range write without exclusive valid slot");
         auto& lease=slot->second;
+        if (bufferedCopy && (!entry->tmpfsDirect || !lease.mapped || !entry->parallelDirectWrites))
+            return Status::invalidArgument("tmpfs copy requires an independent mapped range");
         if (lease.next>=lease.missing.size() || offset!=lease.position ||
             bytes.size()>lease.missing[lease.next].end-lease.position)
             return Status::invalidArgument("range DATA touches already verified bytes");
@@ -1359,9 +1361,10 @@ class RangeFileCoordinator {
                     if (observation) ++observation->serializedDirectWriteCalls;
                     status = physicalWrite(true);
                 } else {
-                    // Automatic mappings are kernel readv destinations only. A
-                    // buffered frame (e.g. a window boundary) uses ordinary pwrite.
-                    status = physicalWrite(true, entry->tmpfsDirect ? nullptr : lease.mapped.get());
+                    // Ordinary readv fallback frames still use pwrite. Only the
+                    // explicit copy experiment can store into an automatic mapping.
+                    auto* mapped = entry->tmpfsDirect && !bufferedCopy ? nullptr : lease.mapped.get();
+                    status = physicalWrite(true, mapped);
                 }
                 // The physical IO gate is released before Entry is reacquired below.
             } catch (...) {
@@ -2809,6 +2812,17 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             return Status::invalidArgument("V3 receiver stage configuration changed");
     }
 
+    using TmpfsMode = config::TmpfsReceiveMode;
+    const auto mode = context->policy.tmpfsMode;
+    if (mode != TmpfsMode::Off) {
+        const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
+        if (!download || !context->policy.automaticTcpDownload || context->policy.experimentalMappedDownload ||
+            socket->transport() != DataTransport::Tcp || socket->tlsEnabled() ||
+            receiverInline.value() || directMmapReceive.value() || receiverWriteBatch.value() != 1 ||
+            stages->writerPool || std::getenv("CPNETFLUX_RANGE_DIRECT_WRITE") ||
+            (prepare && std::string_view(prepare) != "off"))
+            return Status::invalidArgument("experimental tmpfs write needs plain automatic TCP without competing write policies");
+    }
     if (context->policy.experimentalMappedDownload) {
         const auto& options = context->policy.options;
         const auto* direct = std::getenv("CPNETFLUX_RANGE_DIRECT_WRITE");
@@ -2997,6 +3011,14 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 rangeEntry = std::move(started.value());
                 timing.receiverTmpfsDirect = rangeEntry->tmpfsDirect;
                 timing.receiverMappedPayload = context->policy.experimentalMappedDownload || timing.receiverTmpfsDirect;
+                // Decide from the actual leased descriptor. Resume, small files,
+                // non-tmpfs and files outside the trial retain the existing path.
+                if (mode != TmpfsMode::Off && timing.receiverTmpfsDirect && !requestedResume &&
+                    id.totalSize <= (8ULL << 30)) {
+                    timing.tmpfsMode = mode;
+                    timing.receiverTmpfsDirect = false;
+                    timing.receiverMappedPayload = mode != TmpfsMode::QueuedPwrite;
+                }
                 stats->receiverRangeCheckpointBatchChunks = rangeEntry->checkpointBatch;
                 const auto rangeStats = RangeFileCoordinator::takeStats(rangeEntry);
                 stats->loadedVerifiedChunks += rangeStats.first;
@@ -3047,7 +3069,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         auto receiverDepth = diagnosticPipelineDepth();
         if (!receiverDepth.isOk()) return finishTransport(receiverDepth.status());
         // Diagnostic simplification preserves explicitly selected batch/pool execution.
-        timing.receiverInlinePayload = (receiverInline.value() || timing.receiverTmpfsDirect) &&
+        timing.receiverInlinePayload = (receiverInline.value() || timing.receiverTmpfsDirect ||
+                                        timing.tmpfsMode == TmpfsMode::InlineCopy) &&
             receiverWriteBatch.value() == 1 && !stages->writerPool;
         std::optional<storage::PagePreference> preference;
         if (rangeEntry && timing.receiverTmpfsDirect && timing.receiverInlinePayload &&
@@ -3123,12 +3146,23 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         const checksum::ChecksumValue verifiedChecksum{id.checksumAlgorithm, item.frameChecksum};
                         fileStatus = group == 2 ? transaction->writeGathered({slots.data(), group}) : rangeEntry
                             ? RangeFileCoordinator::write(rangeEntry, id, item.offset, logical[first], verifiedChecksum, observation,
-                                receiverCpu.enabled ? &receiverCpu : nullptr)
+                                receiverCpu.enabled ? &receiverCpu : nullptr,
+                                timing.tmpfsMode == TmpfsMode::InlineCopy || timing.tmpfsMode == TmpfsMode::QueuedCopy)
                             : transaction->write(item.offset, logical[first], verifiedChecksum);
                         if (fileStatus.isOk()) {
                             for (std::size_t n = 0; n < group; ++n) {
                                 const auto i = first + n;
                                 stats->payloadBytes += logical[i].size();
+                                if (timing.tmpfsMode != TmpfsMode::Off) {
+                                    const auto size = logical[i].size();
+                                    stats->bufferedTmpfsBytes += size;
+                                    if (stats->phaseTiming) {
+                                        const int node = receive_locality::currentNode();
+                                        if (node == 0) timing.bufferedNode0 += size;
+                                        else if (node == 1) timing.bufferedNode1 += size;
+                                        else timing.bufferedNodeOther += size;
+                                    }
+                                }
                                 if (observation && id.rangeId != 0) {
                                     ++observation->dataFrameCount;
                                     observation->effectiveDataBytes += logical[i].size();
@@ -3728,6 +3762,9 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
         out << ",\"range_observation_enabled\":" << (t.rangeObservationEnabled ? "true" : "false")
             << ",\"range_observation_scope\":\"local_range_begin_write_complete_subintervals_overlap_not_wall\""
             << ",\"lane_tid\":" << t.laneTid << ",\"producer_tid\":" << t.producerTid
+            << ",\"buffered_node0_bytes\":" << t.bufferedNode0
+            << ",\"buffered_node1_bytes\":" << t.bufferedNode1
+            << ",\"buffered_node_other_bytes\":" << t.bufferedNodeOther
             << ",\"direct_node0_bytes\":" << t.directNode0
             << ",\"direct_node1_bytes\":" << t.directNode1
             << ",\"direct_node_other_bytes\":" << t.directNodeOther
@@ -3735,7 +3772,9 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"lane_thread_cpu_scope\":\"" << (t.sender ? "payload_prepare_send_and_join" : "file_begin_through_result") << "\""
             << ",\"receiver_payload_execution\":\"" << (t.sender ? "not_receiver" : t.receiverInlinePayload ? "inline" : "queued") << "\""
             << ",\"sender_payload_execution\":\"" << (!t.sender ? "not_sender" : t.senderInlinePayload ? "inline" : "queued") << "\""
-            << ",\"receiver_write_backend\":\"" << (t.sender ? "not_receiver" : t.receiverTmpfsDirect ? "tmpfs_readv" : t.receiverMappedPayload ? "mmap_experimental" : "configured_file_io") << "\""
+            << ",\"receiver_write_backend\":\"" << (t.sender ? "not_receiver" :
+                t.tmpfsMode != config::TmpfsReceiveMode::Off ? config::tmpfsReceiveName(t.tmpfsMode) :
+                t.receiverTmpfsDirect ? "tmpfs_readv" : t.receiverMappedPayload ? "mmap_experimental" : "configured_file_io") << "\""
             << ",\"mapped_write\":{\"window_bound_bytes\":" << (t.receiverMappedPayload ? storage::MappedFileWindow::kWindowBytes : 0)
             << ",\"concurrent_window_bound_bytes\":" << (t.receiverMappedPayload ? t.stageNetworkLanes * storage::MappedFileWindow::kWindowBytes : 0)
             << ",\"map_calls\":" << t.mappedWrite.mapCalls << ",\"map_failures\":" << t.mappedWrite.mapFailures

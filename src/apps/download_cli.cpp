@@ -24,7 +24,22 @@ int cpnetflux::apps::download(int argc, char** argv, config::DownloadDefaults de
     const auto configured = cpnetflux::core::io::configureExperimentalDownloadWrite(
         options.value(), backend ? backend : "");
     if (!configured.isOk()) { std::cerr << configured.message() << '\n'; return 2; }
-    if (options.value().experimentalMappedDownload) {
+    using Mode = config::TmpfsReceiveMode;
+    auto& mode = options.value().tmpfsMode;
+    if (const auto* raw = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE");
+        raw && options.value().automaticTcpDownload && !options.value().resume) {
+        const std::string_view requested(raw);
+        if (requested == "inline") mode = Mode::InlineCopy;
+        else if (requested == "queue") mode = Mode::QueuedCopy;
+        else if (requested == "pwrite") mode = Mode::QueuedPwrite;
+        else if (requested != "off") {
+            std::cerr << "CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE must be off, inline, queue or pwrite\n";
+            return 2;
+        }
+    }
+    // As with experimental mapped downloads, allocation failure on a store
+    // can raise SIGBUS. Keep this opt-in confined to the download process.
+    if (options.value().experimentalMappedDownload || mode == Mode::InlineCopy || mode == Mode::QueuedCopy) {
         const rlimit noCore{0, 0};
         if (::setrlimit(RLIMIT_CORE, &noCore)) {
             std::cerr << "experimental download write cannot disable core dumps\n";

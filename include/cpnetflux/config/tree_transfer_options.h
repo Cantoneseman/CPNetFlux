@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cpnetflux/config/tmpfs_receive_mode.h"
+
 #include <cstdint>
 #include <chrono>
 #include <optional>
@@ -73,6 +75,7 @@ struct TreeTransferOptions {
     storage::PreallocateMode preallocateMode = storage::PreallocateMode::Off;
     storage::FileIoConfig fileIo;
     bool automaticTcpDownload = false;
+    config::TmpfsReceiveMode tmpfsMode = config::TmpfsReceiveMode::Off;
     bool experimentalMappedDownload = false; // Set only by the opt-in download executable.
     std::uint32_t rangeCheckpointBatchChunks = 0; // 0 preserves runtime environment/default.
     bool resume = false;
