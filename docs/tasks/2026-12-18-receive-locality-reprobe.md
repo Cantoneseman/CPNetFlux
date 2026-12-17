@@ -66,3 +66,15 @@
 - 报告 SHA-256：`17418651e08d70ee8aec674f7bb22a307b41f0dd6c53ff853ab04494595ce587`
 - runner SHA-256：`796c4e83cdc4b77acbb3026b5dbcb96aee57d2e7a1808155f50cc06b0051381b`
 - 下一项实验：给失败探测加连续失败上限和退避，比较 64 MiB、256 MiB、无重探测三组，并记录每个 range 的时间序列。策略默认继续关闭。
+
+
+## 20 组交接记录
+
+- 交接输入提交：`bbf4e8b397c92f632999faea9a7b4ab4f4ba7a14`
+- 20 组 prep/prep-reprobe64 配对全部完成，共 40 次 16 GiB SHA 验证。
+- 20 组文档按 preferred node 分层。19 组 preferred node 匹配，重探测 13 组提升、6 组下降，配对中位数 +2.91%。
+- 主要收益出现在 baseline 有 locality stop 的样本，baseline 无 stop 的正常路径没有稳定收益。
+- 在失败频繁的样本里 probe 尝试会产生额外开销。下一步应实现连续失败上限和退避，保持默认关闭，再测试 64 MiB、256 MiB、off。
+- 综合报告路径：`/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/reprobe-results.md`
+- 报告 SHA-256：`eac0c9316f62f47ce8af31bbb746537f9c3afde8a0cb5d923157d0f8accec1a6`
+- runner SHA-256：`796c4e83cdc4b77acbb3026b5dbcb96aee57d2e7a1808155f50cc06b0051381b`
