@@ -1138,8 +1138,22 @@ class RangeFileCoordinator {
         std::optional<unsigned> pageLimit;
         bool prefer = false;
         bool inlinePages = false, trialPages = false;
+        bool rangeScopedGuard = false;
+        if (const auto* scope = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_GUARD_SCOPE")) {
+            if (std::string_view(scope) != "range")
+                return Status::invalidArgument(
+                    "CPNETFLUX_EXPERIMENTAL_TMPFS_GUARD_SCOPE must be range");
+            rangeScopedGuard = true;
+            if (!download || !context.policy.automaticTcpDownload || resume || plainTcpSocket < 0)
+                return Status::invalidArgument(
+                    "range-scoped page guard requires automatic plain TCP download");
+        }
         if (download && context.policy.automaticTcpDownload && !resume && plainTcpSocket >= 0) {
             const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
+            if (rangeScopedGuard &&
+                (!prepare || std::string_view(prepare) != "handoff_adaptive"))
+                return Status::invalidArgument(
+                    "range-scoped page guard requires CPNETFLUX_TMPFS_PREPARE=handoff_adaptive");
             if (prepare && std::string_view(prepare) == "handoff_adaptive") {
                 // Combine bounded page preparation with automatic handoff.
                 // The handoff selector below remains responsible for the
@@ -1213,11 +1227,16 @@ class RangeFileCoordinator {
                     entry->preferredNode = *context.pageNode;
                     if (entry->preferredNode < 0) pageLimit.reset();
                 }
+                if (rangeScopedGuard && (!entry->tmpfsDirect || !pageLimit ||
+                                         *pageLimit != 0 || !prefer || inlinePages || trialPages))
+                    return Status::invalidArgument(
+                        "range-scoped page guard requires adaptive tmpfs page preparation");
                 if (entry->tmpfsDirect && pageLimit) {
                     try {
                         if (!inlinePages && !context.pageWorkers)
                             context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
-                        entry->pageFile = std::make_shared<storage::PageFile>(*pageLimit, trialPages);
+                        entry->pageFile = std::make_shared<storage::PageFile>(
+                            *pageLimit, trialPages, rangeScopedGuard);
                     } catch (const std::system_error& error) {
                         return Status::systemError("start tmpfs page workers", error.code().value());
                     }

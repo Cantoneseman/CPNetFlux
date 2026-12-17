@@ -120,13 +120,11 @@ common::Result<unsigned> PageWorkers::parseLimit(std::string_view setting) {
     return common::Status::invalidArgument("CPNETFLUX_TMPFS_PREPARE must be off, adaptive, probe, local, local_adaptive, inline1..inline8 or 1..8");
 }
 
-PageGuardDecision PageConcurrency::update(double rate, bool starved, bool pressure,
-                                                   double cpuPerGiB, bool reordered) noexcept {
-    PageGuardDecision decision{0, stopReasonMask_, slowWindows_, limit_, limit_, stopped_};
-    if (fixed_ || stopped_ || rate <= 0) return decision;
-    const auto priorLimit = limit_;
+namespace {
+std::uint32_t pageGuardReason(double rate, double previousRate, bool starved,
+                              bool pressure, double cpuPerGiB, bool reordered) noexcept {
     const bool expensive = cpuPerGiB >= 0.75;
-    const bool regressed = previousRate_ > 0 && rate < previousRate_ * 0.90;
+    const bool regressed = previousRate > 0 && rate < previousRate * 0.90;
     std::uint32_t reason = 0;
     if (starved && pressure && (expensive || regressed)) {
         if (expensive) reason |= PageGuardPressureCpu;
@@ -136,10 +134,22 @@ PageGuardDecision PageConcurrency::update(double rate, bool starved, bool pressu
         if (expensive) reason |= PageGuardReorderedCpu;
         if (starved) reason |= PageGuardReorderedStarved;
     }
+    return reason;
+}
+}  // namespace
+
+PageGuardDecision PageConcurrency::update(double rate, bool starved, bool pressure,
+                                                   double cpuPerGiB, bool reordered,
+                                                   bool stopOnSlow) noexcept {
+    PageGuardDecision decision{0, stopReasonMask_, slowWindows_, limit_, limit_, stopped_};
+    if (fixed_ || stopped_ || rate <= 0) return decision;
+    const auto priorLimit = limit_;
+    const auto reason = pageGuardReason(rate, previousRate_, starved, pressure,
+                                        cpuPerGiB, reordered);
     if (reason) {
-        ++slowWindows_;
+        if (slowWindows_ < 2) ++slowWindows_;
         stopReasonMask_ |= reason;
-        if (slowWindows_ >= 2) {
+        if (stopOnSlow && slowWindows_ >= 2) {
             stopped_ = true;
             return {reason, stopReasonMask_, slowWindows_, priorLimit, limit_, true};
         }
@@ -165,6 +175,25 @@ PageGuardDecision PageConcurrency::update(double rate, bool starved, bool pressu
     }
     previousRate_ = rate;
     return {reason, stopReasonMask_, slowWindows_, priorLimit, limit_, stopped_};
+}
+
+PageGuardDecision PageGuardTracker::update(double rate, bool starved, bool pressure,
+                                           double cpuPerGiB, bool reordered,
+                                           unsigned sharedLimit) noexcept {
+    if (stopped_ || rate <= 0)
+        return {0, stopReasonMask_, slowWindows_, sharedLimit, sharedLimit, stopped_};
+    const auto reason = pageGuardReason(rate, previousRate_, starved, pressure,
+                                        cpuPerGiB, reordered);
+    if (reason) {
+        if (slowWindows_ < 2) ++slowWindows_;
+        stopReasonMask_ |= reason;
+        if (slowWindows_ >= 2) stopped_ = true;
+    } else {
+        slowWindows_ = 0;
+        stopReasonMask_ = 0;
+    }
+    previousRate_ = rate;
+    return {reason, stopReasonMask_, slowWindows_, sharedLimit, sharedLimit, stopped_};
 }
 
 void PageTrial::sample(std::uint64_t received, int node, double cpu, double seconds,
@@ -201,9 +230,9 @@ void PageTrial::sample(std::uint64_t received, int node, double cpu, double seco
     elapsed_ = cpu_ = 0;
 }
 
-PageFile::PageFile(unsigned fixed, bool trial)
+PageFile::PageFile(unsigned fixed, bool trial, bool rangeScopedGuard)
     : permits_(std::clamp(fixed, 1U, PageWorkers::kMaximum)), trial_(trial),
-      control_(fixed), since_(Clock::now()) {}
+      rangeScopedGuard_(rangeScopedGuard), control_(fixed), since_(Clock::now()) {}
 
 PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait) {
     const auto t = Clock::now();
@@ -313,7 +342,8 @@ bool PageWorkers::directBlock(PageFile& file, std::uint64_t received, double cpu
 
 void PageWorkers::observe(PageFile& file, std::uint64_t received, double waited,
                           int socket, PagePreparationStats& stats, double cpu,
-                          std::uint32_t* previousOutOfOrder) {
+                          std::uint32_t* previousOutOfOrder,
+                          PageGuardRangeState* rangeGuard) {
     std::uint32_t reordered = 0;
     bool low = false, backlog = false;
 #ifdef __linux__
@@ -328,12 +358,13 @@ void PageWorkers::observe(PageFile& file, std::uint64_t received, double waited,
         backlog = ::ioctl(socket, FIONREAD, &queued) == 0 && queued >= 256 * 1024;
     }
 #endif
-    observeBatch(file, received, waited, stats, cpu, low, backlog, reordered);
+    observeBatch(file, received, waited, stats, cpu, low, backlog, reordered, rangeGuard);
 }
 
 void PageWorkers::observeBatch(PageFile& file, std::uint64_t received, double waited,
                                PagePreparationStats& stats, double cpu, bool low,
-                               bool backlog, std::uint32_t reordered) {
+                               bool backlog, std::uint32_t reordered,
+                               PageGuardRangeState* rangeGuard) {
     stats.reordered += reordered;
     ++stats.samples;
     stats.lowWindow += low;
@@ -348,6 +379,7 @@ void PageWorkers::observeBatch(PageFile& file, std::uint64_t received, double wa
     file.pressure_ += low || backlog;
     file.waitSeconds_ += waited;
     const auto old = file.control_.limit();
+    const bool rangeScoped = file.rangeScopedGuard_ && rangeGuard;
     if (file.received_ >= (128U << 20)) {
         const auto now = Clock::now();
         const auto seconds = std::chrono::duration<double>(now - file.since_).count();
@@ -355,18 +387,18 @@ void PageWorkers::observeBatch(PageFile& file, std::uint64_t received, double wa
                                    file.control_.stopped()};
         const bool starved = file.stalled_ * 4 >= file.samples_;
         const bool pressure = file.pressure_ * 4 >= file.samples_;
-        const bool reordered = file.reordered_ >= 32;
+        const bool reorderedWindow = file.reordered_ >= 32;
         const double cpuPerGiB = file.received_
             ? file.cpu_ * (1ULL << 30) / file.received_ : 0;
         if (seconds > 0) {
             decision = file.control_.update(file.received_ / seconds, starved, pressure,
-                                            cpuPerGiB, reordered);
+                                            cpuPerGiB, reorderedWindow, !rangeScoped);
         }
-        if (decision.reasonMask) {
+        if (!rangeScoped && decision.reasonMask) {
             PageGuardWindow event{file.received_, file.received_ * 8e-9 / seconds,
                                   cpuPerGiB, file.waitSeconds_, decision.reasonMask,
                                   decision.slowWindows, decision.priorLimit,
-                                  decision.currentLimit, starved, pressure, reordered,
+                                  decision.currentLimit, starved, pressure, reorderedWindow,
                                   decision.stopped};
             if (stats.guardWindows.size() < PagePreparationStats::maxGuardWindows) {
                 try { stats.guardWindows.push_back(event); }
@@ -390,6 +422,59 @@ void PageWorkers::observeBatch(PageFile& file, std::uint64_t received, double wa
         file.since_ = now;
         if (old != file.control_.limit()) ++stats.adjustments;
         if (old < file.control_.limit()) changed_.notify_one();
+    }
+
+    if (rangeScoped && !rangeGuard->guard.stopped()) {
+        const auto now = Clock::now();
+        rangeGuard->cpu += cpu;
+        rangeGuard->reordered += reordered;
+        rangeGuard->received += received;
+        ++rangeGuard->samples;
+        rangeGuard->stalled += waited >= 0.00005;
+        rangeGuard->pressure += low || backlog;
+        rangeGuard->waitSeconds += waited;
+        if (rangeGuard->received >= (128U << 20)) {
+            const auto seconds = std::chrono::duration<double>(now - rangeGuard->since).count();
+            const bool starved = rangeGuard->stalled * 4 >= rangeGuard->samples;
+            const bool pressure = rangeGuard->pressure * 4 >= rangeGuard->samples;
+            const bool reorderedWindow = rangeGuard->reordered >= 32;
+            const double cpuPerGiB = rangeGuard->received
+                ? rangeGuard->cpu * (1ULL << 30) / rangeGuard->received : 0;
+            const auto sharedLimit = file.control_.limit();
+            PageGuardDecision decision{0, rangeGuard->guard.stopReasonMask(), 0,
+                                       sharedLimit, sharedLimit,
+                                       rangeGuard->guard.stopped()};
+            if (seconds > 0) {
+                decision = rangeGuard->guard.update(
+                    rangeGuard->received / seconds, starved, pressure, cpuPerGiB,
+                    reorderedWindow, sharedLimit);
+            }
+            if (decision.reasonMask) {
+                PageGuardWindow event{rangeGuard->received,
+                    rangeGuard->received * 8e-9 / seconds, cpuPerGiB,
+                    rangeGuard->waitSeconds, decision.reasonMask, decision.slowWindows,
+                    sharedLimit, sharedLimit, starved, pressure, reorderedWindow,
+                    decision.stopped};
+                if (stats.guardWindows.size() < PagePreparationStats::maxGuardWindows) {
+                    try { stats.guardWindows.push_back(event); }
+                    catch (...) { ++stats.guardWindowsDropped; }
+                } else {
+                    ++stats.guardWindowsDropped;
+                }
+            }
+            if (decision.stopped) {
+                ++stats.exits;
+                stats.guardStopReasonMask |= decision.stopReasonMask;
+                stats.guardStopAfterSlowWindows = decision.slowWindows;
+                stats.guardStopLimit = sharedLimit;
+            }
+            rangeGuard->cpu = 0;
+            rangeGuard->waitSeconds = 0;
+            rangeGuard->reordered = 0;
+            rangeGuard->received = 0;
+            rangeGuard->samples = rangeGuard->stalled = rangeGuard->pressure = 0;
+            rangeGuard->since = now;
+        }
     }
     stats.limit = file.control_.limit();
 }

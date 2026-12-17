@@ -168,6 +168,7 @@ void MappedFileWindow::prepareAhead(std::shared_ptr<PageWorkers> workers,
                                     std::uint64_t rangeEnd, int socket) {
     workers_ = std::move(workers);
     pageFile_ = std::move(file);
+    if (pageFile_->rangeScopedGuard()) rangeGuard_.since = Clock::now();
     rangeEnd_ = std::min(rangeEnd, fileSize_);
     socket_ = socket;
 }
@@ -203,7 +204,7 @@ int MappedFileWindow::drainPageJob(bool consume) {
     readyEnd_ = submittedEnd_;
     if (pageFile_->trial()) batchCpu_ = result.cpuSeconds;
     else if (consume) workers_->observe(*pageFile_, received_, wait, socket_, pages,
-                                    result.cpuSeconds, &previousOutOfOrder_);
+                                    result.cpuSeconds, &previousOutOfOrder_, &rangeGuard_);
     received_ = 0;
     return 0;
 }
@@ -259,10 +260,13 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
     };
     // Sequential, fresh ranges only. The next batch is prepared while the
     // current one is receiving DATA, with no second mapping or payload copy.
+    const auto rangeGuardStopped = [&] {
+        return pageFile_->rangeScopedGuard() && rangeGuard_.guard.stopped();
+    };
     while (offset + count > readyEnd_) {
         // Never skip an already submitted batch, even when another lane
         // tripped the guard. A real failure must reach the transaction.
-        if (!job_.valid() && pageFile_->bypass()) break;
+        if (!job_.valid() && (pageFile_->bypass() || rangeGuardStopped())) break;
         if (!job_.valid()) schedule(std::max(readyEnd_, offset));
         if (const int error = drainPageJob(true)) {
             if (error == ENOTSUP || error == EINVAL || error == ENOSYS) {
@@ -273,7 +277,7 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
             return common::Status::systemError("tmpfs page preparation", error);
         }
     }
-    if (pageFile_->bypass()) {
+    if (pageFile_->bypass() || rangeGuardStopped()) {
         bypassed_ = true;
         workers_.reset();
         pageFile_.reset();

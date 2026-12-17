@@ -365,6 +365,47 @@ TEST(TmpfsPagePipeline, AdaptiveGuardReportsCausesWindowsAndConcurrencyChanges) 
     EXPECT_EQ(regressed.reasonMask, PageGuardPressureRegression);
 }
 
+TEST(TmpfsPagePipeline, RangeScopedGuardStopsOneRangeAndPreservesSharedWorkers) {
+    using namespace cpnetflux::storage;
+    auto workers = std::make_shared<PageWorkers>();
+    auto file = std::make_shared<PageFile>(0, false, true);
+    PageGuardRangeState slowRange;
+    PageGuardRangeState siblingRange;
+    PagePreparationStats slowStats;
+    PagePreparationStats siblingStats;
+    constexpr auto interval = std::uint64_t{128} << 20;
+    ASSERT_TRUE(file->rangeScopedGuard());
+
+    workers->observeBatch(*file, interval, 0.0001, slowStats, 0.1,
+                         true, true, 0, &slowRange);
+    EXPECT_EQ(slowRange.received, 0U);
+    EXPECT_EQ(slowRange.guard.stopReasonMask(), PageGuardPressureCpu);
+    EXPECT_FALSE(slowRange.guard.stopped());
+    workers->observeBatch(*file, interval, 0.0001, slowStats, 0.1,
+                         true, true, 0, &slowRange);
+    EXPECT_TRUE(slowRange.guard.stopped());
+    EXPECT_FALSE(siblingRange.guard.stopped());
+    EXPECT_FALSE(file->bypass());
+    EXPECT_EQ(slowStats.guardStopAfterSlowWindows, 2U);
+    EXPECT_EQ(slowStats.guardStopReasonMask, PageGuardPressureCpu);
+    EXPECT_GE(slowStats.limit, 4U);
+    EXPECT_LE(slowStats.limit, PageWorkers::kMaximum);
+
+    workers->observeBatch(*file, interval, 0, siblingStats, 0.1,
+                         false, false, 0, &siblingRange);
+    EXPECT_FALSE(siblingRange.guard.stopped());
+    EXPECT_FALSE(file->bypass());
+
+    WindowFile temp;
+    constexpr auto batch = PageWorkers::kBatch;
+    ASSERT_TRUE(temp.file.resize(batch).isOk());
+    MappedFileWindow sibling(temp.file.fd(), batch);
+    sibling.prepareAhead(workers, file, batch, -1);
+    ASSERT_TRUE(sibling.writableSpan(0, 256).isOk());
+    EXPECT_TRUE(sibling.close().isOk());
+    EXPECT_EQ(sibling.stats().pages.bytes, batch);
+}
+
 TEST(TmpfsPagePipeline, ExportsGuardWindowTelemetryAsStructuredJson) {
     using namespace cpnetflux::storage;
     cpnetflux::core::io::PersistentFileTiming timing;

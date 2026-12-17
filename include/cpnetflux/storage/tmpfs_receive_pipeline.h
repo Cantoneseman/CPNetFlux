@@ -77,7 +77,8 @@ class PageConcurrency {
     explicit PageConcurrency(unsigned fixed) : fixed_(fixed), limit_(fixed ? fixed : 4) {}
     unsigned limit() const noexcept { return limit_; }
     PageGuardDecision update(double bytesPerSecond, bool starved, bool pressure,
-                             double cpuPerGiB = 0, bool reordered = false) noexcept;
+                             double cpuPerGiB = 0, bool reordered = false,
+                             bool stopOnSlow = true) noexcept;
     bool stopped() const noexcept { return stopped_; }
     std::uint32_t stopReasonMask() const noexcept { return stopReasonMask_; }
  private:
@@ -87,6 +88,27 @@ class PageConcurrency {
     unsigned hold_ = 0, slowWindows_ = 0;
     std::uint32_t stopReasonMask_ = 0;
     bool stopped_ = false;
+};
+
+class PageGuardTracker {
+ public:
+    PageGuardDecision update(double bytesPerSecond, bool starved, bool pressure,
+                             double cpuPerGiB, bool reordered,
+                             unsigned sharedLimit) noexcept;
+    bool stopped() const noexcept { return stopped_; }
+    std::uint32_t stopReasonMask() const noexcept { return stopReasonMask_; }
+ private:
+    double previousRate_ = 0;
+    std::uint32_t slowWindows_ = 0, stopReasonMask_ = 0;
+    bool stopped_ = false;
+};
+
+struct PageGuardRangeState {
+    PageGuardTracker guard;
+    std::chrono::steady_clock::time_point since{};
+    std::uint64_t received = 0, reordered = 0;
+    double cpu = 0, waitSeconds = 0;
+    unsigned samples = 0, stalled = 0, pressure = 0;
 };
 
 struct PageBatch {
@@ -118,8 +140,9 @@ class PageTrial {
 class PageFile {
     friend class PageWorkers;
  public:
-    explicit PageFile(unsigned fixed, bool trial = false);
+    explicit PageFile(unsigned fixed, bool trial = false, bool rangeScopedGuard = false);
     bool trial() const noexcept { return trial_; }
+    bool rangeScopedGuard() const noexcept { return rangeScopedGuard_; }
     bool bypass() const noexcept { return bypass_.load(std::memory_order_acquire); }
     // Called synchronously by the receiving lane. The permit only covers the
     // kernel page operation, never socket I/O, CRC, a checkpoint or publication.
@@ -129,6 +152,7 @@ class PageFile {
     std::atomic<unsigned> populating_{0};
     std::atomic<bool> bypass_{false};
     const bool trial_;
+    const bool rangeScopedGuard_;
     PageTrial probe_;
     PageConcurrency control_;
     unsigned active_ = 0;
@@ -156,10 +180,11 @@ class PageWorkers {
                      std::uint32_t& prior, PagePreparationStats& stats);
     void observe(PageFile& file, std::uint64_t received, double waited, int socket,
                  PagePreparationStats& stats, double cpu = 0,
-                 std::uint32_t* previousOutOfOrder = nullptr);
+                 std::uint32_t* previousOutOfOrder = nullptr,
+                 PageGuardRangeState* rangeGuard = nullptr);
     void observeBatch(PageFile& file, std::uint64_t received, double waited,
                       PagePreparationStats& stats, double cpu, bool low, bool backlog,
-                      std::uint32_t reordered);
+                      std::uint32_t reordered, PageGuardRangeState* rangeGuard = nullptr);
  private:
     struct Job {
         std::shared_ptr<PageFile> file;

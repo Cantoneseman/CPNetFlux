@@ -65,6 +65,7 @@ class MappedFileWindow {
     int drainPageJob(bool consume);
     std::shared_ptr<PageWorkers> workers_;
     std::shared_ptr<PageFile> pageFile_;
+    PageGuardRangeState rangeGuard_;
     std::future<PageBatch> job_;
     std::uint64_t rangeEnd_ = 0, readyEnd_ = 0, submittedEnd_ = 0, received_ = 0;
     std::uint32_t previousOutOfOrder_ = UINT32_MAX;
