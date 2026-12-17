@@ -139,6 +139,8 @@ struct PersistentFileTiming {
     std::vector<TmpfsTimeBucket> tmpfsTime;
     int receiveWorkerTid = 0;
     double receiveWorkerCpuSeconds = 0;
+    bool receivePageFaultProfileEnabled = false;
+    std::uint64_t receiveWorkerMinorFaults = 0, receiveWorkerMajorFaults = 0;
     std::vector<TmpfsProgressWindow> tmpfsProgress;
     PersistentFileIdentity file;
     std::uint32_t channel = 0;

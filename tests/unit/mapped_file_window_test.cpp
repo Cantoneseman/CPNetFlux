@@ -347,6 +347,7 @@ TEST(TmpfsPagePipeline, LookaheadNeverWritesDataOrCertifiesItAndDrainsBeforeUnma
     ASSERT_EQ(window.stats().pages.bytes, batch);
     EXPECT_TRUE(window.close().isOk());
     EXPECT_EQ(window.stats().pages.bytes, 2 * batch);
+    EXPECT_GT(window.stats().pages.minorFaults + window.stats().pages.majorFaults, 0U);
     EXPECT_EQ(window.stats().pages.peak, 1U);
     EXPECT_EQ(window.stats().directReceivedBytes, 0U);
     EXPECT_EQ(window.stats().writtenBytes, 0U);

@@ -8,6 +8,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <linux/mempolicy.h>
+#include <sys/resource.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -53,12 +54,19 @@ PageBatch populate(void* address, std::size_t length) {
     PageBatch result;
     result.length = length;
 #if defined(__linux__) && defined(MADV_POPULATE_WRITE)
+    rusage faultsBefore{}, faultsAfter{};
+    const bool haveFaultsBefore = ::getrusage(RUSAGE_THREAD, &faultsBefore) == 0;
     const auto started = Clock::now();
     const auto cpu = cpuSeconds();
     // Fault writable pages without storing any byte or changing the file size.
     if (::madvise(address, length, MADV_POPULATE_WRITE) != 0) result.error = errno;
     result.cpuSeconds = std::max(0., cpuSeconds() - cpu);
     result.seconds = std::chrono::duration<double>(Clock::now() - started).count();
+    if (haveFaultsBefore && ::getrusage(RUSAGE_THREAD, &faultsAfter) == 0 &&
+        faultsAfter.ru_minflt >= faultsBefore.ru_minflt && faultsAfter.ru_majflt >= faultsBefore.ru_majflt) {
+        result.minorFaults = static_cast<std::uint64_t>(faultsAfter.ru_minflt - faultsBefore.ru_minflt);
+        result.majorFaults = static_cast<std::uint64_t>(faultsAfter.ru_majflt - faultsBefore.ru_majflt);
+    }
 #ifdef SYS_get_mempolicy
     // Query only the first page. Unavailable NUMA information stays unknown.
     int node = -1;

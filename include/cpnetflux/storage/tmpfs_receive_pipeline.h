@@ -39,6 +39,7 @@ struct PagePreparationStats {
     std::uint64_t preferredBatches = 0;
     std::uint64_t bypassBytes = 0, exits = 0, reordered = 0, inlineBatches = 0;
     std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
+    std::uint64_t minorFaults = 0, majorFaults = 0;
     std::uint64_t samples = 0, lowWindow = 0, backlog = 0, adjustments = 0;
     std::uint64_t node0 = 0, node1 = 0;
     std::uint32_t peak = 0, limit = 0;
@@ -69,6 +70,7 @@ struct PageBatch {
     unsigned peak = 0;
     bool preferred = false;
     double seconds = 0, cpuSeconds = 0;
+    std::uint64_t minorFaults = 0, majorFaults = 0;
 };
 
 // Called under the download worker mutex. Each window counts only

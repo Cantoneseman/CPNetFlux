@@ -2974,6 +2974,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         timing.stageOwnershipBoundBytes=stages->ownershipBoundBytes;
         timing.wholeFileObservationEnabled = (stats->phaseTiming || observeMember) && id.rangeId == 0;
         timing.rangeObservationEnabled = observeRanges(*stats);
+        const auto* receiverPageFaultProfile = std::getenv("CPNETFLUX_RECEIVER_PAGE_FAULT_PROFILE");
+        timing.receivePageFaultProfileEnabled = stats->phaseTiming && receiverPageFaultProfile &&
+            std::string_view(receiverPageFaultProfile) == "1";
         const auto* receiverProfile = std::getenv("CPNETFLUX_RECEIVER_PROFILE");
         auto& receiverCpu = timing.receiverCpuObservation;
         if (timing.rangeObservationEnabled) timing.laneTid = ::gettid();
@@ -3684,9 +3687,20 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             try {
                 auto work = [&]() -> Status {
                     if (stats->phaseTiming) timing.receiveWorkerTid = ::gettid();
+                    rusage faultsBefore{}, faultsAfter{};
+                    const bool measureFaults = timing.receivePageFaultProfileEnabled &&
+                        ::getrusage(RUSAGE_THREAD, &faultsBefore) == 0;
                     const double start = threadCpuSeconds(timing.rangeObservationEnabled);
                     auto result = receivePayload();
                     timing.receiveWorkerCpuSeconds += threadCpuSeconds(timing.rangeObservationEnabled) - start;
+                    if (measureFaults && ::getrusage(RUSAGE_THREAD, &faultsAfter) == 0 &&
+                        faultsAfter.ru_minflt >= faultsBefore.ru_minflt &&
+                        faultsAfter.ru_majflt >= faultsBefore.ru_majflt) {
+                        timing.receiveWorkerMinorFaults +=
+                            static_cast<std::uint64_t>(faultsAfter.ru_minflt - faultsBefore.ru_minflt);
+                        timing.receiveWorkerMajorFaults +=
+                            static_cast<std::uint64_t>(faultsAfter.ru_majflt - faultsBefore.ru_majflt);
+                    }
                     return result;
                 };
                 if (timing.tmpfsMode == TmpfsMode::HandoffReadv) {
@@ -3911,7 +3925,10 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"receive_pool_workers\":" << t.receivePoolWorkers
             << ",\"receive_pool_wait_seconds\":" << t.receivePoolWaitSeconds
             << ",\"receive_worker_tid\":" << t.receiveWorkerTid
-            << ",\"receive_worker_cpu_seconds\":" << t.receiveWorkerCpuSeconds;
+            << ",\"receive_worker_cpu_seconds\":" << t.receiveWorkerCpuSeconds
+            << ",\"receive_page_fault_profile_enabled\":" << (t.receivePageFaultProfileEnabled ? "true" : "false")
+            << ",\"receive_worker_minor_faults\":" << t.receiveWorkerMinorFaults
+            << ",\"receive_worker_major_faults\":" << t.receiveWorkerMajorFaults;
         if (!t.tmpfsProgress.empty()) {
             out << ",\"tmpfs_tick_ms\":" << TmpfsTimeBucket::intervalMs
                 << ",\"tmpfs_time_overflow\":" << (t.tmpfsTimeOverflow ? "true" : "false")
@@ -3982,6 +3999,8 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"wait_seconds\":" << t.mappedWrite.pages.waitSeconds
             << ",\"prepare_seconds\":" << t.mappedWrite.pages.prepareSeconds
             << ",\"cpu_seconds\":" << t.mappedWrite.pages.cpuSeconds
+            << ",\"minor_faults\":" << t.mappedWrite.pages.minorFaults
+            << ",\"major_faults\":" << t.mappedWrite.pages.majorFaults
             << "},\"profile\":";
         const auto& mappedProfile = t.mappedWrite.profile;
         if (!mappedProfile.enabled) out << "null";

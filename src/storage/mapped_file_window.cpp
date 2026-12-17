@@ -188,6 +188,8 @@ int MappedFileWindow::drainPageJob(bool consume) {
     pages.waitSeconds += wait;
     pages.prepareSeconds += result.seconds;
     pages.cpuSeconds += result.cpuSeconds;
+    pages.minorFaults += result.minorFaults;
+    pages.majorFaults += result.majorFaults;
     pages.peak = std::max(pages.peak, result.peak);
     ++pages.batches;
     if (result.error) {
@@ -224,6 +226,8 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
         pages.waits += wait >= 0.00005;
         pages.prepareSeconds += batch.seconds;
         pages.cpuSeconds += batch.cpuSeconds;
+        pages.minorFaults += batch.minorFaults;
+        pages.majorFaults += batch.majorFaults;
         pages.peak = std::max(pages.peak, batch.peak);
         if (batch.error) {
             ++pages.failures;
