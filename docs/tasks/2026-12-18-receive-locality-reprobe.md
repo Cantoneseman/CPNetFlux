@@ -258,3 +258,32 @@
 - 先确认 R2 的 BACS receiver.py 批次退出，再确认直连 TCP 端口无外部连接且连续 60 秒网卡字节增量低于 64 KiB。
 - 随机交错六组 handoff_adaptive 与 PREPARE 未设置，每组保持相同自动 handoff、普通 tmpfs、V3 TCP、八连接和八路文件并行。
 - 完成独立 SHA-256、range/CPU/缺页指标、重传、设备计数、前后网络快照与清理检查；若 BACS 在 CP 样本期间重新启动，相关样本作废并停止本批。
+
+## 下一阶段任务范围（tmpfs 大 folio 小型能力验证，2026-12-17）
+
+### 任务范围
+
+在 R770-1 与 R770-2 的既有普通 /dev/shm 上，使用独立短时探针验证匿名用户级映射建议和 MADV_COLLAPSE 对小文件页分配的实际效果。探针至少比较默认首次写入、仅 MADV_HUGEPAGE、一个 4 KiB 种子页后 MADV_COLLAPSE、全范围首次写入后 MADV_COLLAPSE，以及没有种子页时直接 collapse 的负对照。每个目标范围为 2 MiB 对齐的独立 tmpfs 区域，执行顺序随机化。
+
+逐次记录 syscall 返回值和 errno、collapse 和后续写入的墙钟及 CPU 时间、minor/major faults、映射的 ShmemPmdMapped 与 RSS、系统 ShmemHugePages 和 thp_file 计数、数据校验、文件大小、临时文件清理结果。验证 MADV_COLLAPSE 是否确实创建大 folio，不能只看 syscall 返回成功。两端独立顺序运行，不发起网络传输。
+
+### 非目标
+
+- 不修改 THP sysfs、内核启动项、/dev/shm 挂载、NUMA 或网络配置。
+- 不在 CPNetFlux 生产路径引入 MADV_HUGEPAGE 或 MADV_COLLAPSE。
+- 不把 2 MiB 探针的结果当作大文件吞吐结论。
+- 不执行全文件级大页分配，不占用大量 tmpfs，不并行运行探针。
+- 不把移动到 collapse 阶段的缺页或零页成本从端到端成本中排除。
+
+### 验收标准
+
+- R1、R2 固定源码输入提交 52d8b67b5fc231df786999356f40a6e0ecd4cd80，内核版本和 THP/tmpfs 策略逐端留档。
+- 探针源文件和命令在实验目录留档，SHA-256 可复核。
+- 每种条件至少 6 次随机交错重复，两端结果都能通过整段数据校验并清理临时文件。
+- 报告明确列出 errno、ShmemPmdMapped、缺页、collapse 成本与后续写入时间。若两个节点任一不能生成可确认的大 folio，则停止这一机制，不写 CP 源码。
+- 若大 folio可稳定创建，再单独规划默认关闭的 CP 接收试验，包含 collapse 本身、建连、校验、网络接收、发布与独立 SHA 的端到端成本。
+
+### 受影响文件
+
+- 本任务记录 docs/tasks/2026-12-18-receive-locality-reprobe.md
+- 外部探针与结果目录 /home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/artifacts/large-folio-probe
