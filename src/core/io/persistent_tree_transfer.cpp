@@ -2841,6 +2841,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             (!prepare || std::string_view(prepare) == "off" ||
              std::string_view(prepare) == "handoff_adaptive");
     };
+    if (mode == TmpfsMode::HandoffCopy && pagePreparation &&
+        std::string_view(pagePreparation) != "off")
+        return Status::invalidArgument("handoff copy excludes page preparation");
     if (mode != TmpfsMode::Off && !compatible())
         return Status::invalidArgument("experimental tmpfs write needs plain automatic TCP without competing write policies");
     const bool tryHandoff = automaticHandoff && compatible();
@@ -3046,11 +3049,11 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         timing.tmpfsMode = TmpfsMode::HandoffReadv;
                     }
                 } else if (mode != TmpfsMode::Off && timing.receiverTmpfsDirect && !requestedResume &&
-                    (mode == TmpfsMode::HandoffReadv ?
+                    (config::usesReceiveHandoff(mode) ?
                         channelCount <= receive_locality::maxLanes && id.totalSize <= (16ULL << 30) :
                         id.totalSize <= (8ULL << 30))) {
                     timing.tmpfsMode = mode;
-                    timing.receiverTmpfsDirect = config::usesReceiveWorker(mode);
+                    timing.receiverTmpfsDirect = config::usesReceiveWorker(mode) && mode != TmpfsMode::HandoffCopy;
                     timing.receiverMappedPayload = mode != TmpfsMode::QueuedPwrite;
                 }
                 stats->receiverRangeCheckpointBatchChunks = rangeEntry->checkpointBatch;
@@ -3104,7 +3107,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         if (!receiverDepth.isOk()) return finishTransport(receiverDepth.status());
         // Diagnostic simplification preserves explicitly selected batch/pool execution.
         timing.receiverInlinePayload = (receiverInline.value() || timing.receiverTmpfsDirect ||
-                                        timing.tmpfsMode == TmpfsMode::InlineCopy) &&
+                                        (timing.tmpfsMode == TmpfsMode::InlineCopy || timing.tmpfsMode == TmpfsMode::HandoffCopy)) &&
             receiverWriteBatch.value() == 1 && !stages->writerPool;
         std::optional<storage::PagePreference> preference;
         if (rangeEntry && timing.receiverTmpfsDirect && timing.receiverInlinePayload &&
@@ -3222,16 +3225,17 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         fileStatus = group == 2 ? transaction->writeGathered({slots.data(), group}) : rangeEntry
                             ? RangeFileCoordinator::write(rangeEntry, id, item.offset, logical[first], verifiedChecksum, observation,
                                 receiverCpu.enabled ? &receiverCpu : nullptr,
-                                timing.tmpfsMode == TmpfsMode::InlineCopy || timing.tmpfsMode == TmpfsMode::QueuedCopy)
+                                config::usesBufferedTmpfsCopy(timing.tmpfsMode))
                             : transaction->write(item.offset, logical[first], verifiedChecksum);
                         if (fileStatus.isOk()) {
                             for (std::size_t n = 0; n < group; ++n) {
                                 const auto i = first + n;
                                 stats->payloadBytes += logical[i].size();
                                 if (timing.tmpfsMode != TmpfsMode::Off &&
-                                    !config::usesReceiveWorker(timing.tmpfsMode)) {
+                                    (!config::usesReceiveWorker(timing.tmpfsMode) || timing.tmpfsMode == TmpfsMode::HandoffCopy)) {
                                     const auto size = logical[i].size();
                                     stats->bufferedTmpfsBytes += size;
+                                    if (timing.tmpfsMode == TmpfsMode::HandoffCopy) stats->handoffCopyBytes += size;
                                     if (stats->phaseTiming) {
                                         const int node = receive_locality::currentNode();
                                         if (node == 0) timing.bufferedNode0 += size;
@@ -3681,6 +3685,10 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     status = receiverPipeline.push(std::move(prepared), &incoming.payload);
                 }
                 if (!status.isOk()) { drainReceiverWriter(); return finishTransport(status); }
+                // Copy has completed and the frame has been certified before ownership moves.
+                if (timing.tmpfsMode == TmpfsMode::HandoffCopy &&
+                    cursor.afterFrame(prepared.logicalBytes, receive_locality::currentNode))
+                    return Status::ok();
             }
         };
         if (config::usesReceiveWorker(timing.tmpfsMode)) {
@@ -3703,7 +3711,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     }
                     return result;
                 };
-                if (timing.tmpfsMode == TmpfsMode::HandoffReadv) {
+                if (config::usesReceiveHandoff(timing.tmpfsMode)) {
                     std::shared_ptr<receive_locality::HandoffPool> pool;
                     {
                         std::lock_guard lock(context->mutex);
@@ -3957,7 +3965,7 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"lane_thread_cpu_seconds\":" << t.laneThreadCpuSeconds
             << ",\"lane_thread_cpu_scope\":\"" << (t.sender ? "payload_prepare_send_and_join" : "file_begin_through_result") << "\""
             << ",\"receiver_payload_execution\":\"" << (t.sender ? "not_receiver" :
-                t.tmpfsMode == config::TmpfsReceiveMode::HandoffReadv ? "handoff" :
+                config::usesReceiveHandoff(t.tmpfsMode) ? "handoff" :
                 t.tmpfsMode == config::TmpfsReceiveMode::PoolReadv ? "pool" :
                 t.tmpfsMode == config::TmpfsReceiveMode::WorkerReadv ? "worker" :
                 t.receiverInlinePayload ? "inline" : "queued") << "\""

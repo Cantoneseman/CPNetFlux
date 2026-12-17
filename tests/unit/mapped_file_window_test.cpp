@@ -686,3 +686,14 @@ TEST(TmpfsPagePipeline, TrialStartsDirectAcrossWindowEdgeAndHonorsTail) {
     EXPECT_EQ(window.stats().pages.batches, 0U);
     EXPECT_EQ(window.stats().mapCalls, window.stats().unmapCalls);
 }
+
+TEST(ReceiveLocality, HandoffCopyUsesTheSameOwnerWithABufferedSink) {
+    using namespace cpnetflux::config;
+    EXPECT_TRUE(usesReceiveWorker(TmpfsReceiveMode::HandoffCopy));
+    EXPECT_TRUE(usesReceiveHandoff(TmpfsReceiveMode::HandoffCopy));
+    EXPECT_TRUE(usesReceiveHandoff(TmpfsReceiveMode::HandoffReadv));
+    EXPECT_TRUE(usesBufferedTmpfsCopy(TmpfsReceiveMode::HandoffCopy));
+    EXPECT_FALSE(usesBufferedTmpfsCopy(TmpfsReceiveMode::HandoffReadv));
+    EXPECT_FALSE(usesReceiveHandoff(TmpfsReceiveMode::InlineCopy));
+    EXPECT_STREQ(tmpfsReceiveName(TmpfsReceiveMode::HandoffCopy), "tmpfs_handoff_copy");
+}

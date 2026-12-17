@@ -33,19 +33,20 @@ int cpnetflux::apps::download(int argc, char** argv, config::DownloadDefaults de
         const std::string_view requested(raw);
         if (requested == "worker") mode = Mode::WorkerReadv;
         else if (requested == "handoff") mode = Mode::HandoffReadv;
+        else if (requested == "handoff_copy") mode = Mode::HandoffCopy;
         else if (requested == "pool") mode = Mode::PoolReadv;
         else if (requested == "inline") mode = Mode::InlineCopy;
         else if (requested == "queue") mode = Mode::QueuedCopy;
         else if (requested == "pwrite") mode = Mode::QueuedPwrite;
         else if (requested != "off") {
-            std::cerr << "CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE must be off, worker, pool, handoff, inline, queue or pwrite\n";
+            std::cerr << "CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE must be off, worker, pool, handoff, handoff_copy, inline, queue or pwrite\n";
             return 2;
         }
     }
     const auto* rawHandoffInterval = std::getenv("CPNETFLUX_EXPERIMENTAL_HANDOFF_INTERVAL_MIB");
     if (rawHandoffInterval) {
         const bool handoffSelected = options.value().automaticTcpDownload && !options.value().resume &&
-            (options.value().autoTmpfsHandoff || mode == Mode::HandoffReadv);
+            (options.value().autoTmpfsHandoff || config::usesReceiveHandoff(mode));
         const auto interval = cpnetflux::config::parseExperimentalHandoffIntervalMiB(rawHandoffInterval);
         if (!handoffSelected || !interval) {
             std::cerr << "CPNETFLUX_EXPERIMENTAL_HANDOFF_INTERVAL_MIB must be 4, 16 or 64 and requires an active TCP handoff download\n";
@@ -55,7 +56,7 @@ int cpnetflux::apps::download(int argc, char** argv, config::DownloadDefaults de
     }
     // As with experimental mapped downloads, allocation failure on a store
     // can raise SIGBUS. Keep this opt-in confined to the download process.
-    if (options.value().experimentalMappedDownload || mode == Mode::InlineCopy || mode == Mode::QueuedCopy) {
+    if (options.value().experimentalMappedDownload || config::usesBufferedTmpfsCopy(mode)) {
         const rlimit noCore{0, 0};
         if (::setrlimit(RLIMIT_CORE, &noCore)) {
             std::cerr << "experimental download write cannot disable core dumps\n";
