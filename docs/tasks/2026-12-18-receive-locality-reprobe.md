@@ -113,5 +113,3 @@
 - tests/unit/mapped_file_window_test.cpp
 - tools/perf/CPNetFlux 接收 locality runner
 - docs/tasks/2026-12-18-receive-locality-reprobe.md
-EOF
-cd /home/Su/projects/CPNetFlux && git add docs/tasks/2026-12-18-receive-locality-reprobe.md && git commit -m "Define bounded receive locality reprobe phase" && git push origin HEAD && git ls-remote origin refs/heads/codex/V3-GRIDFTP-OPTIMIZED-RERUN-01
