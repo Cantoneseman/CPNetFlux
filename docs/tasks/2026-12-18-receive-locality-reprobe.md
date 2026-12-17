@@ -51,3 +51,18 @@
 - runner SHA-256：`796c4e83cdc4b77acbb3026b5dbcb96aee57d2e7a1808155f50cc06b0051381b`
 - 主要观察：在 stop events 多、CPU 执行节点偏离 pool preferred node 的配对中，重探测组降低了接收线程 CPU 并提高吞吐。仍需更多重复验证，策略继续默认关闭。
 - 后续交接：累积至少 20 组随机交错配对；补充每个 range 的 stop/re-probe 时间序列和 wall time；继续分析 `_copy_to_iter`、`shmem_add_to_page_cache` 采样；在下一次互传前，按新 HEAD 重新配置、构建并核对 R1/R2 的 build-info 和二进制 SHA。
+
+
+## 20 组后续记录（2026-12-17）
+
+- 最终输入代码提交：`bbf4e8b397c92f632999faea9a7b4ab4f4ba7a14`
+- 重新配置、双端构建和相关 CTest：R1、R2 均通过 21/21。
+- 两端源提交、CMake 配置摘要、build-info 和核心二进制 SHA 相同。
+- 累计 20 组 prep/prep-reprobe64 配对，40 次 16 GiB SHA-256 全验证。
+- preferred node 匹配的 19 组中，重探测有 13 组吞吐提升、6 组下降，配对中位数约 +2.91%。
+- 基线触发 locality stop 的样本中，重探测常将 Node 0 执行比例拉回 preferred node，并降低接收 CPU。基线未触发 stop 时没有稳定收益。
+- 一组重探测出现 40 次尝试、仅 6 次成功，说明必须加入失败上限与退避后再评估默认行为。
+- 最终实验报告：`/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/reprobe-results.md`
+- 报告 SHA-256：`17418651e08d70ee8aec674f7bb22a307b41f0dd6c53ff853ab04494595ce587`
+- runner SHA-256：`796c4e83cdc4b77acbb3026b5dbcb96aee57d2e7a1808155f50cc06b0051381b`
+- 下一项实验：给失败探测加连续失败上限和退避，比较 64 MiB、256 MiB、无重探测三组，并记录每个 range 的时间序列。策略默认继续关闭。
