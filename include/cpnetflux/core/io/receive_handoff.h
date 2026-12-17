@@ -63,6 +63,7 @@ struct HandoffCursor {
             if (here == preferred) {
                 ++localityReprobeSuccesses;
                 localityCoolingDown = false;
+                localityStopped = false;
                 misses = 0;
                 return false;
             }
@@ -92,6 +93,7 @@ struct HandoffCursor {
             localityReprobeInFlight = false;
             if (here == preferred) {
                 ++localityReprobeSuccesses;
+                localityStopped = false;
                 misses = 0;
                 return false;
             }

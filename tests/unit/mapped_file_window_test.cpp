@@ -608,7 +608,7 @@ TEST(ReceiveLocality, HandoffReprobeRetriesAfterCooldownAndRecoversOnPreferredNo
     EXPECT_EQ(c.localityReprobeSuccesses, 1U);
     EXPECT_EQ(c.localityReprobeFailures, 0U);
     EXPECT_FALSE(c.localityCoolingDown);
-    EXPECT_TRUE(c.localityStopped);
+    EXPECT_FALSE(c.localityStopped);
     for (unsigned i = 0; i < HandoffCursor::maxMisses; ++i)
         c.afterFrame(c.interval, away);
     EXPECT_EQ(c.localityStopEvents, 2U);
