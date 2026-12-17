@@ -33,3 +33,21 @@
 - src/core/io/persistent_tree_transfer.cpp
 - tests/unit/mapped_file_window_test.cpp
 - tools/perf/CPNetFlux 接收 locality runner
+
+
+## 本轮完成记录（2026-12-17）
+
+- 输入代码提交：`0f152f9ca3fc8d839825bcbde7ad52caeb77fe1f`
+- 实验验收命令：
+  `cmake --build build --target cpnetflux_unit_tests cpnetflux -j 32`
+  `ctest --test-dir build -R 'ReceiveLocality|MappedFileWindowTest' --output-on-failure`
+- R1、R2 均通过，21/21。
+- 有效 A/B 共 8 组配对，16 次 16 GiB 全量 SHA-256 校验通过。
+- prep 中位数 36.300 Gbps，prep-reprobe64 中位数 41.623 Gbps，配对百分比中位数 +9.96%，6 组提升、2 组下降。
+- R1/R2 起止网络快照逐字节相同，临时路径清理 receipt 均为 true。
+- 报告：`/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/reprobe-results.md`
+- 报告 SHA-256：`f4c2dd8f1d7792a37f827f3229a925279f7dcc7a739e59a4afc2912b60129ef9`
+- runner：`/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/reproduce_locality.py`
+- runner SHA-256：`796c4e83cdc4b77acbb3026b5dbcb96aee57d2e7a1808155f50cc06b0051381b`
+- 主要观察：在 stop events 多、CPU 执行节点偏离 pool preferred node 的配对中，重探测组降低了接收线程 CPU 并提高吞吐。仍需更多重复验证，策略继续默认关闭。
+- 后续交接：累积至少 20 组随机交错配对；补充每个 range 的 stop/re-probe 时间序列和 wall time；继续分析 `_copy_to_iter`、`shmem_add_to_page_cache` 采样；在下一次互传前，按新 HEAD 重新配置、构建并核对 R1/R2 的 build-info 和二进制 SHA。
