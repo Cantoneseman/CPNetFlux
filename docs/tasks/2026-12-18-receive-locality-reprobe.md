@@ -223,7 +223,7 @@
 
 ### 下一阶段任务范围：页面准备净收益对照
 
-用同一固定提交和现有自动 TCP handoff，在普通 `/dev/shm` 上随机交错比较 `CPNETFLUX_TMPFS_PREPARE=handoff_adaptive` 与 `CPNETFLUX_TMPFS_PREPARE=off`。两组均使用 `CPNETFLUX_TMPFS_WINDOWS=1`，只改变页面准备是否启用，保持八连接、八路文件并行、CRC32C、V3 TCP、正向 16 GiB 单文件及显式直连 bind。目标是判定并行 MADV_POPULATE_WRITE 是否降低接收端关键路径 CPU/等待，还是只把缺页服务移到准备线程并增加竞争。
+用同一固定提交和现有自动 TCP handoff，在普通 /dev/shm 上随机交错比较 CPNETFLUX_TMPFS_PREPARE=handoff_adaptive 与不设置 CPNETFLUX_TMPFS_PREPARE。两组均使用 CPNETFLUX_TMPFS_WINDOWS=1，只改变页面准备是否启用，保持八连接、八路文件并行、CRC32C、V3 TCP、正向 16 GiB 单文件及显式直连 bind。两组报告都必须显示 handoff_readv_bytes=16 GiB 和 4 MiB handoff 检查间隔。显式设置 CPNETFLUX_TMPFS_PREPARE=off 会禁用自动 handoff，不作为无准备对照。
 
 ### 非目标
 
@@ -234,7 +234,7 @@
 ### 验收标准
 
 - 至少六组随机交错配对，完整记录阶段时间、总进程 minor/major faults、准备 worker faults/CPU/等待、接收 CPU、NUMA 执行量、TCP 重传、R2 设备计数和网络快照。
-- 每次均完成 16 GiB V3 TCP 传输、八连接和 CRC32C，外部 SHA-256 与源文件一致。
+- 每次均完成 16 GiB V3 TCP 传输、八连接和 CRC32C，外部 SHA-256 与源文件一致；两组的 handoff 字节数和检查间隔相同。
 - R1/R2 清理 receipt 均为 true，开始与结束网络快照逐字节一致。
 - 若准备组未在吞吐和接收 CPU 上出现稳定净收益，则停止这条准备策略的调参，转向接收端首次 shmem 分配竞争的其他设计。
 
@@ -242,3 +242,19 @@
 
 - 外部实验 runner `/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/reproduce_page_guard.py`
 - 本任务记录
+
+
+## 无准备对照的路径修正（2026-12-17）
+
+- 固定提交 6099d1a4d5a208cec9d4f850d8a598fbfb980fa5 上完成六组随机交错。12 次 16 GiB 传输均通过 V3/TCP、八连接、CRC32C、独立 SHA-256；清理 receipt 为 true，网络配置起止快照一致。
+- 结果报告 /home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/artifacts/rx-prepnet-6/prepnet-results.md，SHA-256 e24ea1371f45e40b545cc751afe27f9851761f4093cd322a8858bacde3277cec。本批 runner SHA-256 f811f456ae588a809a9960b8ea6184ed5daffb8e44696b4abd8c5197cf72d368。
+- 复核发现该批的 CPNETFLUX_TMPFS_PREPARE=off 条件同时令 handoff_readv_bytes=0、handoff 间隔为 0；自适应准备条件则是全量 16 GiB、4 MiB 间隔。该批比较的是两个不同接收路径，不能归因页面准备净收益。原始 JSON 和报告保留为诊断记录，不纳入后续策略判断。
+- 该批自适应准备中位吞吐 33.618 Gbps，显式 off 中位 25.797 Gbps，6/6 配对前者较快。因 handoff 不匹配，这一差异不作为准备收益证据。
+- 后续无准备组必须完全不设置 CPNETFLUX_TMPFS_PREPARE，并逐笔断言两组的 handoff_readv_bytes 均为 16 GiB、receive_handoff_interval_bytes 均为 4 MiB。
+
+### 修正后的下一阶段验收
+
+- 在两端固定同一已推送提交和构建配置，build-info、二进制 SHA-256 一致，相关 CTest 通过。
+- 先确认 R2 的 BACS receiver.py 批次退出，再确认直连 TCP 端口无外部连接且连续 60 秒网卡字节增量低于 64 KiB。
+- 随机交错六组 handoff_adaptive 与 PREPARE 未设置，每组保持相同自动 handoff、普通 tmpfs、V3 TCP、八连接和八路文件并行。
+- 完成独立 SHA-256、range/CPU/缺页指标、重传、设备计数、前后网络快照与清理检查；若 BACS 在 CP 样本期间重新启动，相关样本作废并停止本批。
