@@ -133,6 +133,8 @@ struct TmpfsTimeBucket {
 struct PersistentFileTiming {
     std::uint32_t receivePoolWorkers = 0;
     unsigned receiveHandoffs = 0;
+    unsigned receiveHandoffLocalityMissSamples = 0;
+    bool receiveHandoffLocalityStopped = false;
     int receivePreferredNode = -1;
     double receivePoolWaitSeconds = 0;
     bool tmpfsTimeOverflow = false;

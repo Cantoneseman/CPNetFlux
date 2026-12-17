@@ -574,6 +574,8 @@ TEST(ReceiveLocality, HandoffOnlyAtFrameBoundariesAndStopsAfterMisses) {
     EXPECT_FALSE(c.afterFrame(c.interval, away));
     EXPECT_EQ(calls, 4U);
     EXPECT_EQ(c.yields, 3U);
+    EXPECT_EQ(c.localityMissSamples, 4U);
+    EXPECT_TRUE(c.localityStopped);
     HandoffCursor unknown;
     unknown.preferred = 0;
     EXPECT_FALSE(unknown.afterFrame(c.interval, [] { return -1; }));

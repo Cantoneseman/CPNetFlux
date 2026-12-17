@@ -26,12 +26,14 @@ struct HandoffCursor {
     const std::uint64_t interval;
     std::uint64_t remaining;
     unsigned misses = 0;
+    unsigned localityMissSamples = 0;
     unsigned yields = 0;
     bool yielded = false;
+    bool localityStopped = false;
 
     template<class Sample>
     bool afterFrame(std::size_t bytes, Sample sample) noexcept {
-        if (preferred < 0 || misses >= maxMisses) return false;
+        if (preferred < 0 || localityStopped) return false;
         if (bytes < remaining) {
             remaining -= bytes;
             return false;
@@ -46,7 +48,11 @@ struct HandoffCursor {
             misses = 0;
             return false;
         }
-        if (++misses >= maxMisses) return false;
+        ++localityMissSamples;
+        if (++misses >= maxMisses) {
+            localityStopped = true;
+            return false;
+        }
         ++yields;
         yielded = true;
         return true;

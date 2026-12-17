@@ -3724,6 +3724,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     auto result = pool->run(work, cursor, timing.receivePoolWaitSeconds,
                                             context->policy.limits.taskDeadline);
                     timing.receiveHandoffs = cursor.yields;
+                    timing.receiveHandoffLocalityMissSamples = cursor.localityMissSamples;
+                    timing.receiveHandoffLocalityStopped = cursor.localityStopped;
                     if (!result.isOk()) return result;
                 } else if (timing.tmpfsMode == TmpfsMode::PoolReadv) {
                     std::shared_ptr<ReadyIoExecutor> pool;
@@ -3929,6 +3931,8 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"range_observation_scope\":\"local_range_begin_write_complete_subintervals_overlap_not_wall\""
             << ",\"lane_tid\":" << t.laneTid << ",\"producer_tid\":" << t.producerTid
             << ",\"receive_handoffs\":" << t.receiveHandoffs
+            << ",\"receive_handoff_locality_miss_samples\":" << t.receiveHandoffLocalityMissSamples
+            << ",\"receive_handoff_locality_stopped\":" << (t.receiveHandoffLocalityStopped ? "true" : "false")
             << ",\"receive_preferred_node\":" << t.receivePreferredNode
             << ",\"receive_pool_workers\":" << t.receivePoolWorkers
             << ",\"receive_pool_wait_seconds\":" << t.receivePoolWaitSeconds
