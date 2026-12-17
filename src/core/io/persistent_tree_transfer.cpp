@@ -1140,7 +1140,13 @@ class RangeFileCoordinator {
         bool inlinePages = false, trialPages = false;
         if (download && context.policy.automaticTcpDownload && !resume && plainTcpSocket >= 0) {
             const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
-            if (prepare && std::string_view(prepare) == "probe") {
+            if (prepare && std::string_view(prepare) == "handoff_adaptive") {
+                // Combine bounded page preparation with automatic handoff.
+                // The handoff selector below remains responsible for the
+                // receive worker and can still fall back independently.
+                prefer = true;
+                pageLimit = 0;
+            } else if (prepare && std::string_view(prepare) == "probe") {
                 // Only sample long ranges on a machine with multiple available
                 // nodes. chooseNode queries topology without changing policy.
                 trialPages = true;
@@ -2821,15 +2827,19 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
 
     using TmpfsMode = config::TmpfsReceiveMode;
     const auto mode = context->policy.tmpfsMode;
+    const auto* pagePreparation = std::getenv("CPNETFLUX_TMPFS_PREPARE");
+    const bool adaptivePageHandoff = pagePreparation &&
+        std::string_view(pagePreparation) == "handoff_adaptive";
     const bool automaticHandoff = mode == TmpfsMode::Off && context->policy.autoTmpfsHandoff &&
-        !std::getenv("CPNETFLUX_TMPFS_PREPARE");
+        (!pagePreparation || adaptivePageHandoff);
     const auto compatible = [&] {
         const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
         return download && context->policy.automaticTcpDownload && !context->policy.experimentalMappedDownload &&
             socket->transport() == DataTransport::Tcp && !socket->tlsEnabled() &&
             !receiverInline.value() && !directMmapReceive.value() && receiverWriteBatch.value() == 1 &&
             !stages->writerPool && !std::getenv("CPNETFLUX_RANGE_DIRECT_WRITE") &&
-            (!prepare || std::string_view(prepare) == "off");
+            (!prepare || std::string_view(prepare) == "off" ||
+             std::string_view(prepare) == "handoff_adaptive");
     };
     if (mode != TmpfsMode::Off && !compatible())
         return Status::invalidArgument("experimental tmpfs write needs plain automatic TCP without competing write policies");
