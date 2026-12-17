@@ -25,7 +25,7 @@ struct MappedWriteStats {
     PagePreparationStats pages;
 };
 
-// Only the standalone diagnostic requests alignment; runtime defaults stay unchanged.
+// Strict alignment is diagnostic-only. The opt-in folio path can fall back.
 enum class MappedWindowAlignment { Default, HugePage2MiB };
 
 // One range attempt owns this object; its writing pin protects the borrowed fd.

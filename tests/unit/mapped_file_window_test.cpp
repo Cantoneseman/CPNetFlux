@@ -416,6 +416,9 @@ TEST(TmpfsPagePipeline, ExportsGuardWindowTelemetryAsStructuredJson) {
         128ULL << 20, 39.0, 1.1, 0.12, PageGuardReorderedStarved,
         2, 5, 5, true, false, true, true});
     timing.mappedWrite.pages.guardWindowsDropped = 2;
+    timing.mappedWrite.pages.collapseAttempts = 2;
+    timing.mappedWrite.pages.collapsedBytes = kFolioBytes;
+    timing.mappedWrite.pages.collapseError = ENOMEM;
     timing.mappedWrite.pages.guardStopReasonMask =
         PageGuardPressureCpu | PageGuardReorderedStarved;
     timing.mappedWrite.pages.guardStopAfterSlowWindows = 2;
@@ -423,6 +426,9 @@ TEST(TmpfsPagePipeline, ExportsGuardWindowTelemetryAsStructuredJson) {
     std::ostringstream json;
     cpnetflux::core::io::appendPersistentFileTimings(
         json, std::vector<cpnetflux::core::io::PersistentFileTiming>{std::move(timing)});
+    EXPECT_NE(json.str().find("\"collapsed_bytes\":2097152"), std::string::npos);
+    EXPECT_NE(json.str().find("\"collapse_attempts\":2"), std::string::npos);
+    EXPECT_NE(json.str().find("\"collapse_errno\":" + std::to_string(ENOMEM)), std::string::npos);
     EXPECT_NE(json.str().find("\"guard_windows_dropped\":2"), std::string::npos);
     EXPECT_NE(json.str().find("\"guard_stop_after_slow_windows\":2"), std::string::npos);
     EXPECT_NE(json.str().find("\"reason_mask\":1"), std::string::npos);
@@ -458,6 +464,81 @@ TEST(TmpfsPagePipeline, LookaheadNeverWritesDataOrCertifiesItAndDrainsBeforeUnma
     ASSERT_EQ(::pread(temp.file.fd(), &actual, 1, batch + 7), 1);
     EXPECT_EQ(actual, marker);
     EXPECT_TRUE(window.close().isOk());
+}
+
+TEST(TmpfsPagePipeline, CollapsePreparesOwnedPairsDrainsAndDoesNotCertify) {
+    using namespace cpnetflux::storage;
+    constexpr auto batch = PageWorkers::kBatch;
+    constexpr auto end = 2 * batch + kFolioBytes + 37;
+    WindowFile temp;
+    ASSERT_TRUE(temp.file.resize(end).isOk());
+    const std::uint8_t marker = 0xf1;
+    ASSERT_EQ(::pwrite(temp.file.fd(), &marker, 1, batch), 1);
+    auto workers = std::make_shared<PageWorkers>();
+    auto file = std::make_shared<PageFile>(8, false, false, +[](void* p, std::size_t size) {
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(p) % kFolioBytes, 0U);
+        EXPECT_EQ(size, kFolioBytes);
+        return 0;
+    });
+    MappedFileWindow window(temp.file.fd(), end);
+    window.prepareAhead(workers, file, end, -1);
+    ASSERT_TRUE(window.writableSpan(0, 256).isOk());
+    EXPECT_EQ(window.stats().pages.collapseAttempts, 2U);
+    ASSERT_TRUE(window.writableSpan(batch, 256).isOk());
+    EXPECT_EQ(window.stats().pages.collapsedBytes, 2 * batch);
+    ASSERT_TRUE(window.close().isOk());
+    EXPECT_EQ(window.stats().pages.collapseAttempts, 5U);
+    EXPECT_EQ(window.stats().pages.collapsedBytes, end - 37);
+    EXPECT_EQ(window.stats().pages.bypassBytes, 37U);
+    EXPECT_EQ(window.stats().activeMappedBytes, 0U);
+    EXPECT_EQ(window.stats().directReceivedBytes, 0U);
+    EXPECT_EQ(window.stats().writtenBytes, 0U);
+    std::uint8_t value = 0;
+    ASSERT_EQ(::pread(temp.file.fd(), &value, 1, batch), 1);
+    EXPECT_EQ(value, marker);
+}
+
+TEST(TmpfsPagePipeline, CollapseErrorStopsSpeculationAndPreservesDirectReceive) {
+    using namespace cpnetflux::storage;
+    constexpr auto batch = PageWorkers::kBatch;
+    WindowFile temp;
+    ASSERT_TRUE(temp.file.resize(2 * batch).isOk());
+    auto workers = std::make_shared<PageWorkers>();
+    for (auto op : {+[](void*, std::size_t) { return ENOTSUP; },
+                    +[](void*, std::size_t) { return ENOMEM; }}) {
+        auto file = std::make_shared<PageFile>(8, false, false, op);
+        MappedFileWindow window(temp.file.fd(), 2 * batch);
+        window.prepareAhead(workers, file, 2 * batch, -1);
+        for (unsigned i = 0; i != 2; ++i) {
+            auto view = window.writableSpan(i * batch, batch);
+            ASSERT_TRUE(view.isOk());
+            ASSERT_EQ(view.value().size(), batch);
+            view.value().front() = 0x71;
+            window.recordDirectReceive(batch);
+        }
+        ASSERT_TRUE(window.close().isOk());
+        EXPECT_TRUE(file->bypass());
+        EXPECT_EQ(window.stats().pages.collapseError, op(nullptr, 0));
+        EXPECT_EQ(window.stats().pages.failures, 1U);
+        EXPECT_EQ(window.stats().pages.collapseAttempts, 1U);
+        EXPECT_EQ(window.stats().pages.collapsedBytes, 0U);
+        EXPECT_EQ(window.stats().pages.bypassBytes, 2 * batch);
+        EXPECT_EQ(window.stats().directReceivedBytes, 2 * batch);
+    }
+}
+
+TEST(TmpfsPagePipeline, CollapseRejectsMisalignmentBeforeAdvice) {
+    using namespace cpnetflux::storage;
+    auto file = std::make_shared<PageFile>(8, false, false, +[](void*, std::size_t) {
+        ADD_FAILURE() << "misaligned seed";
+        return 0;
+    });
+    std::vector<std::uint8_t> storage(kFolioBytes + 1);
+    PageWorkers workers;
+    auto result = workers.schedule(file, storage.data() + 1, kFolioBytes).get();
+    EXPECT_EQ(result.error, EADDRNOTAVAIL);
+    EXPECT_EQ(result.collapseAttempts, 0U);
+    EXPECT_TRUE(file->bypass());
 }
 
 TEST(TmpfsPagePipeline, RangeTailAndWindowTransitionStayWithinTheLease) {

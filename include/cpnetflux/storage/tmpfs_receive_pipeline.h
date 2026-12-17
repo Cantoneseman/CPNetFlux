@@ -62,6 +62,8 @@ struct PagePreparationStats {
     int preferredNode = -1;
     std::uint64_t preferredBatches = 0;
     std::uint64_t bypassBytes = 0, exits = 0, reordered = 0, inlineBatches = 0;
+    std::uint64_t collapseAttempts = 0, collapsedBytes = 0;
+    int collapseError = 0;
     std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
     std::uint64_t minorFaults = 0, majorFaults = 0;
     std::uint64_t samples = 0, lowWindow = 0, backlog = 0, adjustments = 0;
@@ -111,7 +113,13 @@ struct PageGuardRangeState {
     unsigned samples = 0, stalled = 0, pressure = 0;
 };
 
+// An optional, errno-returning operation on a single aligned, owned extent.
+using CollapsePage = int (*)(void*, std::size_t);
+inline constexpr std::size_t kFolioBytes = 2U << 20;
+int collapseTmpfsPage(void* start, std::size_t length);
+
 struct PageBatch {
+    std::size_t collapseAttempts = 0, collapsedBytes = 0;
     std::size_t length = 0;
     int error = 0;
     int node = -1;
@@ -140,7 +148,9 @@ class PageTrial {
 class PageFile {
     friend class PageWorkers;
  public:
-    explicit PageFile(unsigned fixed, bool trial = false, bool rangeScopedGuard = false);
+    explicit PageFile(unsigned fixed, bool trial = false, bool rangeScopedGuard = false,
+                      CollapsePage collapse = nullptr);
+    bool largeFolio() const noexcept { return collapse_ != nullptr; }
     bool trial() const noexcept { return trial_; }
     bool rangeScopedGuard() const noexcept { return rangeScopedGuard_; }
     bool bypass() const noexcept { return bypass_.load(std::memory_order_acquire); }
@@ -153,6 +163,7 @@ class PageFile {
     std::atomic<bool> bypass_{false};
     const bool trial_;
     const bool rangeScopedGuard_;
+    const CollapsePage collapse_;
     PageTrial probe_;
     PageConcurrency control_;
     unsigned active_ = 0;

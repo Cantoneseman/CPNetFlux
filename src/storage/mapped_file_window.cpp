@@ -161,6 +161,33 @@ void MappedFileWindow::observeWindow() const {
 #endif
 }
 
+#ifdef __linux__
+namespace {
+// Replace only pages in our still-live, private reservation. Never use a
+// guessed or previously unmapped address for MAP_FIXED. Ordinary mmap remains
+// available on reservation failure; the worker checks alignment independently.
+void* mapFolioWindow(int fd, off_t offset, std::size_t length) {
+    const auto page = ::sysconf(_SC_PAGESIZE);
+    if (page != 4096) return MAP_FAILED;
+    const auto rounded = (length + page - 1) / page * page;
+    const auto reserved = rounded + kFolioBytes;
+    auto* region = ::mmap(nullptr, reserved, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (region == MAP_FAILED) return MAP_FAILED;
+    const auto start = reinterpret_cast<std::uintptr_t>(region);
+    const auto aligned = (start + kFolioBytes - 1) & ~(kFolioBytes - 1);
+    auto* result = ::mmap(reinterpret_cast<void*>(aligned), length, PROT_READ | PROT_WRITE,
+                          MAP_SHARED | MAP_FIXED, fd, offset);
+    if (result == MAP_FAILED) {
+        ::munmap(region, reserved);
+        return MAP_FAILED;
+    }
+    if (aligned != start) ::munmap(region, aligned - start);
+    ::munmap(reinterpret_cast<void*>(aligned + rounded), kFolioBytes - (aligned - start));
+    return result;
+}
+}  // namespace
+#endif
+
 MappedFileWindow::~MappedFileWindow() { (void)close(); }
 
 void MappedFileWindow::prepareAhead(std::shared_ptr<PageWorkers> workers,
@@ -193,11 +220,22 @@ int MappedFileWindow::drainPageJob(bool consume) {
     pages.majorFaults += result.majorFaults;
     pages.peak = std::max(pages.peak, result.peak);
     ++pages.batches;
-    if (result.error) {
-        ++pages.failures;
-        return result.error;
+    if (pageFile_->largeFolio()) {
+        pages.collapseAttempts += result.collapseAttempts;
+        pages.collapsedBytes += result.collapsedBytes;
+        pages.bytes += result.collapsedBytes;
+        pages.bypassBytes += result.length - result.collapsedBytes;
+        if (result.error) {
+            ++pages.failures;
+            if (!pages.collapseError) pages.collapseError = result.error;
+        }
+    } else {
+        if (result.error) {
+            ++pages.failures;
+            return result.error;
+        }
+        pages.bytes += result.length;
     }
-    pages.bytes += result.length;
     pages.preferredBatches += result.preferred;
     pages.node0 += result.node == 0;
     pages.node1 += result.node == 1;
@@ -329,8 +367,11 @@ common::Status MappedFileWindow::ensureMapped(std::uint64_t offset) {
             void* mapping;
             {
                 Phase phase(stats_.profile, stats_.profile.mapWallSeconds, stats_.profile.mapCpuSeconds);
-                mapping = ::mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED,
-                                 fd_, static_cast<off_t>(base_));
+                mapping = pageFile_ && pageFile_->largeFolio() && !pageFile_->bypass()
+                    ? mapFolioWindow(fd_, static_cast<off_t>(base_), length) : MAP_FAILED;
+                if (mapping == MAP_FAILED)
+                    mapping = ::mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                     fd_, static_cast<off_t>(base_));
             }
             if (mapping == MAP_FAILED) {
                 ++stats_.mapFailures;

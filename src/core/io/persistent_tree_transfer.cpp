@@ -1138,6 +1138,15 @@ class RangeFileCoordinator {
         std::optional<unsigned> pageLimit;
         bool prefer = false;
         bool inlinePages = false, trialPages = false;
+        const auto* folio = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO");
+        if (folio) {
+            if (!download || !context.policy.automaticTcpDownload || resume || plainTcpSocket < 0 ||
+                id.chunkSize != (1U << 20) || id.rangeOffset % storage::kFolioBytes ||
+                std::getenv("CPNETFLUX_TMPFS_PREPARE") || directSetting)
+                return Status::invalidArgument("collapse2m needs fresh aligned automatic TCP ranges");
+            pageLimit = storage::PageWorkers::kMaximum;
+            prefer = true;
+        }
         bool rangeScopedGuard = false;
         if (const auto* scope = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_GUARD_SCOPE")) {
             if (std::string_view(scope) != "range")
@@ -1225,8 +1234,10 @@ class RangeFileCoordinator {
                 if (entry->tmpfsDirect && prefer) {
                     if (!context.pageNode) context.pageNode = storage::PagePreference::chooseNode();
                     entry->preferredNode = *context.pageNode;
-                    if (entry->preferredNode < 0) pageLimit.reset();
+                    if (entry->preferredNode < 0 && !folio) pageLimit.reset();
                 }
+                if (folio && !entry->tmpfsDirect)
+                    return Status::invalidArgument("collapse2m requires a direct tmpfs CRC32C target");
                 if (rangeScopedGuard && (!entry->tmpfsDirect || !pageLimit ||
                                          *pageLimit != 0 || !prefer || inlinePages || trialPages))
                     return Status::invalidArgument(
@@ -1236,7 +1247,7 @@ class RangeFileCoordinator {
                         if (!inlinePages && !context.pageWorkers)
                             context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
                         entry->pageFile = std::make_shared<storage::PageFile>(
-                            *pageLimit, trialPages, rangeScopedGuard);
+                            *pageLimit, trialPages, rangeScopedGuard, folio ? storage::collapseTmpfsPage : nullptr);
                     } catch (const std::system_error& error) {
                         return Status::systemError("start tmpfs page workers", error.code().value());
                     }
@@ -2860,6 +2871,11 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             (!prepare || std::string_view(prepare) == "off" ||
              std::string_view(prepare) == "handoff_adaptive");
     };
+    if (const auto* folio = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO")) {
+        if (std::string_view(folio) != "collapse2m" || mode != TmpfsMode::Off || resume ||
+            pagePreparation || std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_GUARD_SCOPE") || !compatible())
+            return Status::invalidArgument("collapse2m requires fresh automatic plain TCP without other write policies");
+    }
     if (mode == TmpfsMode::HandoffCopy && pagePreparation &&
         std::string_view(pagePreparation) != "off")
         return Status::invalidArgument("handoff copy excludes page preparation");
@@ -4049,6 +4065,9 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"peak_mapped_bytes\":" << t.mappedWrite.peakMappedBytes
             << ",\"page_preparation\":{\"batches\":" << t.mappedWrite.pages.batches
             << ",\"bytes\":" << t.mappedWrite.pages.bytes
+            << ",\"collapse_attempts\":" << t.mappedWrite.pages.collapseAttempts
+            << ",\"collapsed_bytes\":" << t.mappedWrite.pages.collapsedBytes
+            << ",\"collapse_errno\":" << t.mappedWrite.pages.collapseError
             << ",\"failures\":" << t.mappedWrite.pages.failures
             << ",\"peak\":" << t.mappedWrite.pages.peak
             << ",\"inline_batches\":" << t.mappedWrite.pages.inlineBatches

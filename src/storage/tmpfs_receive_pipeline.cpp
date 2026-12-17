@@ -50,7 +50,7 @@ double cpuSeconds() {
 }
 #endif
 
-PageBatch populate(void* address, std::size_t length) {
+PageBatch populate(void* address, std::size_t length, CollapsePage collapse = nullptr) {
     PageBatch result;
     result.length = length;
 #if defined(__linux__) && defined(MADV_POPULATE_WRITE)
@@ -59,7 +59,22 @@ PageBatch populate(void* address, std::size_t length) {
     const auto started = Clock::now();
     const auto cpu = cpuSeconds();
     // Fault writable pages without storing any byte or changing the file size.
-    if (::madvise(address, length, MADV_POPULATE_WRITE) != 0) result.error = errno;
+    if (collapse) {
+        if (reinterpret_cast<std::uintptr_t>(address) % kFolioBytes != 0) {
+            result.error = EADDRNOTAVAIL;
+        } else {
+            // A partial tail belongs to the normal direct receiver.
+            while (length - result.collapsedBytes >= kFolioBytes) {
+                ++result.collapseAttempts;
+                result.error = collapse(static_cast<std::uint8_t*>(address) + result.collapsedBytes,
+                                        kFolioBytes);
+                if (result.error) break;
+                result.collapsedBytes += kFolioBytes;
+            }
+        }
+    } else if (::madvise(address, length, MADV_POPULATE_WRITE) != 0) {
+        result.error = errno;
+    }
     result.cpuSeconds = std::max(0., cpuSeconds() - cpu);
     result.seconds = std::chrono::duration<double>(Clock::now() - started).count();
     if (haveFaultsBefore && ::getrusage(RUSAGE_THREAD, &faultsAfter) == 0 &&
@@ -70,7 +85,8 @@ PageBatch populate(void* address, std::size_t length) {
 #ifdef SYS_get_mempolicy
     // Query only the first page. Unavailable NUMA information stays unknown.
     int node = -1;
-    if (!result.error && ::syscall(SYS_get_mempolicy, &node, nullptr, 0UL, address,
+    if (!result.error && (!collapse || result.collapsedBytes) &&
+        ::syscall(SYS_get_mempolicy, &node, nullptr, 0UL, address,
                                     MPOL_F_ADDR | MPOL_F_NODE) == 0)
         result.node = node;
 #endif
@@ -80,6 +96,26 @@ PageBatch populate(void* address, std::size_t length) {
     return result;
 }
 }  // namespace
+
+int collapseTmpfsPage(void* start, std::size_t length) {
+#if defined(__linux__) && defined(MADV_POPULATE_WRITE)
+    if (length != kFolioBytes || reinterpret_cast<std::uintptr_t>(start) % kFolioBytes)
+        return EINVAL;
+    // Ask the kernel to fault a writable seed. Do not store a byte, even on retry.
+    static const long page = ::sysconf(_SC_PAGESIZE);
+    if (page != 4096) return ENOTSUP;
+    if (::madvise(start, page, MADV_POPULATE_WRITE) != 0) return errno;
+#ifdef MADV_COLLAPSE
+    constexpr int advice = MADV_COLLAPSE;
+#else
+    constexpr int advice = 25;  // Linux UAPI with older libc headers.
+#endif
+    if (::madvise(start, length, advice) != 0) return errno;
+    return 0;
+#else
+    return ENOTSUP;
+#endif
+}
 
 int PagePreference::chooseNode() noexcept {
 #if defined(__linux__) && defined(SYS_get_mempolicy) && defined(SYS_getcpu)
@@ -230,9 +266,9 @@ void PageTrial::sample(std::uint64_t received, int node, double cpu, double seco
     elapsed_ = cpu_ = 0;
 }
 
-PageFile::PageFile(unsigned fixed, bool trial, bool rangeScopedGuard)
+PageFile::PageFile(unsigned fixed, bool trial, bool rangeScopedGuard, CollapsePage collapse)
     : permits_(std::clamp(fixed, 1U, PageWorkers::kMaximum)), trial_(trial),
-      rangeScopedGuard_(rangeScopedGuard), control_(fixed), since_(Clock::now()) {}
+      rangeScopedGuard_(rangeScopedGuard), collapse_(collapse), control_(fixed), since_(Clock::now()) {}
 
 PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait) {
     const auto t = Clock::now();
@@ -300,10 +336,14 @@ void PageWorkers::run(int preferredNode) {
         queue_.erase(it);
         const auto concurrent = ++job.file->active_;
         lock.unlock();
-        auto batch = populate(job.start, job.length);
+        auto batch = populate(job.start, job.length, job.file->collapse_);
         batch.peak = concurrent;
         batch.preferred = preference.active();
         lock.lock();
+        // Stop submitting speculative work for this inode after a rejection.
+        // Queued jobs still own their spans and must be drained before unmap.
+        if (batch.error && job.file->largeFolio())
+            job.file->bypass_.store(true, std::memory_order_release);
         --job.file->active_;
         job.done.set_value(batch);
         // A file that was at its limit may now have an eligible job.
