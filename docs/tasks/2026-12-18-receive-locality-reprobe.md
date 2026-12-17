@@ -335,14 +335,14 @@
 - 两端 30/30 样本均通过完整数据验证和临时文件清理。所有 collapse 批次均零失败，整份 1 GiB 的 ShmemPmdMapped 为 1,048,576 KiB，ShmemHugePages 增量为 1,073,741,824 bytes。默认首次写的 VMA 没有 shmem PMD 映射。试验结束后两端 shmem 巨页计数回到零，/dev/shm 空间恢复到基线。
 - R1 各策略端到端本地写入中位耗时分别为默认 135.362 ms、2 MiB 批次 29.471 ms、4 MiB 35.055 ms、16 MiB 38.670 ms、64 MiB 40.782 ms。相对默认的配对中位变化分别为 -78.3%、-74.1%、-71.4%、-69.8%。轻微缺页从 262,152 降至 520。
 - R2 各策略端到端本地写入中位耗时分别为默认 147.401 ms、2 MiB 批次 80.384 ms、4 MiB 109.351 ms、16 MiB 133.906 ms、64 MiB 140.433 ms。配对中位变化分别为 -45.3%、-25.6%、-12.7%、-4.8%。默认组有一个 339.643 ms 样本，其余结论按随机配对中位数计算。轻微缺页从 262,152 降至 520。
-- 这是本机 tmpfs 写入探针，不是 TCP 传输结果。它在 8 路同 inode 写入下复现了大 folio带来的大幅缺页和页缓存路径下降。当前选用 2 MiB 作为内部 collapse 粒度，工作队列仍沿用项目 4 MiB 批次，每个任务内部处理两个大 folio。
+- 这是本机 tmpfs 写入探针，不是 TCP 传输结果。它在 8 路同 inode 写入下复现了轻微缺页和本地总耗时大幅下降。该探针没有采样页缓存锁。当前选用 2 MiB 作为内部 collapse 粒度，工作队列仍沿用项目 4 MiB 批次，每个任务内部处理两个大 folio。
 - 结果脚本位于两端 /home/Su/experiments/CPNetFlux/2026-12-18-large-folio-parallel/。R1 原始结果 SHA-256 为 b6623e7b10516bb07f97ecf38cdb23c8847ab1194df3baf3b7d84f42980b9ee3，R2 为 0cf4280f07d2e9fbd74bb516bd1888df899dfa3b7c39824b86368891eb97d7b9。
 
 ### 下一阶段任务范围（CPNetFlux 默认关闭的大 folio接收试验）
 
 #### 任务范围
 
-在 V3 自动 TCP tmpfs 直收中新增默认关闭的 CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO=collapse2m 模式。每个 4 MiB 准备任务由现有 PageWorkers 异步执行。线程先在两个 2 MiB 文件区间各触碰一个种子页，再分别调用 MADV_COLLAPSE。正常 DATA 通过现有 readv 直接覆盖种子数据。准备成本、映射对齐、线程等待和任何回退都必须进入同一份阶段统计。
+在 V3 自动 TCP tmpfs 直收中新增默认关闭的 CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO=collapse2m 模式。每个 4 MiB 准备任务由现有 PageWorkers 异步执行。线程为每个 2 MiB 文件区间准备一个可写种子页，随后调用 MADV_COLLAPSE。正常 DATA 仍由现有 readv 写入。准备成本、映射对齐、线程等待和任何回退都必须进入同一份阶段统计。
 
 实验模式只允许用于新建普通 tmpfs 目标、自动 V3 明文 TCP、CRC32C、直接接收和 2 MiB 对齐的范围。续传、TLS、原生 RDMA 和竞争的文件写入策略拒绝启用。页准备 worker 使用现有自动选择的目标内存节点策略，不绑 CPU、不改主机网络或内核设置。映射无法安全对齐或内核拒绝 collapse 时回到原始直接接收并记录旁路字节。
 
@@ -370,3 +370,127 @@
 - tests/unit/mapped_file_window_test.cpp
 - 接收端性能实验 runner
 - 本任务记录 docs/tasks/2026-12-18-receive-locality-reprobe.md
+
+## 大页接收试验实施与验收
+
+### 先复核普通页预备对照
+
+在 52d8b67b5fc231df786999356f40a6e0ecd4cd80 重新比较 handoff_adaptive 与完全不设置 CPNETFLUX_TMPFS_PREPARE。R1 到 R2 每次 16 GiB，随机种子 20261221。两组逐笔均有 16 GiB handoff_readv_bytes 和 4 MiB receive_handoff_interval_bytes。12 次文件均通过 CRC32C 和独立 SHA-256，配置快照一致，临时目录已清理。
+
+| 指标中位数 | 普通页自适应预备 | 未设 PREPARE |
+|---|---:|---:|
+| CP 吞吐 Gbps | 45.888 | 45.934 |
+| 接收进程轻微缺页 | 4,221,326 | 4,222,194 |
+| 接收 worker CPU 秒 | 20.108 | 19.831 |
+| 预备 worker 轻微缺页 | 80,896 | 0 |
+
+未设 PREPARE 在 3/6 对中更快，逐对吞吐变化中位数 +0.78%。保留第六对 30.308 与 46.269 Gbps。预备线程承担了部分缺页，但进程总缺页几乎没变。没有据此修改默认策略。报告在下述 D 的 artifacts/rx-prepnet-clean-6/prepnet-results.md，SHA-256 为 fa57575467bbfb7667552331828775fa88279f3e5d5eac141ed7c75df2829685。reproduce_page_guard.py 的 SHA-256 为 243a3c611f54dda5facdf4f590ae4af7aaaa72b891f0b9e6fab9938c03077691。
+
+### 代码和构建
+
+输入 30bd1e56044301c03815e4328a35c8f536c25be2，R1 提交并推送 61c034b41dbb28ac0d00c8aeabca97c3f57cc6a6，origin 同分支回读一致。R2 从 GitHub 快进到该 SHA。两端均已检查无已跟踪文件改动。R1 另有两份既有未跟踪任务文档，保持原样。
+
+- CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO=collapse2m 只在指定实验中启用。4 MiB 预备任务最多处理两个完整 2 MiB 区间。每段用 MADV_POPULATE_WRITE 准备首个 4 KiB 页再 MADV_COLLAPSE，避免对数据做种子写入。只在仍由自己占有的匿名保留区内做对齐映射。普通 mmap 回退仍会检查虚拟地址对齐。
+- 仅预备映射不增加已接收或已认证字节。实际接收与 CRC32C 仍使用既有 V3 路径。每个映射最多一个在途预备任务，关闭前排空。同一文件首次内核拒绝后停止派发，已入队任务仍会完成，因此可记录多次失败。剩余完整 DATA 直接接收。记录合并尝试、完成字节、错误码、旁路字节及预备时间和 CPU。
+- 跨 NUMA 节点的机器沿用 CPNetFlux 原有的线程级 MPOL_PREFERRED 逻辑，尊重已有非默认策略。没有手工绑核、指定 NUMA 节点或修改系统策略。两端均未更改网卡、TCP、THP、挂载或内核参数。该对照不能证明机器历史上从未调过参数。
+- R1 首次生成构建清单后，最后一条 git status 在产物目录执行报错。回到项目根目录已重新核实状态，构建、校验和清单不受影响。两端 47/47 项定向 CTest 通过，含自动下载 smoke、映射和回退测试。
+
+~~~sh
+cmake -S . -B build -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+cmake --build build --target cpnetflux_unit_tests cpnetflux cpnetflux-gridftp-server cpnetflux-tree-download-client -j 20
+ctest --test-dir build -R 'TmpfsPagePipeline|ReceiveLocality|MappedFileWindow|MappedCollapse|automatic_download|ReceiveHandoff|TmpfsReceive' --output-on-failure
+~~~
+
+| 两端共同构建证据 | SHA-256 |
+|---|---|
+| RelWithDebInfo / Ninja 配置选项清单 | 098076dbae60d3d4d5f71566f1cc7eafbfdb16b95aa59c4607d0626bdedab93e |
+| cpnetflux | fc4106f413eaab1ee29fa1b405812f317f9093858861b7249c1501881432ba5a |
+| cpnetflux-gridftp-server | b6a465a2245f38149aa2331003eeab7342a663e0b7606b2b12f821bff8761901 |
+| cpnetflux-tree-download-client | 3de6821e29a3f387589a981c1be02e6bc4b09f1c2d04958ccb3e6a928b5decc7 |
+| build-info.json | ac6ad0895410091fc1ab5f896b5d61ce332a5bfb182ad192eebe7c34594146b0 |
+| artifacts/61c034b41.id | a0409b19412102d880c4584e4838b13f89281b7fc0dcf6221bfbca6ce84d05cc |
+
+### 原验收失败与混合路径的独立实验
+
+D 为 R1 上 /home/Su/experiments/CPNetFlux/2026-12-17-receive-locality。以下从项目根目录运行，复现须用同提交与新批次名。服务程序是项目自身的 V3 服务端。没有运行外部 GridFTP 比较。两端显式使用 eno17095np0 的 192.168.100.1 与 192.168.100.2，明文 TCP，非原生 RDMA。MTU 1500，Ring RX/TX 1024，Combined 队列 R1 为 32、R2 为 63。普通 /dev/shm，挂载 rw,nosuid,nodev,inode64,usrquota。两组均开启 phase timing、CPNETFLUX_TMPFS_WINDOWS=1 与 CPNETFLUX_RECEIVER_PAGE_FAULT_PROFILE=1。诊断组额外设置大页变量，两组均不设置 PREPARE。没有配置应用限速。
+
+~~~sh
+D=/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality
+export CPNETFLUX_RX_ARTIFACTS="$D/artifacts" CPNETFLUX_RX_VERSION=61c034b41 CPNETFLUX_RX_DIRECTION=both
+CPNETFLUX_RX_RANDOM_SEED=20261222 python3 -Bu "$D/reproduce_folio.py" folio-6 one:1:auto,folio double:6:auto,folio
+CPNETFLUX_RX_RANDOM_SEED=20261223 python3 -Bu "$D/reproduce_folio_mixed.py" folio-mixed-6 double:6:auto,folio
+python3 "$D/analyze_folio.py" rx-folio-mixed-6
+python3 "$D/analyze_folio_windows.py" rx-folio-mixed-6
+~~~
+
+1 GiB 双向各一对试传均通过独立 SHA-256。两台接收端各合并 512 页，内核 thp_collapse_alloc 同步增加 512。R2 接收轻微缺页由 263,444 降至 1,846，R1 由 263,477 降至 1,868。R1 接收大页试传的 rx_out_of_buffer 增加 2,354。单对数据不用于推断持续吞吐。
+
+首批 16 GiB 全覆盖门未通过。R2 第一次合并成功 1,714 页，随后出现两次 ENOMEM，内核 thp_collapse_alloc_failed 增加 2。CP 报告 pass，但试验在独立目标 SHA 前被全覆盖断言中止，未纳入任何性能统计。网络快照一致、清理成功。原始 artifacts/rx-folio-6/double-1-0-folio.json SHA-256 为 c427aabe4e9fc72773b41ee60f05bb00facb0c9a2f8c02eca3967f5d15cc0dbd。
+
+独立实验范围见 D/folio-mixed-scope.md。保留原程序、同一配置和同一服务逻辑，每方向六对，纳入所有完整传输。仅允许有记录的 ENOMEM 或 EAGAIN。逐笔校验成功合并与普通页旁路总字节、尝试次数、直收字节和文件摘要。R2 接收时两组均自动 handoff 16 GiB，间隔 4 MiB。单节点 R1 接收时两组均未 handoff。两方向不能视作同一硬件条件。吞吐按文件字节乘 8 除以整个 CP 下载命令墙钟计算，含页准备、校验和发布。独立验证时间另列，含复核时间为 CP 墙钟加目标整文件 SHA-256 墙钟，不含数据集生成、源端预先计算散列、采集和实验间等待。
+
+### 16 GiB 混合路径结果
+
+24 次下载全部通过。接收和发送两端各观察到每笔 16 个 TCP 关闭事件，包含控制与数据，应用报告 8 个数据连接，端点和路由一致。两端网络配置起止记录相同，未检测到换出或 OOM kill，接收进程 major faults 为零，两机清理收据均通过。明细见 [样本](../experiments/2026-12-18-receive-folio/samples.csv) 及 [分段对照](../experiments/2026-12-18-receive-folio/window_groups.csv)。
+
+以下为每个方向每组 6 次的中位数。变化列为先算每对混合相对基线变化率，再取 6 个变化率中位数，与两列中位数之比有差别。
+
+| 指标 | R1→R2 自动 | R1→R2 混合 | 逐对变化 | R2→R1 自动 | R2→R1 混合 | 逐对变化 |
+|---|---:|---:|---:|---:|---:|---:|
+| CP 文件吞吐 Gbps | 42.083 | 39.848 | −6.19% | 57.035 | 64.713 | +12.07% |
+| CP 墙钟秒 | 3.266 | 3.449 | +6.60% | 2.410 | 2.124 | −10.76% |
+| 含独立复核秒 | 14.737 | 14.818 | +1.03% | 13.491 | 13.111 | −2.73% |
+| 接收进程 CPU 秒 | 23.366 | 27.761 | +15.73% | 17.338 | 14.849 | −14.47% |
+| 轻微缺页万次 | 422.04 | 254.86 | −39.60% | 421.47 | 244.37 | −42.01% |
+| 大页覆盖率 | 0 | 39.92% | — | 0 | 42.29% | — |
+| 预备 CPU 秒 | 0 | 3.730 | — | 0 | 1.775 | — |
+| 接收主机 softirq 秒 | 0.890 | 1.470 | +54.53% | 1.025 | 2.750 | +163.80% |
+| 最快 250 ms 的接收 Gbps | 47.681 | 45.840 | −1.16% | 62.088 | 93.952 | +51.23% |
+
+- R2 接收时仅 1/6 对更快，预备增加额外 CPU，接收 worker 本身 CPU 秒中位数 23.293 → 23.909。R1 接收时 6/6 对更快，lane CPU 秒中位数 17.299 → 13.092。整进程 CPU 已包含预备线程，softirq 为整机统计，二者可能重叠，不能相加。
+- 6 对内每轮的先后由固定随机种子确定。R1→R2 有 5 对先跑大页，R2→R1 有 4 对先跑大页。样本顺序未完全平衡，内存碎片和端点状态随时间变化。没有通过清系统缓存、内存整理或重挂载制造大页。两方向的差异混有硬件、调度、软中断等因素，不能单凭结果归因为 NUMA。
+- 成功合并次数与每笔接收机 thp_collapse_alloc 增量一致。两方向合计 41,464 次成功，45 次 ENOMEM，2 次 EAGAIN。R2→R1 第五对记录的 2 次 EAGAIN 没有对应的 thp_collapse_alloc_failed 增量，它们不能算作物理分配失败。其余 45 次与该计数增量吻合。全部 12 次大页试验都发生过回退。接收机 compact_stall 增量中位数 R2 从 0 到 7，R1 从 0 到 21。内核计数为系统级，只作交叉验证。
+- 稳定性问题集中于 R1 接收。六次累计 rx_out_of_buffer 为 817 → 54,293，发送端 TCP 重传为 828 → 54,318 段，重传字节为 1,191,904 → 78,518,632。单次中位重传段为 3.5 → 8,454。R1 接收第三次大页条件 rx_discards_phy 增加 15，保留在统计中。R2 接收时六次累计 rx_out_of_buffer 为 534 → 0，发送端重传为 767 → 385 段。两方向接收端回程重传均为零。设备计数和 TCP 重传来自不同层，不推定逐包因果，也不能从 SHA 正确推断链路无损。
+- 吞吐分段使用同一下载时钟的 50 ms 计数，按帧完成时刻记账。每次取最大连续五桶累计值作为 250 ms 峰值。R1 接收大页组为 93.35–94.21 Gbps，每次最长连续每桶达到 90 Gbps 的时间 400–600 ms，中位 450 ms。按每个顺序 range 的已合并前缀和计数重建，六次所有达到 90 Gbps 的桶共 33.646 GiB，全部位于合并前缀内。峰值受帧边界和桶相位影响，只代表短时应用进度。
+- 对照每个相同文件偏移的 64 MiB 区间，排除每个 range 的首段，把跨回退边界的区间单列。先在每次传输内按区间类别取耗时中位数，再汇总逐对变化。R1 接收时大页覆盖的 602 段耗时下降 35.24%，回退的 797 段上升 2.55%。R2 接收时对应 536 段下降 0.33%，857 段上升 4.92%。两方向各六对的回退区间均变慢。覆盖区与回退区还对应传输的不同阶段，这一分析无法独立分离时间顺序、并发度或网卡压力。
+
+### 额外内核采样
+
+独立于上述 24 次运行，使用 D/folio-perf-scope.md 所述方案。只跟随下载进程及线程，perf record -F 499 -e cycles:pp -g，由 setpriv 在执行 CP 前恢复 Su 身份。按每个样本栈依次识别软中断或中断、大页合并或内存建议、缺页或 shmem、解除映射、复制、网络及其余。页缓存锁仅统计叶函数 native_queued_spin_lock_slowpath 且最近非锁调用者为 shmem_add_to_page_cache 的样本。锁统计与上述分类重叠，禁止相加。采样开销和调用栈深度会影响比例，不能把样本占比当作墙钟收益。
+
+~~~sh
+CPNETFLUX_RX_RANDOM_SEED=20261224 python3 -Bu "$D/reproduce_folio_mixed.py" perfcycles-folio double:1:auto,folio
+python3 "$D/folio_profile.py" "$D/artifacts/rx-perfcycles-folio"
+~~~
+
+四次单独采样均通过独立 SHA-256 和网络及清理检查。每个方向只采一对，R2 接收的对照样本比正式批次慢，不能替代正式组或从中推算净加速。下表为 [接收进程周期样本](../experiments/2026-12-18-receive-folio/profiles.csv) 百分比。
+
+| 接收端与条件 | 样本数 | 缺页或 shmem | 页缓存锁慢路径 | madvise 或合并 | 复制 | IRQ |
+|---|---:|---:|---:|---:|---:|---:|
+| R2 自动 | 14,534 | 76.92 | 14.42 | 0.01 | 15.65 | 0.44 |
+| R2 混合 | 14,010 | 34.65 | 2.34 | 13.19 | 40.07 | 3.72 |
+| R1 自动 | 8,786 | 77.32 | 14.10 | 0.00 | 12.11 | 2.04 |
+| R1 混合 | 7,551 | 31.61 | 4.13 | 19.18 | 24.86 | 7.54 |
+
+两次混合采样中，内存建议类别最常见的叶函数分别为 kernel_init_pages 和 collapse_file，R2 为 1,008 / 503 个样本，R1 为 680 / 493 个样本。复制相关的 _copy_to_iter 在 R2 为 4,844 个样本，在 R1 为 1,395 个样本。页缓存锁占比降低后，复制和内存初始化仍然昂贵。单对采样只能作为下一步的线索，未直接测量远端内存访问或证明某个锁主导当前所有样本。
+
+### 结论与交接
+
+大页路径保持默认关闭。16 GiB 未满足双方向收益或全量大页覆盖，反向的缓冲耗尽和重传也不适合默认启用。当前证据限于普通 tmpfs 上的诊断模式明文 V3 TCP，不能外推到磁盘持久化、其他文件系统、TLS 或生产就绪。
+
+下一步先复用现有 TCP 与设备计数采集，在 50 ms 进度时间轴标注首次大页回退、接收窗口、重传、OOB 和两端 softirq。重点检验反向的重传发生在大页高速段还是切回普通页时。单独设计 R2 的复制开销对照，保持同一 handoff、位置策略和目标文件，在进程级采样中分开看准备线程和 readv 线程。只有确认瓶颈后再改变算法。新策略需用平衡 AB/BA 次序，关闭诊断重跑，并要求 CPU、总时间及网络健康同时通过。
+
+### 证据归档
+
+- R1 的 D/artifacts/rx-folio-mixed-6 保存 47 份 JSON 和 samples.csv。清单 [manifest.sha256](../experiments/2026-12-18-receive-folio/manifest.sha256) 的 SHA-256 为 7f6e6b524d6dcd3f1b9bf81cdb6142f6c4df6f80a0bd5f8480f6cc848dc64199。两端的 D/artifacts/rx-perfcycles-folio 保存各自接收的原始采样，R1 汇总。
+- [双机运行脚本](../experiments/2026-12-18-receive-folio/reproduce_folio_mixed.py) 与 R1 原件相同，SHA-256 为 d7d36dfcbcf9ecbdda4bb644d901ede21655ba9cde9c6ea156e44c053c834fdf。初始失败批次脚本保留于 D/reproduce_folio.py，SHA-256 为 bd21b3a6dd7022a973ed57165c684459d9828454332c199dd96bd49cfc5fec82。
+- 仓库分析脚本使用绝对路径复核。网络实验运行前需固定测试提交，恢复其两端一致的构建与清单，切勿用后续归档提交冒充实测版本。
+
+~~~sh
+E=docs/experiments/2026-12-18-receive-folio
+A=/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/artifacts
+(cd "$A/rx-folio-mixed-6" && sha256sum -c manifest.sha256)
+python3 -B "$E/analyze_folio.py" "$A/rx-folio-mixed-6"
+python3 -B "$E/analyze_folio_windows.py" "$A/rx-folio-mixed-6"
+python3 -B "$E/folio_profile.py" "$A/rx-perfcycles-folio"
+~~~
