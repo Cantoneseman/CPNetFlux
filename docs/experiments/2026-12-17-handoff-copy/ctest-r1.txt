@@ -1,0 +1,161 @@
+Test project /home/Su/projects/CPNetFlux/build
+      Start 789: cpnetflux_automatic_download_smoke
+ 1/78 Test #789: cpnetflux_automatic_download_smoke .....................................................   Passed   12.91 sec
+      Start 892: cpnetflux_large_data_interrupted_resume_smoke
+ 2/78 Test #892: cpnetflux_large_data_interrupted_resume_smoke ..........................................   Passed    3.48 sec
+      Start 880: cpnetflux_v3_interrupted_resume_smoke
+ 3/78 Test #880: cpnetflux_v3_interrupted_resume_smoke ..................................................   Passed    3.36 sec
+      Start 790: cpnetflux_mapped_download_fault_smoke
+ 4/78 Test #790: cpnetflux_mapped_download_fault_smoke ..................................................   Passed    3.58 sec
+      Start 714: FramedDataSocketTest.ExactReadRealTimeoutAfterPartialDataPreservesErrno
+      Start 710: FramedDataSocketTest.PacedV3SenderPreservesContentAndEmitsAdmissionReceipt
+      Start 695: FramedDataSocketTest.PersistentSenderBoundsPayloadAllocationsAcrossManyFrames
+      Start 788: cpnetflux_mapped_download_config_smoke
+      Start 711: FramedDataSocketTest.ExactReadV3ReceiverUsesWaitallOnlyForValidatedLargePayload
+      Start 696: FramedDataSocketTest.PersistentSenderSeparatesCrcFromPayloadWithIdenticalWireContent
+ 5/78 Test #711: FramedDataSocketTest.ExactReadV3ReceiverUsesWaitallOnlyForValidatedLargePayload ........   Passed    0.02 sec
+      Start 707: FramedDataSocketTest.SmallSocketBufferHandlesRealBackpressure
+ 6/78 Test #696: FramedDataSocketTest.PersistentSenderSeparatesCrcFromPayloadWithIdenticalWireContent ...   Passed    0.03 sec
+      Start 728: FramedDataSocketTest.TenLaneSocketOnlyProfileRejectsEightLanes
+ 7/78 Test #710: FramedDataSocketTest.PacedV3SenderPreservesContentAndEmitsAdmissionReceipt .............   Passed    0.04 sec
+      Start 727: FramedDataSocketTest.EightLaneSocketCeilingsReadBackAndRejectOtherLaneCounts
+ 8/78 Test #728: FramedDataSocketTest.TenLaneSocketOnlyProfileRejectsEightLanes .........................   Passed    0.00 sec
+      Start 726: FramedDataSocketTest.KernelPacingReadsBackOneGigabyteSocketCeiling
+ 9/78 Test #727: FramedDataSocketTest.EightLaneSocketCeilingsReadBackAndRejectOtherLaneCounts ...........   Passed    0.00 sec
+      Start 720: FramedDataSocketTest.ExactReadBadCrcCannotPublishDestination
+10/78 Test #726: FramedDataSocketTest.KernelPacingReadsBackOneGigabyteSocketCeiling .....................   Passed    0.00 sec
+      Start 722: FramedDataSocketTest.KernelPacingTlsOptInRejectsPlainTcpBeforeSending
+11/78 Test #720: FramedDataSocketTest.ExactReadBadCrcCannotPublishDestination ...........................   Passed    0.00 sec
+      Start 713: FramedDataSocketTest.ExactReadDefaultOffAndSmallReadSomeRetainOrdinaryFlags
+12/78 Test #722: FramedDataSocketTest.KernelPacingTlsOptInRejectsPlainTcpBeforeSending ..................   Passed    0.00 sec
+      Start 712: FramedDataSocketTest.ExactReadCompletesShortReadsAndEintrWithoutExtraConsumption
+13/78 Test #788: cpnetflux_mapped_download_config_smoke .................................................   Passed    0.04 sec
+      Start 715: FramedDataSocketTest.ExactReadShutdownInterruptsBlockedReceive
+14/78 Test #713: FramedDataSocketTest.ExactReadDefaultOffAndSmallReadSomeRetainOrdinaryFlags ............   Passed    0.00 sec
+      Start 717: FramedDataSocketTest.ExactReadRejectsUnsupportedModeAndClearsStateOnClose
+15/78 Test #707: FramedDataSocketTest.SmallSocketBufferHandlesRealBackpressure ..........................   Passed    0.03 sec
+16/78 Test #712: FramedDataSocketTest.ExactReadCompletesShortReadsAndEintrWithoutExtraConsumption .......   Passed    0.00 sec
+      Start 719: FramedDataSocketTest.ExactReadRejectsOversizedHeaderBeforePayloadReceive
+      Start 716: FramedDataSocketTest.ExactReadTruncatedFrameClearsPreviouslyValidData
+17/78 Test #715: FramedDataSocketTest.ExactReadShutdownInterruptsBlockedReceive .........................   Passed    0.00 sec
+18/78 Test #717: FramedDataSocketTest.ExactReadRejectsUnsupportedModeAndClearsStateOnClose ..............   Passed    0.00 sec
+      Start 718: FramedDataSocketTest.ExactReadInvalidEnvironmentAndLaneCountFailBeforeReceive
+      Start 691: FramedDataSocketTest.ScatterReceiveRejectsInvalidSpansAndTruncation
+19/78 Test #714: FramedDataSocketTest.ExactReadRealTimeoutAfterPartialDataPreservesErrno ................   Passed    0.06 sec
+20/78 Test #719: FramedDataSocketTest.ExactReadRejectsOversizedHeaderBeforePayloadReceive ...............   Passed    0.00 sec
+21/78 Test #716: FramedDataSocketTest.ExactReadTruncatedFrameClearsPreviouslyValidData ..................   Passed    0.00 sec
+      Start 693: FramedDataSocketTest.ScatterReceiveRejectsOtherTransportsAndReturnsEagain
+      Start 692: FramedDataSocketTest.ScatterReceiveEmptyPrefixAndPayloadDoNotConsumeExtraBytes
+      Start 690: FramedDataSocketTest.ScatterReceiveHandlesEintrAndEverySpanBoundary
+22/78 Test #695: FramedDataSocketTest.PersistentSenderBoundsPayloadAllocationsAcrossManyFrames ..........   Passed    0.05 sec
+23/78 Test #718: FramedDataSocketTest.ExactReadInvalidEnvironmentAndLaneCountFailBeforeReceive ..........   Passed    0.00 sec
+24/78 Test #691: FramedDataSocketTest.ScatterReceiveRejectsInvalidSpansAndTruncation ....................   Passed    0.00 sec
+      Start 730: FramedDataSocketTest.KernelPacingMoveAndCloseRespectSocketOwnership
+      Start 721: FramedDataSocketTest.KernelPacingRejectsInvalidEnvironmentBeforeSending
+      Start 723: FramedDataSocketTest.KernelPacingDefaultOffDoesNotRequireValidSocket
+25/78 Test #693: FramedDataSocketTest.ScatterReceiveRejectsOtherTransportsAndReturnsEagain ..............   Passed    0.01 sec
+26/78 Test #692: FramedDataSocketTest.ScatterReceiveEmptyPrefixAndPayloadDoNotConsumeExtraBytes .........   Passed    0.00 sec
+27/78 Test #690: FramedDataSocketTest.ScatterReceiveHandlesEintrAndEverySpanBoundary ....................   Passed    0.00 sec
+      Start 725: FramedDataSocketTest.KernelPacingRejectsWrongRateAndDataLimitWithoutChangingSocket
+      Start 724: FramedDataSocketTest.KernelPacingReadbackAndResetRestoreExistingCeiling
+      Start 732: FramedDataSocketTest.KernelPacingRejectsApplicationPacerAndTooManyLanes
+28/78 Test #730: FramedDataSocketTest.KernelPacingMoveAndCloseRespectSocketOwnership ....................   Passed    0.01 sec
+29/78 Test #721: FramedDataSocketTest.KernelPacingRejectsInvalidEnvironmentBeforeSending ................   Passed    0.00 sec
+30/78 Test #723: FramedDataSocketTest.KernelPacingDefaultOffDoesNotRequireValidSocket ...................   Passed    0.00 sec
+      Start 729: FramedDataSocketTest.KernelPacingRejectsNonTcpSocket
+      Start 731: FramedDataSocketTest.KernelPacingPropagatesSocketQueryFailure
+      Start 708: FramedDataSocketTest.SenderPacingRejectsInvalidSettingBeforeAnyProtocolWrite
+31/78 Test #725: FramedDataSocketTest.KernelPacingRejectsWrongRateAndDataLimitWithoutChangingSocket .....   Passed    0.01 sec
+32/78 Test #724: FramedDataSocketTest.KernelPacingReadbackAndResetRestoreExistingCeiling ................   Passed    0.00 sec
+33/78 Test #732: FramedDataSocketTest.KernelPacingRejectsApplicationPacerAndTooManyLanes ................   Passed    0.00 sec
+      Start 709: FramedDataSocketTest.SenderPacingRejectsMoreThanFourLanesBeforeProtocol
+      Start 617: ReceiveLocality.HandoffResumesExclusivelyAndHonorsErrorsAndExpiry
+      Start 694: FramedDataSocketTest.BufferedFrameWritePreservesTcpByteStreamBytes
+34/78 Test #729: FramedDataSocketTest.KernelPacingRejectsNonTcpSocket ...................................   Passed    0.01 sec
+35/78 Test #731: FramedDataSocketTest.KernelPacingPropagatesSocketQueryFailure ..........................   Passed    0.00 sec
+36/78 Test #708: FramedDataSocketTest.SenderPacingRejectsInvalidSettingBeforeAnyProtocolWrite ...........   Passed    0.00 sec
+      Start 698: FramedDataSocketTest.ThreeSpansHandleShortWritesAndEintrAcrossBoundaries
+      Start 705: FramedDataSocketTest.InvalidSocketReturnsTransportFailure
+      Start 702: FramedDataSocketTest.ZeroProgressIsTransportFailure
+37/78 Test #709: FramedDataSocketTest.SenderPacingRejectsMoreThanFourLanesBeforeProtocol ................   Passed    0.01 sec
+38/78 Test #694: FramedDataSocketTest.BufferedFrameWritePreservesTcpByteStreamBytes .....................   Passed    0.00 sec
+      Start 706: FramedDataSocketTest.PeerClosureDoesNotRaiseSigpipe
+      Start 607: TmpfsPagePipeline.ExitDrainsOutstandingBatchAndSkipsLaterRanges
+39/78 Test #698: FramedDataSocketTest.ThreeSpansHandleShortWritesAndEintrAcrossBoundaries ...............   Passed    0.00 sec
+40/78 Test #617: ReceiveLocality.HandoffResumesExclusivelyAndHonorsErrorsAndExpiry ......................   Passed    0.01 sec
+41/78 Test #705: FramedDataSocketTest.InvalidSocketReturnsTransportFailure ..............................   Passed    0.00 sec
+42/78 Test #702: FramedDataSocketTest.ZeroProgressIsTransportFailure ....................................   Passed    0.00 sec
+      Start 700: FramedDataSocketTest.HandlesEmptyHeaderOrPayload
+      Start 699: FramedDataSocketTest.PartialWritesAndEintrPreserveEveryByte
+      Start 614: ReceiveLocality.ParsesOnlySupportedExperimentalHandoffIntervals
+      Start 615: ReceiveLocality.HandoffCursorUsesConfiguredFrameCheckInterval
+43/78 Test #706: FramedDataSocketTest.PeerClosureDoesNotRaiseSigpipe ....................................   Passed    0.01 sec
+44/78 Test #700: FramedDataSocketTest.HandlesEmptyHeaderOrPayload .......................................   Passed    0.00 sec
+      Start 701: FramedDataSocketTest.RejectsInvalidSpansAndOverflowBeforeSending
+      Start 704: FramedDataSocketTest.ErrorAfterPartialHeaderRetainsWrittenPrefixOnly
+45/78 Test #699: FramedDataSocketTest.PartialWritesAndEintrPreserveEveryByte ............................   Passed    0.00 sec
+      Start 703: FramedDataSocketTest.EagainReturnsWithoutBusyRetry
+46/78 Test #614: ReceiveLocality.ParsesOnlySupportedExperimentalHandoffIntervals ........................   Passed    0.00 sec
+47/78 Test #607: TmpfsPagePipeline.ExitDrainsOutstandingBatchAndSkipsLaterRanges ........................   Passed    0.01 sec
+48/78 Test #615: ReceiveLocality.HandoffCursorUsesConfiguredFrameCheckInterval ..........................   Passed    0.00 sec
+49/78 Test #701: FramedDataSocketTest.RejectsInvalidSpansAndOverflowBeforeSending .......................   Passed    0.00 sec
+      Start 613: ReceiveLocality.AutomaticHandoffChecksLimitsAndFallsBackBeforeReading
+      Start 697: FramedDataSocketTest.BatchesThreeSpansIntoOneSyscallWithIdenticalBytes
+      Start 603: TmpfsPagePipeline.LookaheadNeverWritesDataOrCertifiesItAndDrainsBeforeUnmap
+      Start 616: ReceiveLocality.HandoffOnlyAtFrameBoundariesAndStopsAfterMisses
+50/78 Test #704: FramedDataSocketTest.ErrorAfterPartialHeaderRetainsWrittenPrefixOnly ...................   Passed    0.01 sec
+51/78 Test #703: FramedDataSocketTest.EagainReturnsWithoutBusyRetry .....................................   Passed    0.00 sec
+52/78 Test #697: FramedDataSocketTest.BatchesThreeSpansIntoOneSyscallWithIdenticalBytes .................   Passed    0.00 sec
+      Start 611: TmpfsPagePipeline.TrialStartsDirectAcrossWindowEdgeAndHonorsTail
+      Start 609: TmpfsPagePipeline.TrialRequiresSlowMixedExecutionAndPaysForItself
+      Start 610: TmpfsPagePipeline.TrialRejectsHighWorkerCpuOrReorderingWithMarginalGain
+53/78 Test #613: ReceiveLocality.AutomaticHandoffChecksLimitsAndFallsBackBeforeReading ..................   Passed    0.01 sec
+54/78 Test #616: ReceiveLocality.HandoffOnlyAtFrameBoundariesAndStopsAfterMisses ........................   Passed    0.00 sec
+      Start 608: TmpfsPagePipeline.InlineOnlyPreparesCurrentPartitionAndClipsTail
+      Start 618: ReceiveLocality.RunsEachOwnerOnceAndJoinsBeforeReturning
+55/78 Test #611: TmpfsPagePipeline.TrialStartsDirectAcrossWindowEdgeAndHonorsTail .......................   Passed    0.00 sec
+      Start 606: TmpfsPagePipeline.ExitRequiresSustainedCostAndIsStickyPerFile
+56/78 Test #609: TmpfsPagePipeline.TrialRequiresSlowMixedExecutionAndPaysForItself ......................   Passed    0.00 sec
+57/78 Test #610: TmpfsPagePipeline.TrialRejectsHighWorkerCpuOrReorderingWithMarginalGain ................   Passed    0.00 sec
+      Start 605: TmpfsPagePipeline.ScopedPreferenceRestoresAndRespectsCallerPolicy
+      Start 604: TmpfsPagePipeline.RangeTailAndWindowTransitionStayWithinTheLease
+58/78 Test #603: TmpfsPagePipeline.LookaheadNeverWritesDataOrCertifiesItAndDrainsBeforeUnmap ............   Passed    0.01 sec
+59/78 Test #608: TmpfsPagePipeline.InlineOnlyPreparesCurrentPartitionAndClipsTail .......................   Passed    0.00 sec
+      Start 612: ReceiveLocality.StableMajorityFillsEachLaneAndKeepsUnknownFallback
+      Start 601: TmpfsPagePipeline.ParsesOnlySupportedLimits
+60/78 Test #618: ReceiveLocality.RunsEachOwnerOnceAndJoinsBeforeReturning ...............................   Passed    0.01 sec
+61/78 Test #606: TmpfsPagePipeline.ExitRequiresSustainedCostAndIsStickyPerFile ..........................   Passed    0.00 sec
+      Start 602: TmpfsPagePipeline.AdaptiveProbesRollbackAndStayBounded
+      Start 587: MappedFileWindowTest.DirectReceiveFallsBackWhenPayloadCrossesWindow
+62/78 Test #605: TmpfsPagePipeline.ScopedPreferenceRestoresAndRespectsCallerPolicy ......................   Passed    0.01 sec
+63/78 Test #604: TmpfsPagePipeline.RangeTailAndWindowTransitionStayWithinTheLease .......................   Passed    0.00 sec
+      Start 588: MappedFileWindowTest.RejectsBackingFileTruncationAtNextWindowBeforeWrite
+      Start 594: MappedFileWindowTest.ProfileColdAndWarmCopyOnSameLiveMappingPreservesContent
+64/78 Test #612: ReceiveLocality.StableMajorityFillsEachLaneAndKeepsUnknownFallback .....................   Passed    0.01 sec
+65/78 Test #601: TmpfsPagePipeline.ParsesOnlySupportedLimits ............................................   Passed    0.00 sec
+      Start 591: MappedFileWindowTest.RejectsOverflowAndOutOfBoundsWithoutMapping
+      Start 596: MappedFileWindowTest.ProfileMapErrorDoesNotInventCopyOrUnmap
+66/78 Test #602: TmpfsPagePipeline.AdaptiveProbesRollbackAndStayBounded .................................   Passed    0.01 sec
+67/78 Test #587: MappedFileWindowTest.DirectReceiveFallsBackWhenPayloadCrossesWindow ....................   Passed    0.00 sec
+68/78 Test #588: MappedFileWindowTest.RejectsBackingFileTruncationAtNextWindowBeforeWrite ...............   Passed    0.00 sec
+      Start 586: MappedFileWindowTest.CrossesWindowBoundaryAndClosesBeforeDescriptor
+      Start 589: MappedFileWindowTest.BorrowIsTentativeBoundedAndRetiresThePreviousWindow
+      Start 590: MappedFileWindowTest.BorrowRejectsZeroOverflowAndMapFailureWithoutCertifyingBytes
+69/78 Test #594: MappedFileWindowTest.ProfileColdAndWarmCopyOnSameLiveMappingPreservesContent ...........   Passed    0.01 sec
+70/78 Test #591: MappedFileWindowTest.RejectsOverflowAndOutOfBoundsWithoutMapping .......................   Passed    0.00 sec
+      Start 593: MappedFileWindowTest.ProfileDisabledLeavesEveryProfileCounterZero
+      Start 595: MappedFileWindowTest.ProfileCountsSplitCopiesAndRejectsInvalidWrites
+71/78 Test #596: MappedFileWindowTest.ProfileMapErrorDoesNotInventCopyOrUnmap ...........................   Passed    0.01 sec
+72/78 Test #586: MappedFileWindowTest.CrossesWindowBoundaryAndClosesBeforeDescriptor ....................   Passed    0.00 sec
+      Start 592: MappedFileWindowTest.MapFailureDoesNotCertifyBytesOrRetainMapping
+      Start 619: ReceiveLocality.HandoffCopyUsesTheSameOwnerWithABufferedSink
+73/78 Test #589: MappedFileWindowTest.BorrowIsTentativeBoundedAndRetiresThePreviousWindow ...............   Passed    0.01 sec
+74/78 Test #590: MappedFileWindowTest.BorrowRejectsZeroOverflowAndMapFailureWithoutCertifyingBytes ......   Passed    0.00 sec
+75/78 Test #593: MappedFileWindowTest.ProfileDisabledLeavesEveryProfileCounterZero ......................   Passed    0.00 sec
+76/78 Test #595: MappedFileWindowTest.ProfileCountsSplitCopiesAndRejectsInvalidWrites ...................   Passed    0.00 sec
+77/78 Test #592: MappedFileWindowTest.MapFailureDoesNotCertifyBytesOrRetainMapping ......................   Passed    0.00 sec
+78/78 Test #619: ReceiveLocality.HandoffCopyUsesTheSameOwnerWithABufferedSink ...........................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 78
+
+Total Test time (real) =  23.45 sec

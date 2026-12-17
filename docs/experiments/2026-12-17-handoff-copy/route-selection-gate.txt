@@ -1,0 +1,1 @@
+PASS both interface-address cases without hostname dependency

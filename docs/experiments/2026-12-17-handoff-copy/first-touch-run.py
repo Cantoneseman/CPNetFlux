@@ -9,8 +9,11 @@ def command(*argv):
     return sp.check_output(argv, text=True).strip()
 def snapshot():
     dev="eno17095np0"
+    address=next(a["local"] for link in json.loads(command("ip","-j","-4","addr","show","dev",dev))
+                 for a in link["addr_info"] if a["local"] in ("192.168.100.1","192.168.100.2"))
+    peer="192.168.100."+str(3-int(address.rsplit(".",1)[1]))
     checks=[
-      "ip route get 192.168.100."+("2" if command("hostname")=="ubuntu-PowerEdge-R770" else "1"),
+      "ip route get "+peer+" from "+address,
       "ip -o link show "+dev,"ethtool -g "+dev,"ethtool -l "+dev,
       "ethtool -k "+dev,"ethtool -c "+dev,
       "ethtool -x "+dev+" | grep -E '^[[:space:]]*[0-9]+:'",

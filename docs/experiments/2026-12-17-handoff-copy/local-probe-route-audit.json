@@ -1,0 +1,10 @@
+{
+  "r1": {
+    "command": "ip route get 192.168.100.2 from 192.168.100.1",
+    "output": "192.168.100.2 from 192.168.100.1 dev eno17095np0 uid 1002 \n    cache"
+  },
+  "r2": {
+    "command": "ip route get 192.168.100.1 from 192.168.100.2",
+    "output": "192.168.100.1 from 192.168.100.2 dev eno17095np0 uid 1002 \n    cache"
+  }
+}

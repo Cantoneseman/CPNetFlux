@@ -45,3 +45,13 @@ The ordinary handoff-copy comparison did not reproduce a stable gain. Add a stan
 This diagnostic has no network, CRC, protocol or publication, maps each lane's complete range instead of runtime 64 MiB windows, and reuses allocated pages only in the explicitly warm controls. Its rates cannot be reported as CP throughput or a strict CP ceiling. File creation, mapping, pool startup and verification are recorded separately. No preallocation, memory-policy or system changes are permitted.
 
 Acceptance requires a small all-pass smoke with full content verification, strict compiler warnings, matching source/header/binary identities on both hosts before their local tests, three 16 GiB repetitions per host, complete cleanup and unchanged sampled network/mount state. Preserve all results including unfavorable ones. Affected files additionally include this task and the compact experiment source, runner, analysis, receipts and report. Raw payloads and executables remain outside Git.
+
+## Completed result
+
+Runtime commit b7049716a2b2fd476232123c943f6421cb609d6b was pushed and read back from GitHub, then synchronized to R2. Both hosts built matching binaries and passed 78/78 focused CTest cases before transfers. Twenty-four 16 GiB transfers passed independent SHA-256. The ordinary forward confirmation gave only +0.14% median paired change, and reverse measurements included regression and higher OOB/retransmission. Keep handoff_copy explicit and keep defaults unchanged.
+
+The separately committed local probe 7f6140e2b1e56d8e580b5109efc6d0c6908e21a7 was pushed and read back, then built identically on R2. Two 64 MiB smoke runs and eighteen 16 GiB passes verified all contents. R2 first write was 59.37 Gbps versus 98.44 Gbps after remapping allocated pages, both with about 4.19 million minor faults. These local write rates exclude setup, remap, verification, network, CRC and publication. They are mechanism diagnostics, not CP throughput or a hard ceiling.
+
+Compact receipts and reproducible analysis are in docs/experiments/2026-12-17-handoff-copy/README.md. Raw output is under the original experiment directory. Three harness recoveries, including the duplicated-hostname route-query issue in the local-only probe, are documented there. The route selector now uses the interface address and has both address cases tested. No system configuration was changed.
+
+The next implementation needs a mechanism that lowers total fresh-file allocation cost or overlaps it without reproducing the failed preparation/copy paths. Existing defaults, CRC, publication and recovery remain intact. No verified 100 Gbps file-path design is claimed. There are no running experiment processes or remaining payloads from this stage.
