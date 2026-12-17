@@ -212,3 +212,33 @@
 - tests/unit/mapped_file_window_test.cpp
 - 页面准备实验 runner
 - docs/tasks/2026-12-18-receive-locality-reprobe.md
+
+## 范围级页面准备 A/B 结果与决策（2026-12-17）
+
+- 固定代码提交：`436a933cdd277155b7e89c90cacd0821db3ce216`。R1/R2 的 CMake 配置摘要、build-info 和三个可执行文件 SHA-256 一致。相关 CTest 两端均通过 39/39。
+- 结果报告：`/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/artifacts/rx-pagescope-6/pagescope-results.md`，SHA-256 `e26b9a6d13d9e056cd4072869103ef19f1dba295bd06cdcad3257549b9d2378d`。runner SHA-256 `c90c2e71c373a5c9ddc6effd5f73fcfa8c67edaa81b20bc9f808ec858edfb14f`。
+- 六组随机交错的 16 GiB 正向传输，文件级 guard 中位数 41.221 Gbps；范围级 guard 为 25.013 Gbps。范围级模式 6/6 组下降，配对变化中位数 -40.19%。12 次传输都通过协议、字节数和独立 SHA-256 校验，网络配置起止快照一致，两端 tmpfs 均清理成功。
+- 文件级模式每次准备 316 MiB，范围级模式准备 4,160 MiB；范围级每次有 16 个 guard stop。页面准备 worker minor faults 中位数从 80,896 增至 1,064,960，但进程树 minor faults 仍约 422 万。范围级模式没有降低总缺页，且接收进程系统 CPU、重传字节和 R2 `rx_out_of_buffer` 增量更高。`rx_out_of_buffer` 是设备计数，不解释为 TCP 丢包。
+- 决策：范围级 guard 保持显式 opt-in，不进入默认策略；不继续扩大范围级准备量。现有文件级 guard 保持原行为。
+
+### 下一阶段任务范围：页面准备净收益对照
+
+用同一固定提交和现有自动 TCP handoff，在普通 `/dev/shm` 上随机交错比较 `CPNETFLUX_TMPFS_PREPARE=handoff_adaptive` 与 `CPNETFLUX_TMPFS_PREPARE=off`。两组均使用 `CPNETFLUX_TMPFS_WINDOWS=1`，只改变页面准备是否启用，保持八连接、八路文件并行、CRC32C、V3 TCP、正向 16 GiB 单文件及显式直连 bind。目标是判定并行 MADV_POPULATE_WRITE 是否降低接收端关键路径 CPU/等待，还是只把缺页服务移到准备线程并增加竞争。
+
+### 非目标
+
+- 不修改默认下载路径、TCP handoff、页面 guard 门限、网卡/系统网络、CPU 亲和、NUMA、挂载点或内核参数。
+- 不把页面准备线程的缺页减少等同于总接收缺页减少。
+- 不把单批结果解释成 100 Gbps 或生产 readiness。
+
+### 验收标准
+
+- 至少六组随机交错配对，完整记录阶段时间、总进程 minor/major faults、准备 worker faults/CPU/等待、接收 CPU、NUMA 执行量、TCP 重传、R2 设备计数和网络快照。
+- 每次均完成 16 GiB V3 TCP 传输、八连接和 CRC32C，外部 SHA-256 与源文件一致。
+- R1/R2 清理 receipt 均为 true，开始与结束网络快照逐字节一致。
+- 若准备组未在吞吐和接收 CPU 上出现稳定净收益，则停止这条准备策略的调参，转向接收端首次 shmem 分配竞争的其他设计。
+
+### 受影响文件
+
+- 外部实验 runner `/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/reproduce_page_guard.py`
+- 本任务记录
