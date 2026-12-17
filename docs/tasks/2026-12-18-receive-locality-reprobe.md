@@ -161,3 +161,54 @@
 - tests/unit/mapped_file_window_test.cpp
 - 页面准备实验 runner
 - docs/tasks/2026-12-18-receive-locality-reprobe.md
+
+
+## 2026-12-17 页面准备 guard 遥测记录
+
+- 输入提交为 `4eb8227cf3f10ccc6500bd4e5b2fa847e70abe7c`。R1、R2 使用同一提交、CMake 配置摘要、build-info 和三个可执行文件 SHA-256。
+- 两端相关 CTest 均通过 38/38。测试命令为 `ctest --test-dir build -R 'TmpfsPagePipeline|ReceiveLocality|MappedFileWindowTest' --output-on-failure`。
+- 用途是验证 guard 事件遥测，不改变默认 guard 或网络配置，也不作为性能对比。
+- 正向完成 3 次 16 GiB 单文件 V3 TCP 传输，8 连接、8 路并行、CRC32C。三次均完成独立 SHA-256 校验。
+- 吞吐为 37.313、41.582、25.359 Gbps，中位数 37.313 Gbps。样本只有 3 次且离散较大，不作为稳定性能基线。
+- 每次共 16 个 1 GiB 接收范围。前 8 个范围累计预备 331,350,016 字节，即 316 MiB 和文件的 1.93%。后 8 个范围没有预备。旁路 16,848,519,168 字节，占 98.07%。每次执行 79 个 4 MiB 准备批次。
+- 每次保留 2 个 guard 窗口，丢弃事件为 0。一个范围在连续 2 个慢窗口后停止，停止时并发上限为 5。另一个范围记录了 1 个慢窗口后继续。
+- 停止原因 mask 1 表示压力与 CPU 成本同时成立。mask 13 表示压力与 CPU 成本、乱序与 CPU 成本、乱序与接收等待同时成立。
+- 进程树 minor faults 约为 422 万次，页面预备 worker 记录 80,896 次 minor faults，major faults 为 0。当前运行没有关闭准备或新策略的对照，不能据此判断准备对缺页或吞吐的净效果。
+- TCP socket destroy 事件记录到少量重传。每次 R1 聚合为 49–257 次、38–333 KB 重传字节。R2 的 `rx_out_of_buffer` 增量为 0、153、206。网络起止快照完全一致，tmpfs 清理 receipt 均为 true。
+- 源码确认 `PageFile` 的控制器和 bypass 状态按目标 inode 共享。一个接收范围连续两次触发 guard 后，后续范围也不会再提交页面预备任务。实测每次前 8 个范围预备、后 8 个范围旁路，与共享状态的控制路径相符。
+- 结果报告位于 `/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/artifacts/page-guard-results.md`，SHA-256 为 `eb1c4fd4e993dbfe5120d42746f65d4661a6527836974b75d20506c696bc4f64`。
+- runner 位于 `/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/reproduce_page_guard.py`，SHA-256 为 `f07f0b07e81a0a2d6e867d20252fbac9b192ef1038b01e4d84be23979cefa3b0`。
+
+
+## 下一阶段范围（按范围隔离页面准备 guard）
+
+### 任务范围
+
+新增默认关闭的实验策略，让 guard 慢窗口计数和停止状态按接收范围隔离。一个范围停止后，只旁路本范围剩余的页面预备任务，同一文件中的其他范围仍可继续。保持现有共享 PageWorkers、每 inode 的并发预算和总 worker 数上限，避免把 guard 范围变更与更高准备并发混在同一实验里。默认策略、当前环境变量行为和生产运行路径保持不变。
+
+### 非目标
+
+- 不改变现有默认 guard 阈值、V3 数据路径和自动 handoff 行为。
+- 不调整 TCP、网卡、路由、RSS、NUMA、CPU 亲和、挂载点或内核参数。
+- 不增加共享 worker 数或每 inode 的并发预算。
+- 不把单次吞吐或 guard 事件相关性当作收益证明。
+
+### 验收标准
+
+- 默认关闭时现有文件级 guard 的行为、JSON 和测试保持不变。
+- 实验模式下单个范围达到停止条件后只停止该范围，兄弟范围仍可预备。
+- 共享并发上限、映射 lease 所有权、异常传播、完成校验和取消清理语义保持不变。
+- 新增确定性单元测试覆盖同范围连续慢窗口停止、兄弟范围继续、并发预算上限和已有默认行为。
+- R1/R2 同提交同配置构建，相关 CTest 全部通过，build-info 和二进制 SHA 一致。
+- 随机交错比较现有文件级 guard 与范围级实验。每次为正向 16 GiB V3 TCP 单文件，完成 SHA-256，并记录吞吐、准备与旁路字节、写线程和准备 worker faults、CPU 与等待、range wall time、重传、网卡计数、快照及清理 receipt。
+
+### 受影响文件
+
+- include/cpnetflux/storage/tmpfs_receive_pipeline.h
+- src/storage/tmpfs_receive_pipeline.cpp
+- include/cpnetflux/storage/mapped_file_window.h
+- src/storage/mapped_file_window.cpp
+- src/core/io/persistent_tree_transfer.cpp
+- tests/unit/mapped_file_window_test.cpp
+- 页面准备实验 runner
+- docs/tasks/2026-12-18-receive-locality-reprobe.md
