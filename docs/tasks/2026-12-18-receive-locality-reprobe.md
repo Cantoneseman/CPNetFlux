@@ -113,3 +113,51 @@
 - tests/unit/mapped_file_window_test.cpp
 - tools/perf/CPNetFlux 接收 locality runner
 - docs/tasks/2026-12-18-receive-locality-reprobe.md
+
+
+## 退避策略实测记录（2026-12-17）
+
+- 输入代码提交 658b58c6d0fb87348b4c5411ac9724c7f163c321。
+- 验收命令在 R1、R2 均完成。cmake -S . -B build；cmake --build build --target cpnetflux_unit_tests cpnetflux -j 32；ctest --test-dir build -R 'ReceiveLocality|MappedFileWindowTest' --output-on-failure。CTest 两端均为 25/25。
+- R1 到 R2 正向传输，16 GiB 单文件，V3 TCP，8 个自动连接、8 路文件并行，CRC32C，普通 /dev/shm。prep 条件表示自适应页面准备和自动 handoff 开启，重探测关闭。64 MiB 与 256 MiB 条件只改变重探测间距。
+- 随机种子 20261217，12 组随机交错配对，共 36 次完整传输。所有传输结果通过，目标数据与源数据的完整 SHA-256 一致。
+- 配置摘要 SHA-256 为 ea6d4f57bf7910024a118d9d38455f9008a84014c481aea7c3595f83eac39b8a。两端 cpnetflux SHA-256 为 367ded880976cf924dc9f633dfcd7107abd61838478511a7ec907cf1dd014bb2。build-info SHA-256 为 353e1e0705ac0ddf87466e0126fac5c896feb5b1d4793a285bfab69344592647。
+- 吞吐中位数为 prep 45.374 Gbps，64 MiB 44.267 Gbps，256 MiB 43.200 Gbps。相对 prep 的配对中位变化分别为 -3.04% 和 -4.26%，分别有 3/12 和 4/12 组提升。
+- prep 基线发生 locality stop 的 3 组中，64 MiB 配对变化为 -13.4%、+37.1%、+17.4%；256 MiB 为 +22.6%、+22.8%、+12.1%。基线没有 stop 的 9 组无稳定收益。
+- 64 MiB 累计 50 次探测，20 次成功、30 次失败，6 个 range 达到连续失败上限。256 MiB 累计 13 次探测，12 次成功、1 次失败。事件丢弃数为 0。
+- 三种条件的接收 worker minor faults 中位数都约为 413 万。重探测没有减少缺页次数。首选节点为 Node 0，Node 1 执行占比中位数为 0.15%、0.97%、0.18%。
+- 三种条件页面准备数据相同。每次传输准备 331,350,016 字节，约占 16 GiB 文件的 1.93%；旁路 16,848,519,168 字节，约占 98.07%。每次有 79 个 4 MiB 准备批次和一次 guard exit。页面准备 worker minor faults 为 80,896，CPU 中位数约 0.263 秒。
+- R1/R2 开始和结束的网络配置快照逐字节一致，TCP 数据 socket 结束统计未观察到重传。R2 rx_out_of_buffer 中位增量在三个条件下分别为 111、123、62.5，最高达到 2958，与吞吐没有稳定单调关系。该硬件计数不作为 TCP 丢包的证据。
+- 有效结果报告位于 /home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/artifacts/backoff-results.md，SHA-256 为 e8f1856263429baf4df39dbb30452d96ee003746606607c1b70b3e798ea32649。
+- 实验 runner 位于 /home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/reproduce_locality_backoff.py，SHA-256 为 bbe69e03ef0f61b2db7c4e6ca5c29060352052ce8b59572a49d4043cfc1c0602。
+- rx-backoff 是一次参数格式错误的启动尝试，在生成数据集之前退出。没有传输数据，两端清理 receipt 为 true，前后网络快照一致。该次启动不计入 36 次有效传输。
+
+## 下一阶段范围（页面准备控制器研究）
+
+### 任务范围
+
+给自适应页面准备增加可观测性，记录每次 guard 判断的原因、连续慢窗口、当时并发上限、接收等待和 CPU 成本。用这些数据确认 16 GiB 中约 98% 的页面为什么绕过准备，再提出默认关闭的受控策略实验，评估增加准备覆盖率能否降低接收 worker minor faults 与端到端时间。
+
+### 非目标
+
+- 不修改默认 guard 门限和自动 handoff 行为。
+- 不改变网卡、路由、TCP、NUMA、挂载点或内核参数。
+- 不把本轮重探测的局部收益解释为整体吞吐提升。
+- 不单凭准备字节数决定保留策略，必须同时看接收 CPU、worker CPU、页错误、NUMA 执行量、range 时间、网络计数和 SHA-256。
+
+### 验收标准
+
+- guard exit 能区分 CPU/网络压力与乱序相关原因，并记录触发窗口与并发上限。
+- 默认路径的控制行为与现有逻辑一致。
+- 新增确定性单元测试覆盖各类停止原因、没有停止和单次慢窗口。
+- R1/R2 同提交同配置构建，相关 CTest 全部通过，build-info 和二进制 SHA 一致。
+- 后续对照使用随机交错的正向 16 GiB V3 TCP 单文件，完整 SHA-256 通过并保留每个 range 的页面准备和事件时间序列。
+
+### 受影响文件
+
+- include/cpnetflux/storage/tmpfs_receive_pipeline.h
+- src/storage/tmpfs_receive_pipeline.cpp
+- src/core/io/persistent_tree_transfer.cpp
+- tests/unit/mapped_file_window_test.cpp
+- 页面准备实验 runner
+- docs/tasks/2026-12-18-receive-locality-reprobe.md
