@@ -3731,6 +3731,11 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     timing.receiveHandoffLocalityReprobeAttempts = cursor.localityReprobeAttempts;
                     timing.receiveHandoffLocalityReprobeSuccesses = cursor.localityReprobeSuccesses;
                     timing.receiveHandoffLocalityReprobeFailures = cursor.localityReprobeFailures;
+                    timing.receiveHandoffLocalityReprobeConsecutiveFailures =
+                        cursor.localityReprobeConsecutiveFailures;
+                    timing.receiveHandoffLocalityReprobeEventsDropped = cursor.eventsDropped;
+                    timing.receiveHandoffLocalityReprobeDisabled = cursor.localityReprobeDisabled;
+                    timing.receiveHandoffLocalityEvents = std::move(cursor.events);
                     timing.receiveHandoffLocalityStopped = cursor.localityStopped;
                     timing.receiveHandoffLocalityCoolingDown = cursor.localityCoolingDown;
                     if (!result.isOk()) return result;
@@ -3943,9 +3948,35 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"receive_handoff_locality_reprobe_attempts\":" << t.receiveHandoffLocalityReprobeAttempts
             << ",\"receive_handoff_locality_reprobe_successes\":" << t.receiveHandoffLocalityReprobeSuccesses
             << ",\"receive_handoff_locality_reprobe_failures\":" << t.receiveHandoffLocalityReprobeFailures
+            << ",\"receive_handoff_locality_reprobe_consecutive_failures\":"
+            << t.receiveHandoffLocalityReprobeConsecutiveFailures
+            << ",\"receive_handoff_locality_reprobe_disabled\":"
+            << (t.receiveHandoffLocalityReprobeDisabled ? "true" : "false")
+            << ",\"receive_handoff_locality_reprobe_events_dropped\":"
+            << t.receiveHandoffLocalityReprobeEventsDropped
             << ",\"receive_handoff_locality_stopped\":" << (t.receiveHandoffLocalityStopped ? "true" : "false")
-            << ",\"receive_handoff_locality_cooling_down\":" << (t.receiveHandoffLocalityCoolingDown ? "true" : "false")
-            << ",\"receive_preferred_node\":" << t.receivePreferredNode
+            << ",\"receive_handoff_locality_cooling_down\":" << (t.receiveHandoffLocalityCoolingDown ? "true" : "false");
+        if (!t.receiveHandoffLocalityEvents.empty()) {
+            out << ",\"receive_handoff_locality_events\":[";
+            for (std::size_t index = 0; index < t.receiveHandoffLocalityEvents.size(); ++index) {
+                const auto& event = t.receiveHandoffLocalityEvents[index];
+                const char* name = "unknown";
+                switch (event.kind) {
+                    case receive_locality::HandoffEventKind::LocalityStop: name = "locality_stop"; break;
+                    case receive_locality::HandoffEventKind::ReprobeAttempt: name = "reprobe_attempt"; break;
+                    case receive_locality::HandoffEventKind::ReprobeSuccess: name = "reprobe_success"; break;
+                    case receive_locality::HandoffEventKind::ReprobeFailure: name = "reprobe_failure"; break;
+                    case receive_locality::HandoffEventKind::ReprobeDisabled: name = "reprobe_disabled"; break;
+                }
+                if (index) out << ',';
+                out << "{\"event\":\"" << name << "\",\"offset_bytes\":" << event.offsetBytes
+                    << ",\"elapsed_us\":" << event.elapsedMicroseconds << ",\"node\":" << event.node
+                    << ",\"consecutive_failures\":" << event.consecutiveFailures
+                    << ",\"next_probe_bytes\":" << event.nextProbeBytes << '}';
+            }
+            out << ']';
+        }
+        out << ",\"receive_preferred_node\":" << t.receivePreferredNode
             << ",\"receive_pool_workers\":" << t.receivePoolWorkers
             << ",\"receive_pool_wait_seconds\":" << t.receivePoolWaitSeconds
             << ",\"receive_worker_tid\":" << t.receiveWorkerTid

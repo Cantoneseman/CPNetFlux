@@ -1,5 +1,6 @@
 #include "cpnetflux/config/tmpfs_receive_mode.h"
 #include "cpnetflux/core/io/receive_handoff.h"
+#include "cpnetflux/core/io/persistent_tree_transfer.h"
 #include "cpnetflux/storage/mapped_file_window.h"
 #include "cpnetflux/storage/posix_file.h"
 
@@ -7,6 +8,7 @@
 #include <array>
 #include <filesystem>
 #include <limits>
+#include <sstream>
 #include <vector>
 #include <unistd.h>
 
@@ -631,6 +633,125 @@ TEST(ReceiveLocality, HandoffReprobeYieldsAndCountsFailedWorkerSelection) {
     EXPECT_EQ(c.localityMissSamples, 5U);
     EXPECT_EQ(c.localityStopEvents, 2U);
     EXPECT_TRUE(c.localityCoolingDown);
+}
+
+TEST(ReceiveLocality, ReprobeFailuresUseExponentialBackoffAndStopAfterThree) {
+    using namespace cpnetflux::core::io::receive_locality;
+    constexpr std::uint64_t interval = 4ULL << 20;
+    constexpr std::uint64_t reprobe = 64ULL << 20;
+    HandoffCursor cursor(interval, reprobe);
+    cursor.preferred = 0;
+    auto away = [] { return 1; };
+
+    EXPECT_TRUE(cursor.afterFrame(interval, away));
+    EXPECT_TRUE(cursor.afterFrame(interval, away));
+    EXPECT_FALSE(cursor.afterFrame(interval, away));
+
+    const auto failedProbe = [&](std::uint64_t distance) {
+        const auto frames = distance / interval;
+        for (std::uint64_t i = 1; i < frames; ++i)
+            EXPECT_FALSE(cursor.afterFrame(interval, away));
+        EXPECT_TRUE(cursor.afterFrame(interval, away));
+        EXPECT_FALSE(cursor.afterFrame(interval, away));
+    };
+    failedProbe(reprobe);
+    EXPECT_EQ(cursor.localityReprobeConsecutiveFailures, 1U);
+    EXPECT_EQ(cursor.reprobeRemaining, 2 * reprobe);
+    failedProbe(2 * reprobe);
+    EXPECT_EQ(cursor.localityReprobeConsecutiveFailures, 2U);
+    EXPECT_EQ(cursor.reprobeRemaining, 4 * reprobe);
+    failedProbe(4 * reprobe);
+    EXPECT_EQ(cursor.localityReprobeAttempts, 3U);
+    EXPECT_EQ(cursor.localityReprobeFailures, 3U);
+    EXPECT_EQ(cursor.localityReprobeConsecutiveFailures, 3U);
+    EXPECT_EQ(cursor.localityStopEvents, 4U);
+    EXPECT_TRUE(cursor.localityStopped);
+    EXPECT_TRUE(cursor.localityReprobeDisabled);
+    EXPECT_FALSE(cursor.localityCoolingDown);
+    unsigned extraSamples = 0;
+    EXPECT_FALSE(cursor.afterFrame(interval, [&] { ++extraSamples; return 0; }));
+    EXPECT_EQ(extraSamples, 0U);
+}
+
+TEST(ReceiveLocality, ReprobeSuccessResetsBackoffAndRecordsBoundedTimedEvents) {
+    using namespace cpnetflux::core::io::receive_locality;
+    constexpr std::uint64_t interval = 4ULL << 20;
+    constexpr std::uint64_t reprobe = 64ULL << 20;
+    HandoffCursor cursor(interval, reprobe);
+    cursor.preferred = 0;
+    auto away = [] { return 1; };
+    EXPECT_TRUE(cursor.afterFrame(interval, away));
+    EXPECT_TRUE(cursor.afterFrame(interval, away));
+    EXPECT_FALSE(cursor.afterFrame(interval, away));
+    for (std::uint64_t i = 1; i < reprobe / interval; ++i)
+        EXPECT_FALSE(cursor.afterFrame(interval, away));
+    EXPECT_TRUE(cursor.afterFrame(interval, away));
+    EXPECT_FALSE(cursor.afterFrame(interval, away));
+    ASSERT_EQ(cursor.localityReprobeConsecutiveFailures, 1U);
+    ASSERT_EQ(cursor.reprobeRemaining, 2 * reprobe);
+
+    for (std::uint64_t i = 1; i < (2 * reprobe) / interval; ++i)
+        EXPECT_FALSE(cursor.afterFrame(interval, away));
+    EXPECT_FALSE(cursor.afterFrame(interval, [] { return 0; }));
+    EXPECT_EQ(cursor.localityReprobeConsecutiveFailures, 0U);
+    EXPECT_EQ(cursor.reprobeRemaining, reprobe);
+    ASSERT_FALSE(cursor.events.empty());
+    for (std::size_t i = 1; i < cursor.events.size(); ++i) {
+        EXPECT_LE(cursor.events[i - 1].offsetBytes, cursor.events[i].offsetBytes);
+        EXPECT_LE(cursor.events[i - 1].elapsedMicroseconds, cursor.events[i].elapsedMicroseconds);
+    }
+    EXPECT_EQ(cursor.events.back().kind, HandoffEventKind::ReprobeSuccess);
+
+    cpnetflux::core::io::PersistentFileTiming timing;
+    timing.receiveHandoffLocalityEvents = cursor.events;
+    timing.receiveHandoffLocalityReprobeEventsDropped = cursor.eventsDropped;
+    std::ostringstream json;
+    cpnetflux::core::io::appendPersistentFileTimings(
+        json, std::vector<cpnetflux::core::io::PersistentFileTiming>{std::move(timing)});
+    EXPECT_NE(json.str().find("\"receive_handoff_locality_events\""), std::string::npos);
+    EXPECT_NE(json.str().find("\"event\":\"reprobe_failure\""), std::string::npos);
+    EXPECT_NE(json.str().find("\"event\":\"reprobe_success\""), std::string::npos);
+    EXPECT_NE(json.str().find("\"elapsed_us\":"), std::string::npos);
+}
+
+TEST(ReceiveLocality, UnknownNodeDisablesReprobeWithoutRepeatingAttempts) {
+    using namespace cpnetflux::core::io::receive_locality;
+    constexpr std::uint64_t interval = 4ULL << 20;
+    HandoffCursor cursor(interval, 64ULL << 20);
+    cursor.preferred = 0;
+    auto away = [] { return 1; };
+    EXPECT_TRUE(cursor.afterFrame(interval, away));
+    EXPECT_TRUE(cursor.afterFrame(interval, away));
+    EXPECT_FALSE(cursor.afterFrame(interval, away));
+    for (unsigned frame = 1; frame < 16; ++frame)
+        EXPECT_FALSE(cursor.afterFrame(interval, away));
+    EXPECT_FALSE(cursor.afterFrame(interval, [] { return -1; }));
+    EXPECT_EQ(cursor.localityReprobeAttempts, 1U);
+    EXPECT_EQ(cursor.localityReprobeFailures, 1U);
+    EXPECT_TRUE(cursor.localityReprobeDisabled);
+    EXPECT_FALSE(cursor.localityCoolingDown);
+    EXPECT_EQ(cursor.preferred, -1);
+    EXPECT_FALSE(cursor.afterFrame(interval, away));
+    EXPECT_EQ(cursor.localityReprobeAttempts, 1U);
+    EXPECT_EQ(cursor.events.back().kind, HandoffEventKind::ReprobeDisabled);
+}
+
+TEST(ReceiveLocality, ReprobeEventTraceHasAFixedCapacity) {
+    using namespace cpnetflux::core::io::receive_locality;
+    constexpr std::uint64_t interval = 4ULL << 20;
+    HandoffCursor cursor(interval, 64ULL << 20);
+    cursor.preferred = 0;
+    auto away = [] { return 1; };
+    for (unsigned cycle = 0; cycle < 171; ++cycle) {
+        EXPECT_TRUE(cursor.afterFrame(interval, away));
+        EXPECT_TRUE(cursor.afterFrame(interval, away));
+        EXPECT_FALSE(cursor.afterFrame(interval, away));
+        for (unsigned frame = 1; frame < 16; ++frame)
+            EXPECT_FALSE(cursor.afterFrame(interval, away));
+        EXPECT_FALSE(cursor.afterFrame(interval, [] { return 0; }));
+    }
+    EXPECT_EQ(cursor.events.size(), HandoffCursor::maxTraceEvents);
+    EXPECT_EQ(cursor.eventsDropped, 1U);
 }
 
 TEST(ReceiveLocality, HandoffResumesExclusivelyAndHonorsErrorsAndExpiry) {

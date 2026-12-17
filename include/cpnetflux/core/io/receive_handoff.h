@@ -5,23 +5,47 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace cpnetflux::core::io::receive_locality {
+
+enum class HandoffEventKind {
+    LocalityStop,
+    ReprobeAttempt,
+    ReprobeSuccess,
+    ReprobeFailure,
+    ReprobeDisabled,
+};
+
+struct HandoffEvent {
+    std::uint64_t offsetBytes = 0;
+    std::uint64_t elapsedMicroseconds = 0;
+    int node = -1;
+    unsigned consecutiveFailures = 0;
+    std::uint64_t nextProbeBytes = 0;
+    HandoffEventKind kind = HandoffEventKind::LocalityStop;
+};
 
 // A single calling lane owns the range, even when its successive pieces
 // execute on different threads. Never yield with a frame or IO credit open.
 struct HandoffCursor {
+    using Clock = std::chrono::steady_clock;
     static constexpr std::uint64_t defaultInterval = 4ULL << 20;
     static constexpr unsigned maxMisses = 3;
+    static constexpr unsigned maxConsecutiveReprobeFailures = 3;
+    static constexpr std::size_t maxTraceEvents = 512;
     explicit HandoffCursor(std::uint64_t intervalBytes = defaultInterval,
                            std::uint64_t reprobeIntervalBytes = 0)
         : interval(intervalBytes), remaining(intervalBytes),
-          reprobeInterval(reprobeIntervalBytes), reprobeRemaining(reprobeIntervalBytes) {
+          reprobeInterval(reprobeIntervalBytes), reprobeRemaining(reprobeIntervalBytes),
+          traceStart(reprobeIntervalBytes ? Clock::now() : Clock::time_point{}) {
         if (!intervalBytes) throw std::invalid_argument("zero receive handoff interval");
         if (reprobeIntervalBytes && reprobeIntervalBytes < intervalBytes)
             throw std::invalid_argument("receive handoff re-probe interval is shorter than its sample interval");
@@ -31,21 +55,33 @@ struct HandoffCursor {
     std::uint64_t remaining;
     const std::uint64_t reprobeInterval;
     std::uint64_t reprobeRemaining;
+    Clock::time_point traceStart{};
+    std::uint64_t bytesObserved = 0;
+    std::vector<HandoffEvent> events;
+    unsigned eventsDropped = 0;
     unsigned misses = 0;
     unsigned localityMissSamples = 0;
     unsigned localityStopEvents = 0;
     unsigned localityReprobeAttempts = 0;
     unsigned localityReprobeSuccesses = 0;
     unsigned localityReprobeFailures = 0;
+    unsigned localityReprobeConsecutiveFailures = 0;
     unsigned yields = 0;
     bool yielded = false;
     bool localityStopped = false;
     bool localityCoolingDown = false;
     bool localityReprobeInFlight = false;
+    bool localityReprobeDisabled = false;
 
     template<class Sample>
     bool afterFrame(std::size_t bytes, Sample sample) noexcept {
-        if (preferred < 0 || (localityStopped && !reprobeInterval)) return false;
+        if (preferred < 0 || (localityStopped && (!reprobeInterval || localityReprobeDisabled)))
+            return false;
+        if (reprobeInterval) {
+            const auto observed = static_cast<std::uint64_t>(bytes);
+            bytesObserved = observed > std::numeric_limits<std::uint64_t>::max() - bytesObserved
+                ? std::numeric_limits<std::uint64_t>::max() : bytesObserved + observed;
+        }
         if (localityCoolingDown) {
             if (bytes < reprobeRemaining) {
                 reprobeRemaining -= bytes;
@@ -54,9 +90,9 @@ struct HandoffCursor {
             reprobeRemaining = reprobeInterval;
             const int here = sample();
             ++localityReprobeAttempts;
+            recordEvent(HandoffEventKind::ReprobeAttempt, here, 0);
             if (here < 0) {
-                ++localityReprobeFailures;
-                localityCoolingDown = false;
+                failReprobe(here, true);
                 preferred = -1;
                 return false;
             }
@@ -65,6 +101,9 @@ struct HandoffCursor {
                 localityCoolingDown = false;
                 localityStopped = false;
                 misses = 0;
+                localityReprobeConsecutiveFailures = 0;
+                reprobeRemaining = reprobeInterval;
+                recordEvent(HandoffEventKind::ReprobeSuccess, here, reprobeInterval);
                 return false;
             }
             ++localityMissSamples;
@@ -83,8 +122,12 @@ struct HandoffCursor {
         const int here = sample();
         if (here < 0) {
             if (localityReprobeInFlight) {
-                ++localityReprobeFailures;
                 localityReprobeInFlight = false;
+                failReprobe(here, true);
+            } else if (reprobeInterval) {
+                localityReprobeDisabled = true;
+                localityCoolingDown = false;
+                recordEvent(HandoffEventKind::ReprobeDisabled, here, 0);
             }
             preferred = -1;
             return false;
@@ -95,15 +138,13 @@ struct HandoffCursor {
                 ++localityReprobeSuccesses;
                 localityStopped = false;
                 misses = 0;
+                localityReprobeConsecutiveFailures = 0;
+                reprobeRemaining = reprobeInterval;
+                recordEvent(HandoffEventKind::ReprobeSuccess, here, reprobeInterval);
                 return false;
             }
-            ++localityReprobeFailures;
             ++localityMissSamples;
-            localityStopped = true;
-            localityCoolingDown = true;
-            ++localityStopEvents;
-            reprobeRemaining = reprobeInterval;
-            misses = 0;
+            failReprobe(here, false);
             return false;
         }
         if (here == preferred) {
@@ -113,14 +154,58 @@ struct HandoffCursor {
         ++localityMissSamples;
         if (++misses >= maxMisses) {
             localityStopped = true;
-            localityCoolingDown = reprobeInterval != 0;
+            localityCoolingDown = reprobeInterval != 0 && !localityReprobeDisabled;
             ++localityStopEvents;
             reprobeRemaining = reprobeInterval;
+            recordEvent(HandoffEventKind::LocalityStop, here, reprobeRemaining);
             return false;
         }
         ++yields;
         yielded = true;
         return true;
+    }
+
+ private:
+    void recordEvent(HandoffEventKind kind, int node, std::uint64_t nextProbeBytes) noexcept {
+        if (!reprobeInterval) return;
+        if (events.size() >= maxTraceEvents) {
+            ++eventsDropped;
+            return;
+        }
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+            Clock::now() - traceStart).count();
+        try {
+            events.push_back({bytesObserved, elapsed > 0 ? static_cast<std::uint64_t>(elapsed) : 0,
+                              node, localityReprobeConsecutiveFailures, nextProbeBytes, kind});
+        } catch (...) {
+            ++eventsDropped;
+        }
+    }
+
+    void failReprobe(int node, bool unknownTopology) noexcept {
+        ++localityReprobeFailures;
+        ++localityReprobeConsecutiveFailures;
+        ++localityStopEvents;
+        localityStopped = true;
+        misses = 0;
+        const bool disable = unknownTopology ||
+            localityReprobeConsecutiveFailures >= maxConsecutiveReprobeFailures;
+        if (disable) {
+            localityReprobeDisabled = true;
+            localityCoolingDown = false;
+            reprobeRemaining = 0;
+        } else {
+            const auto shift = localityReprobeConsecutiveFailures > 2
+                ? 2U : localityReprobeConsecutiveFailures;
+            const auto factor = std::uint64_t{1} << shift;
+            reprobeRemaining = reprobeInterval >
+                    std::numeric_limits<std::uint64_t>::max() / factor
+                ? std::numeric_limits<std::uint64_t>::max() : reprobeInterval * factor;
+            localityCoolingDown = true;
+        }
+        recordEvent(HandoffEventKind::ReprobeFailure, node, reprobeRemaining);
+        recordEvent(HandoffEventKind::LocalityStop, node, reprobeRemaining);
+        if (disable) recordEvent(HandoffEventKind::ReprobeDisabled, node, 0);
     }
 };
 

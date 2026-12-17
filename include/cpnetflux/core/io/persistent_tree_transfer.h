@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cpnetflux/config/tmpfs_receive_mode.h"
+#include "cpnetflux/core/io/receive_handoff.h"
 
 #include <functional>
 #include <span>
@@ -139,6 +140,10 @@ struct PersistentFileTiming {
     unsigned receiveHandoffLocalityReprobeAttempts = 0;
     unsigned receiveHandoffLocalityReprobeSuccesses = 0;
     unsigned receiveHandoffLocalityReprobeFailures = 0;
+    unsigned receiveHandoffLocalityReprobeConsecutiveFailures = 0;
+    unsigned receiveHandoffLocalityReprobeEventsDropped = 0;
+    bool receiveHandoffLocalityReprobeDisabled = false;
+    std::vector<receive_locality::HandoffEvent> receiveHandoffLocalityEvents;
     bool receiveHandoffLocalityStopped = false;
     bool receiveHandoffLocalityCoolingDown = false;
     int receivePreferredNode = -1;
