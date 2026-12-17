@@ -78,3 +78,40 @@
 - 综合报告路径：`/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/reprobe-results.md`
 - 报告 SHA-256：`eac0c9316f62f47ce8af31bbb746537f9c3afde8a0cb5d923157d0f8accec1a6`
 - runner SHA-256：`796c4e83cdc4b77acbb3026b5dbcb96aee57d2e7a1808155f50cc06b0051381b`
+
+## 后续阶段范围（2026-12-17）
+
+### 任务范围
+
+给默认关闭的 locality 重探测增加有限重试和指数退避。初始冷却沿用实验配置的 64 MiB 或 256 MiB。每次连续失败后，下次冷却距离加倍，最多尝试三次连续失败，之后本 range 停止重探测。成功恢复后清零失败计数并恢复初始距离。未知执行节点直接停用重探测，避免基于不完整拓扑反复切换。
+
+为每个接收 range 记录 locality stop、重探测尝试、成功、失败和停用事件。事件带已处理字节偏移、range 内经过时间、采样节点、连续失败数和下一次探测距离。记录只在显式启用实验重探测时产生，设定上限并统计丢弃事件数。逐 range 的已有 wall time 与这些事件合并分析。
+
+实现后以随机交错顺序比较 off、64 MiB、256 MiB 三种设置。单次仍为正向 16 GiB V3 TCP 单文件传输，完成独立 SHA-256 校验。先跑小批确认事件和回退语义，再扩展配对数量。默认策略保持关闭。
+
+### 非目标
+
+- 不改变默认 handoff 或 TCP 配置。
+- 不调整网卡、系统网络、NUMA 绑核、内核参数或文件系统设置。
+- 不把诊断采样期间的成绩作为无采样吞吐结果。
+- 不凭一个大文件 A/B 批次推断一般链路 readiness。
+
+### 验收标准
+
+- 无重探测时现有游标行为保持不变。
+- 重探测最多连续失败三次，间距按初始距离的 1、2、4 倍增长，第三次失败后本 range 不再探测。
+- 成功后恢复初始间距和失败计数。
+- range 事件按偏移和经过时间排序，未知拓扑、事件上限和 JSON 输出都有确定性测试。
+- R1/R2 固定相同提交和构建配置，相关构建与 CTest 通过，build-info 和二进制 SHA 核对一致。
+- A/B 顺序随机交错，记录每个 range 的 wall time、事件序列、CPU、minor faults、NUMA 执行字节、网络计数、重传和独立 SHA-256。
+
+### 受影响文件
+
+- include/cpnetflux/core/io/receive_handoff.h
+- include/cpnetflux/core/io/persistent_tree_transfer.h
+- src/core/io/persistent_tree_transfer.cpp
+- tests/unit/mapped_file_window_test.cpp
+- tools/perf/CPNetFlux 接收 locality runner
+- docs/tasks/2026-12-18-receive-locality-reprobe.md
+EOF
+cd /home/Su/projects/CPNetFlux && git add docs/tasks/2026-12-18-receive-locality-reprobe.md && git commit -m "Define bounded receive locality reprobe phase" && git push origin HEAD && git ls-remote origin refs/heads/codex/V3-GRIDFTP-OPTIMIZED-RERUN-01
