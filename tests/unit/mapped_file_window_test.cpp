@@ -540,6 +540,13 @@ TEST(ReceiveLocality, ParsesOnlySupportedExperimentalHandoffIntervals) {
     EXPECT_FALSE(parseExperimentalHandoffIntervalMiB("8"));
     EXPECT_FALSE(parseExperimentalHandoffIntervalMiB("16x"));
     EXPECT_FALSE(parseExperimentalHandoffIntervalMiB("4294967296"));
+    using cpnetflux::config::parseExperimentalHandoffReprobeMiB;
+    EXPECT_EQ(parseExperimentalHandoffReprobeMiB("64"), 64ULL << 20);
+    EXPECT_EQ(parseExperimentalHandoffReprobeMiB("256"), 256ULL << 20);
+    EXPECT_FALSE(parseExperimentalHandoffReprobeMiB(""));
+    EXPECT_FALSE(parseExperimentalHandoffReprobeMiB("16"));
+    EXPECT_FALSE(parseExperimentalHandoffReprobeMiB("65"));
+    EXPECT_FALSE(parseExperimentalHandoffReprobeMiB("64x"));
 }
 
 TEST(ReceiveLocality, HandoffCursorUsesConfiguredFrameCheckInterval) {
@@ -556,6 +563,8 @@ TEST(ReceiveLocality, HandoffCursorUsesConfiguredFrameCheckInterval) {
     EXPECT_EQ(cursor.remaining, interval);
     HandoffCursor defaults;
     EXPECT_EQ(defaults.interval, 4ULL << 20);
+    EXPECT_EQ(defaults.reprobeInterval, 0U);
+    EXPECT_THROW(HandoffCursor(64ULL << 20, 16ULL << 20), std::invalid_argument);
 }
 
 TEST(ReceiveLocality, HandoffOnlyAtFrameBoundariesAndStopsAfterMisses) {
@@ -581,6 +590,47 @@ TEST(ReceiveLocality, HandoffOnlyAtFrameBoundariesAndStopsAfterMisses) {
     EXPECT_FALSE(unknown.afterFrame(c.interval, [] { return -1; }));
     EXPECT_FALSE(unknown.afterFrame(c.interval, away));
     EXPECT_EQ(calls, 4U);
+}
+
+TEST(ReceiveLocality, HandoffReprobeRetriesAfterCooldownAndRecoversOnPreferredNode) {
+    using namespace cpnetflux::core::io::receive_locality;
+    HandoffCursor c(4ULL << 20, 64ULL << 20);
+    c.preferred = 0;
+    auto away = [] { return 1; };
+    for (unsigned i = 0; i < HandoffCursor::maxMisses; ++i)
+        EXPECT_EQ(c.afterFrame(c.interval, away), i + 1 < HandoffCursor::maxMisses);
+    EXPECT_TRUE(c.localityStopped);
+    EXPECT_TRUE(c.localityCoolingDown);
+    EXPECT_EQ(c.localityStopEvents, 1U);
+    for (unsigned i = 1; i < 16; ++i) EXPECT_FALSE(c.afterFrame(c.interval, away));
+    EXPECT_FALSE(c.afterFrame(c.interval, [] { return 0; }));
+    EXPECT_EQ(c.localityReprobeAttempts, 1U);
+    EXPECT_EQ(c.localityReprobeSuccesses, 1U);
+    EXPECT_EQ(c.localityReprobeFailures, 0U);
+    EXPECT_FALSE(c.localityCoolingDown);
+    EXPECT_TRUE(c.localityStopped);
+    for (unsigned i = 0; i < HandoffCursor::maxMisses; ++i)
+        c.afterFrame(c.interval, away);
+    EXPECT_EQ(c.localityStopEvents, 2U);
+    EXPECT_TRUE(c.localityCoolingDown);
+}
+
+TEST(ReceiveLocality, HandoffReprobeYieldsAndCountsFailedWorkerSelection) {
+    using namespace cpnetflux::core::io::receive_locality;
+    HandoffCursor c(4ULL << 20, 64ULL << 20);
+    c.preferred = 0;
+    auto away = [] { return 1; };
+    for (unsigned i = 0; i < HandoffCursor::maxMisses; ++i) c.afterFrame(c.interval, away);
+    for (unsigned i = 1; i < 16; ++i) EXPECT_FALSE(c.afterFrame(c.interval, away));
+    EXPECT_TRUE(c.afterFrame(c.interval, away));
+    EXPECT_EQ(c.localityReprobeAttempts, 1U);
+    EXPECT_TRUE(c.localityReprobeInFlight);
+    EXPECT_FALSE(c.afterFrame(c.interval, away));
+    EXPECT_EQ(c.localityReprobeSuccesses, 0U);
+    EXPECT_EQ(c.localityReprobeFailures, 1U);
+    EXPECT_EQ(c.localityMissSamples, 5U);
+    EXPECT_EQ(c.localityStopEvents, 2U);
+    EXPECT_TRUE(c.localityCoolingDown);
 }
 
 TEST(ReceiveLocality, HandoffResumesExclusivelyAndHonorsErrorsAndExpiry) {

@@ -18,22 +18,62 @@ namespace cpnetflux::core::io::receive_locality {
 struct HandoffCursor {
     static constexpr std::uint64_t defaultInterval = 4ULL << 20;
     static constexpr unsigned maxMisses = 3;
-    explicit HandoffCursor(std::uint64_t intervalBytes = defaultInterval)
-        : interval(intervalBytes), remaining(intervalBytes) {
+    explicit HandoffCursor(std::uint64_t intervalBytes = defaultInterval,
+                           std::uint64_t reprobeIntervalBytes = 0)
+        : interval(intervalBytes), remaining(intervalBytes),
+          reprobeInterval(reprobeIntervalBytes), reprobeRemaining(reprobeIntervalBytes) {
         if (!intervalBytes) throw std::invalid_argument("zero receive handoff interval");
+        if (reprobeIntervalBytes && reprobeIntervalBytes < intervalBytes)
+            throw std::invalid_argument("receive handoff re-probe interval is shorter than its sample interval");
     }
     int preferred = -1;
     const std::uint64_t interval;
     std::uint64_t remaining;
+    const std::uint64_t reprobeInterval;
+    std::uint64_t reprobeRemaining;
     unsigned misses = 0;
     unsigned localityMissSamples = 0;
+    unsigned localityStopEvents = 0;
+    unsigned localityReprobeAttempts = 0;
+    unsigned localityReprobeSuccesses = 0;
+    unsigned localityReprobeFailures = 0;
     unsigned yields = 0;
     bool yielded = false;
     bool localityStopped = false;
+    bool localityCoolingDown = false;
+    bool localityReprobeInFlight = false;
 
     template<class Sample>
     bool afterFrame(std::size_t bytes, Sample sample) noexcept {
-        if (preferred < 0 || localityStopped) return false;
+        if (preferred < 0 || (localityStopped && !reprobeInterval)) return false;
+        if (localityCoolingDown) {
+            if (bytes < reprobeRemaining) {
+                reprobeRemaining -= bytes;
+                return false;
+            }
+            reprobeRemaining = reprobeInterval;
+            const int here = sample();
+            ++localityReprobeAttempts;
+            if (here < 0) {
+                ++localityReprobeFailures;
+                localityCoolingDown = false;
+                preferred = -1;
+                return false;
+            }
+            if (here == preferred) {
+                ++localityReprobeSuccesses;
+                localityCoolingDown = false;
+                misses = 0;
+                return false;
+            }
+            ++localityMissSamples;
+            localityCoolingDown = false;
+            localityReprobeInFlight = true;
+            misses = 0;
+            ++yields;
+            yielded = true;
+            return true;
+        }
         if (bytes < remaining) {
             remaining -= bytes;
             return false;
@@ -41,7 +81,27 @@ struct HandoffCursor {
         remaining = interval;
         const int here = sample();
         if (here < 0) {
+            if (localityReprobeInFlight) {
+                ++localityReprobeFailures;
+                localityReprobeInFlight = false;
+            }
             preferred = -1;
+            return false;
+        }
+        if (localityReprobeInFlight) {
+            localityReprobeInFlight = false;
+            if (here == preferred) {
+                ++localityReprobeSuccesses;
+                misses = 0;
+                return false;
+            }
+            ++localityReprobeFailures;
+            ++localityMissSamples;
+            localityStopped = true;
+            localityCoolingDown = true;
+            ++localityStopEvents;
+            reprobeRemaining = reprobeInterval;
+            misses = 0;
             return false;
         }
         if (here == preferred) {
@@ -51,6 +111,9 @@ struct HandoffCursor {
         ++localityMissSamples;
         if (++misses >= maxMisses) {
             localityStopped = true;
+            localityCoolingDown = reprobeInterval != 0;
+            ++localityStopEvents;
+            reprobeRemaining = reprobeInterval;
             return false;
         }
         ++yields;

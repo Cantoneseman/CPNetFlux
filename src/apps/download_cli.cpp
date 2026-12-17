@@ -54,6 +54,17 @@ int cpnetflux::apps::download(int argc, char** argv, config::DownloadDefaults de
         }
         options.value().receiveHandoffIntervalBytes = *interval;
     }
+    const auto* rawReprobeInterval = std::getenv("CPNETFLUX_EXPERIMENTAL_HANDOFF_REPROBE_MIB");
+    if (rawReprobeInterval) {
+        const bool handoffSelected = options.value().automaticTcpDownload && !options.value().resume &&
+            (options.value().autoTmpfsHandoff || config::usesReceiveHandoff(mode));
+        const auto interval = cpnetflux::config::parseExperimentalHandoffReprobeMiB(rawReprobeInterval);
+        if (!handoffSelected || !interval) {
+            std::cerr << "CPNETFLUX_EXPERIMENTAL_HANDOFF_REPROBE_MIB must be 64 or 256 and requires an active TCP handoff download\n";
+            return 2;
+        }
+        options.value().receiveHandoffReprobeIntervalBytes = *interval;
+    }
     // As with experimental mapped downloads, allocation failure on a store
     // can raise SIGBUS. Keep this opt-in confined to the download process.
     if (options.value().experimentalMappedDownload || config::usesBufferedTmpfsCopy(mode)) {

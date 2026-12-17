@@ -19,6 +19,13 @@ namespace cpnetflux::config {
     return static_cast<std::uint64_t>(mib) << 20;
 }
 
+[[nodiscard]] inline std::optional<std::uint64_t> parseExperimentalHandoffReprobeMiB(
+    std::string_view value) noexcept {
+    if (value == "64") return std::uint64_t{64} << 20;
+    if (value == "256") return std::uint64_t{256} << 20;
+    return std::nullopt;
+}
+
 
 // Isolated CLI experiments. Off preserves automatic readv and its safe fallback.
 enum class TmpfsReceiveMode { Off, WorkerReadv, PoolReadv, HandoffReadv, HandoffCopy, InlineCopy, QueuedCopy, QueuedPwrite };

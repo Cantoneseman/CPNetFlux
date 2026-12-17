@@ -37,6 +37,7 @@ struct PersistentTransferPolicy {
     bool automaticTcpDownload = false;
     bool autoTmpfsHandoff = false; // Known single-file CLI transfer, no override.
     std::uint64_t receiveHandoffIntervalBytes = 4ULL << 20;
+    std::uint64_t receiveHandoffReprobeIntervalBytes = 0;
     config::TmpfsReceiveMode tmpfsMode = config::TmpfsReceiveMode::Off;
     bool experimentalMappedDownload = false;
     PersistentTransferLimits limits;
@@ -134,7 +135,12 @@ struct PersistentFileTiming {
     std::uint32_t receivePoolWorkers = 0;
     unsigned receiveHandoffs = 0;
     unsigned receiveHandoffLocalityMissSamples = 0;
+    unsigned receiveHandoffLocalityStopEvents = 0;
+    unsigned receiveHandoffLocalityReprobeAttempts = 0;
+    unsigned receiveHandoffLocalityReprobeSuccesses = 0;
+    unsigned receiveHandoffLocalityReprobeFailures = 0;
     bool receiveHandoffLocalityStopped = false;
+    bool receiveHandoffLocalityCoolingDown = false;
     int receivePreferredNode = -1;
     double receivePoolWaitSeconds = 0;
     bool tmpfsTimeOverflow = false;

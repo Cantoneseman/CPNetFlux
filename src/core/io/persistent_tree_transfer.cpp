@@ -3338,7 +3338,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         // Transfer exclusive ownership of the socket, incoming frame and
         // current V3 lease for exactly one range. The lane waits for FILE_END
         // or an error before touching the lease, flushing or reading again.
-        receive_locality::HandoffCursor cursor(context->policy.receiveHandoffIntervalBytes);
+        receive_locality::HandoffCursor cursor(
+            context->policy.receiveHandoffIntervalBytes,
+            context->policy.receiveHandoffReprobeIntervalBytes);
         auto receivePayload = [&]() -> Status {
             for (;;) {
                 if (diagnose && !bucket.bytes) {
@@ -3725,7 +3727,12 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                                             context->policy.limits.taskDeadline);
                     timing.receiveHandoffs = cursor.yields;
                     timing.receiveHandoffLocalityMissSamples = cursor.localityMissSamples;
+                    timing.receiveHandoffLocalityStopEvents = cursor.localityStopEvents;
+                    timing.receiveHandoffLocalityReprobeAttempts = cursor.localityReprobeAttempts;
+                    timing.receiveHandoffLocalityReprobeSuccesses = cursor.localityReprobeSuccesses;
+                    timing.receiveHandoffLocalityReprobeFailures = cursor.localityReprobeFailures;
                     timing.receiveHandoffLocalityStopped = cursor.localityStopped;
+                    timing.receiveHandoffLocalityCoolingDown = cursor.localityCoolingDown;
                     if (!result.isOk()) return result;
                 } else if (timing.tmpfsMode == TmpfsMode::PoolReadv) {
                     std::shared_ptr<ReadyIoExecutor> pool;
@@ -3932,7 +3939,12 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"lane_tid\":" << t.laneTid << ",\"producer_tid\":" << t.producerTid
             << ",\"receive_handoffs\":" << t.receiveHandoffs
             << ",\"receive_handoff_locality_miss_samples\":" << t.receiveHandoffLocalityMissSamples
+            << ",\"receive_handoff_locality_stop_events\":" << t.receiveHandoffLocalityStopEvents
+            << ",\"receive_handoff_locality_reprobe_attempts\":" << t.receiveHandoffLocalityReprobeAttempts
+            << ",\"receive_handoff_locality_reprobe_successes\":" << t.receiveHandoffLocalityReprobeSuccesses
+            << ",\"receive_handoff_locality_reprobe_failures\":" << t.receiveHandoffLocalityReprobeFailures
             << ",\"receive_handoff_locality_stopped\":" << (t.receiveHandoffLocalityStopped ? "true" : "false")
+            << ",\"receive_handoff_locality_cooling_down\":" << (t.receiveHandoffLocalityCoolingDown ? "true" : "false")
             << ",\"receive_preferred_node\":" << t.receivePreferredNode
             << ",\"receive_pool_workers\":" << t.receivePoolWorkers
             << ",\"receive_pool_wait_seconds\":" << t.receivePoolWaitSeconds
