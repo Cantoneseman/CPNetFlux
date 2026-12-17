@@ -287,3 +287,43 @@
 
 - 本任务记录 docs/tasks/2026-12-18-receive-locality-reprobe.md
 - 外部探针与结果目录 /home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/artifacts/large-folio-probe
+
+## tmpfs 大 folio 小映射实测（2026-12-18）
+
+- 探针实验输入为 CPNetFlux 源码 52d8b67b5fc231df786999356f40a6e0ecd4cd80。R1 随后仅增加了研究范围文档提交 f9e9f95c3f9a0d622547757dc1b6d5d472a377a6，没有改动探针涉及的源码。R2 仍停在源码提交 52d8b67。探针不链接 CPNetFlux 二进制。
+- 两端均为 Linux 7.0.0-44-generic。shmem_enabled 为 [never]，2 MiB enabled 为 [inherit]，全局 THP 为 [madvise]，既有 /dev/shm 挂载项为 rw,nosuid,nodev,inode64,usrquota。
+- 探针构建命令为 g++ -std=c++20 -O2 -Wall -Wextra -Werror large_folio_probe.cpp -o large_folio_probe。两端源文件 SHA-256 相同，为 896987a3001ef904e46f6de658f0b827f70daca8f57cc510fc454a5ce7d7ba6c，二进制 SHA-256 均为 91d96752613953902107451713490d6a17568f90bb24147076ec10e060582180。
+- 每端随机交错六轮，比较默认首次写、MADV_HUGEPAGE、单个种子页后 collapse、完整首次写后 collapse、空范围直接 collapse。每轮 5 个全新 2 MiB tmpfs inode，共 30 个有效样本。所有写入均完整读回校验，verified=1，全部临时对象清理成功。
+- 默认首次写入分别产生 512 或 514 次轻微缺页。MADV_HUGEPAGE 六次建议均返回成功，但仍是 512 次缺页、ShmemPmdMapped=0。空范围直接 collapse 六次均返回 EINVAL。先写一个 4 KiB 页后，MADV_COLLAPSE 在两端各 6/6 成功；VMA 的 ShmemPmdMapped 为 2,048 KiB，/proc/meminfo 的 ShmemHugePages 与 ShmemPmdMapped 在映射存活期间各增加 2,097,152 bytes（2,048 KiB）。完整首次写后再 collapse 也能形成映射，但 collapse 前的 512 次缺页仍已发生。
+- 计入种子写、collapse 与完整 2 MiB 覆盖后，R1 中位耗时从默认的 0.6319 ms 降到 0.2294 ms，六组配对中位变化为 -63.7%。R2 从 0.5797 ms 降到 0.2307 ms，配对中位变化为 -61.2%。两端 collapse-seed 条件总轻微缺页均为 1 次，collapse 后覆盖阶段为 0 次。该结果只适用于单线程 2 MiB tmpfs 探针，不是 CP 吞吐或网络对照结论。
+- /proc/vmstat 的 THP 事件计数是全系统口径，部分负对照期间有后台增量，因此不用于逐样本因果判断。大 folio 证据使用映射自身的 ShmemPmdMapped 和存活期间的 shmem 计数。
+- 首轮结果文件由于把 proc/meminfo 的 byte 值标成 KiB，保留为 r770-1-6-unlabeled-units.csv 和 r770-2-6-unlabeled-units.csv，不纳入统计。按正确单位重跑后的 R1 原始结果 SHA-256 为 2af1fc491e865ae1e279539430011788e8963e922e40bc9d64537690cd9b6086，R2 原始结果 SHA-256 为 ad4ac72d71504cdd81baf4803e9343b1168479e172d2704efe9b815ea2777784。文件分别位于两端 /home/Su/experiments/CPNetFlux/2026-12-17-receive-locality/artifacts/large-folio-probe/。
+- 决策是 MADV_HUGEPAGE 在当前普通 tmpfs 策略下不值得接入。单页种子加 MADV_COLLAPSE 进入下一项并行规模探针。它在 CP 接收模式中的收益、线程竞争和端到端成本尚未测量。
+
+### 下一阶段任务范围（8 路首次分配规模探针）
+
+#### 任务范围
+
+在 R1、R2 分别以同一 1 GiB O_TMPFILE tmpfs 单文件和 8 个固定不重叠写入 lane，比较普通首次写入与单页种子加 MADV_COLLAPSE。后者按 2、4、16、64 MiB 的批次处理，每个 2 MiB 子区间先触碰一页，再 collapse，随后用确定性数据完整覆盖该批次。六轮内随机交错条件。
+
+记录全阶段墙钟和 CPU、种子、collapse、覆盖的分项时间、轻微与主要缺页、shmem 大 folio映射量、故障 errno、整文件内容校验以及临时文件清理。批次成本与最后覆盖时间均计入总时间，固定单文件布局、8 路并行度和写入字节量。
+
+#### 非目标
+
+- 不改网络、CPU 亲和、NUMA、THP sysfs、内核参数、挂载和现有配置。
+- 不增加拷贝合并，不接入 CPNetFlux 运行时代码。
+- 不把本机 tmpfs 探针直接解释成网络吞吐。
+- 不把 seed 或 collapse 阶段移出总耗时。
+
+#### 验收标准
+
+- 同一探针源码在两端逐字节一致，记录 SHA-256、内核策略及运行命令。
+- 每端各条件至少六个随机交错样本，每个样本的整文件数据校验成功并清理目标。
+- 报告列出不同批次的全成本、faults 和大 folio映射比例。
+- 若任一端任一 collapse 批次出现数据错误、未计入准备成本或稳定退化，则先停下定位，不进入 CP 代码。
+- 若两端都有稳定净收益，再为 CPNetFlux 写默认关闭的实现范围和端到端验收计划。
+
+#### 受影响文件
+
+- 本任务记录 docs/tasks/2026-12-18-receive-locality-reprobe.md
+- 外部探针与结果目录 /home/Su/experiments/CPNetFlux/2026-12-18-large-folio-parallel
