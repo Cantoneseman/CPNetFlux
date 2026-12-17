@@ -32,7 +32,31 @@ class PagePreference {
     bool active_ = false;
 };
 
+enum PageGuardReason : std::uint32_t {
+    PageGuardPressureCpu = 1U << 0,
+    PageGuardPressureRegression = 1U << 1,
+    PageGuardReorderedCpu = 1U << 2,
+    PageGuardReorderedStarved = 1U << 3,
+};
+
+struct PageGuardDecision {
+    std::uint32_t reasonMask = 0, stopReasonMask = 0;
+    std::uint32_t slowWindows = 0, priorLimit = 0, currentLimit = 0;
+    bool stopped = false;
+};
+
+struct PageGuardWindow {
+    std::uint64_t receivedBytes = 0;
+    double receiveGbps = 0, cpuSecondsPerGiB = 0, waitSeconds = 0;
+    std::uint32_t reasonMask = 0, slowWindows = 0, priorLimit = 0, currentLimit = 0;
+    bool starved = false, pressure = false, reordered = false, stopped = false;
+};
+
 struct PagePreparationStats {
+    static constexpr std::size_t maxGuardWindows = 16;
+    std::vector<PageGuardWindow> guardWindows;
+    std::uint32_t guardWindowsDropped = 0, guardStopReasonMask = 0;
+    std::uint32_t guardStopAfterSlowWindows = 0, guardStopLimit = 0;
     std::uint64_t baselineBytes = 0, probeStarts = 0, probeWindows = 0;
     double baselineGbps = 0, probeGbps = 0;
     int preferredNode = -1;
@@ -52,14 +76,16 @@ class PageConcurrency {
  public:
     explicit PageConcurrency(unsigned fixed) : fixed_(fixed), limit_(fixed ? fixed : 4) {}
     unsigned limit() const noexcept { return limit_; }
-    void update(double bytesPerSecond, bool starved, bool pressure,
-                double cpuPerGiB = 0, bool reordered = false) noexcept;
+    PageGuardDecision update(double bytesPerSecond, bool starved, bool pressure,
+                             double cpuPerGiB = 0, bool reordered = false) noexcept;
     bool stopped() const noexcept { return stopped_; }
+    std::uint32_t stopReasonMask() const noexcept { return stopReasonMask_; }
  private:
     unsigned fixed_, limit_;
     unsigned previousLimit_ = 0;
     double previousRate_ = 0;
     unsigned hold_ = 0, slowWindows_ = 0;
+    std::uint32_t stopReasonMask_ = 0;
     bool stopped_ = false;
 };
 
@@ -107,7 +133,7 @@ class PageFile {
     PageConcurrency control_;
     unsigned active_ = 0;
     std::uint64_t received_ = 0;
-    double cpu_ = 0;
+    double cpu_ = 0, waitSeconds_ = 0;
     std::uint64_t reordered_ = 0;
     unsigned samples_ = 0, stalled_ = 0, pressure_ = 0;
     std::chrono::steady_clock::time_point since_;

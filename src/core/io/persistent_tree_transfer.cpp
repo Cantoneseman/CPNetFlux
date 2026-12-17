@@ -4056,7 +4056,29 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"cpu_seconds\":" << t.mappedWrite.pages.cpuSeconds
             << ",\"minor_faults\":" << t.mappedWrite.pages.minorFaults
             << ",\"major_faults\":" << t.mappedWrite.pages.majorFaults
-            << "},\"profile\":";
+            << ",\"guard_windows_dropped\":" << t.mappedWrite.pages.guardWindowsDropped
+            << ",\"guard_stop_reason_mask\":" << t.mappedWrite.pages.guardStopReasonMask
+            << ",\"guard_stop_after_slow_windows\":" << t.mappedWrite.pages.guardStopAfterSlowWindows
+            << ",\"guard_stop_limit\":" << t.mappedWrite.pages.guardStopLimit
+            << ",\"guard_windows\":[";
+        for (std::size_t guardIndex = 0;
+             guardIndex < t.mappedWrite.pages.guardWindows.size(); ++guardIndex) {
+            const auto& window = t.mappedWrite.pages.guardWindows[guardIndex];
+            if (guardIndex) out << ',';
+            out << "{\"received_bytes\":" << window.receivedBytes
+                << ",\"receive_gbps\":" << window.receiveGbps
+                << ",\"cpu_seconds_per_gib\":" << window.cpuSecondsPerGiB
+                << ",\"wait_seconds\":" << window.waitSeconds
+                << ",\"reason_mask\":" << window.reasonMask
+                << ",\"slow_windows\":" << window.slowWindows
+                << ",\"prior_limit\":" << window.priorLimit
+                << ",\"current_limit\":" << window.currentLimit
+                << ",\"starved\":" << (window.starved ? "true" : "false")
+                << ",\"pressure\":" << (window.pressure ? "true" : "false")
+                << ",\"reordered\":" << (window.reordered ? "true" : "false")
+                << ",\"stopped\":" << (window.stopped ? "true" : "false") << '}';
+        }
+        out << "]},\"profile\":";
         const auto& mappedProfile = t.mappedWrite.profile;
         if (!mappedProfile.enabled) out << "null";
         else out << "{\"schema\":\"cpnetflux_mapped_write_profile_v1\""

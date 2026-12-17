@@ -120,21 +120,32 @@ common::Result<unsigned> PageWorkers::parseLimit(std::string_view setting) {
     return common::Status::invalidArgument("CPNETFLUX_TMPFS_PREPARE must be off, adaptive, probe, local, local_adaptive, inline1..inline8 or 1..8");
 }
 
-void PageConcurrency::update(double rate, bool starved, bool pressure,
-                             double cpuPerGiB, bool reordered) noexcept {
-    if (fixed_ || stopped_ || rate <= 0) return;
-    // Two consecutive costly windows. Do not penalize a single cold start.
-    // Once stopped, no further probes on this inode, including new ranges.
+PageGuardDecision PageConcurrency::update(double rate, bool starved, bool pressure,
+                                                   double cpuPerGiB, bool reordered) noexcept {
+    PageGuardDecision decision{0, stopReasonMask_, slowWindows_, limit_, limit_, stopped_};
+    if (fixed_ || stopped_ || rate <= 0) return decision;
+    const auto priorLimit = limit_;
     const bool expensive = cpuPerGiB >= 0.75;
     const bool regressed = previousRate_ > 0 && rate < previousRate_ * 0.90;
-    if ((starved && pressure && (expensive || regressed)) ||
-        (reordered && (expensive || starved))) {
-        if (++slowWindows_ >= 2) {
+    std::uint32_t reason = 0;
+    if (starved && pressure && (expensive || regressed)) {
+        if (expensive) reason |= PageGuardPressureCpu;
+        if (regressed) reason |= PageGuardPressureRegression;
+    }
+    if (reordered && (expensive || starved)) {
+        if (expensive) reason |= PageGuardReorderedCpu;
+        if (starved) reason |= PageGuardReorderedStarved;
+    }
+    if (reason) {
+        ++slowWindows_;
+        stopReasonMask_ |= reason;
+        if (slowWindows_ >= 2) {
             stopped_ = true;
-            return;
+            return {reason, stopReasonMask_, slowWindows_, priorLimit, limit_, true};
         }
     } else {
         slowWindows_ = 0;
+        stopReasonMask_ = 0;
     }
     if (hold_) {
         --hold_;
@@ -153,6 +164,7 @@ void PageConcurrency::update(double rate, bool starved, bool pressure,
         --limit_;
     }
     previousRate_ = rate;
+    return {reason, stopReasonMask_, slowWindows_, priorLimit, limit_, stopped_};
 }
 
 void PageTrial::sample(std::uint64_t received, int node, double cpu, double seconds,
@@ -334,19 +346,44 @@ void PageWorkers::observeBatch(PageFile& file, std::uint64_t received, double wa
     ++file.samples_;
     file.stalled_ += waited >= 0.00005;
     file.pressure_ += low || backlog;
+    file.waitSeconds_ += waited;
     const auto old = file.control_.limit();
     if (file.received_ >= (128U << 20)) {
         const auto now = Clock::now();
         const auto seconds = std::chrono::duration<double>(now - file.since_).count();
-        if (seconds > 0)
-            file.control_.update(file.received_ / seconds, file.stalled_ * 4 >= file.samples_,
-                                file.pressure_ * 4 >= file.samples_,
-                                file.cpu_ * (1ULL << 30) / file.received_, file.reordered_ >= 32);
-        if (file.control_.stopped()) {
+        PageGuardDecision decision{0, file.control_.stopReasonMask(), 0, old, old,
+                                   file.control_.stopped()};
+        const bool starved = file.stalled_ * 4 >= file.samples_;
+        const bool pressure = file.pressure_ * 4 >= file.samples_;
+        const bool reordered = file.reordered_ >= 32;
+        const double cpuPerGiB = file.received_
+            ? file.cpu_ * (1ULL << 30) / file.received_ : 0;
+        if (seconds > 0) {
+            decision = file.control_.update(file.received_ / seconds, starved, pressure,
+                                            cpuPerGiB, reordered);
+        }
+        if (decision.reasonMask) {
+            PageGuardWindow event{file.received_, file.received_ * 8e-9 / seconds,
+                                  cpuPerGiB, file.waitSeconds_, decision.reasonMask,
+                                  decision.slowWindows, decision.priorLimit,
+                                  decision.currentLimit, starved, pressure, reordered,
+                                  decision.stopped};
+            if (stats.guardWindows.size() < PagePreparationStats::maxGuardWindows) {
+                try { stats.guardWindows.push_back(event); }
+                catch (...) { ++stats.guardWindowsDropped; }
+            } else {
+                ++stats.guardWindowsDropped;
+            }
+        }
+        if (decision.stopped) {
             file.bypass_.store(true, std::memory_order_release);
             ++stats.exits;
+            stats.guardStopReasonMask |= decision.stopReasonMask;
+            stats.guardStopAfterSlowWindows = decision.slowWindows;
+            stats.guardStopLimit = decision.currentLimit;
         }
         file.cpu_ = 0;
+        file.waitSeconds_ = 0;
         file.reordered_ = 0;
         file.received_ = 0;
         file.samples_ = file.stalled_ = file.pressure_ = 0;

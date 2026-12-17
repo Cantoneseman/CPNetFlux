@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <limits>
 #include <sstream>
+#include <utility>
 #include <vector>
 #include <unistd.h>
 
@@ -329,6 +330,64 @@ TEST(TmpfsPagePipeline, AdaptiveProbesRollbackAndStayBounded) {
     PageConcurrency fixed(2);
     for (int i = 0; i < 12; ++i) fixed.update(rate *= 1.1, true, true);
     EXPECT_EQ(fixed.limit(), 2U);
+}
+
+TEST(TmpfsPagePipeline, AdaptiveGuardReportsCausesWindowsAndConcurrencyChanges) {
+    using namespace cpnetflux::storage;
+    PageConcurrency pressureCpu(0);
+    const auto first = pressureCpu.update(100, true, true, 1.0, false);
+    EXPECT_EQ(first.reasonMask, PageGuardPressureCpu);
+    EXPECT_EQ(first.slowWindows, 1U);
+    EXPECT_EQ(first.priorLimit, 4U);
+    EXPECT_EQ(first.currentLimit, 5U);
+    EXPECT_FALSE(first.stopped);
+
+    const auto reset = pressureCpu.update(101, false, false, 0.2, false);
+    EXPECT_EQ(reset.reasonMask, 0U);
+    EXPECT_EQ(reset.slowWindows, 0U);
+    EXPECT_FALSE(reset.stopped);
+
+    PageConcurrency reorderedStarved(0);
+    reorderedStarved.update(100, false, false, 0.1, false);
+    const auto slow = reorderedStarved.update(80, true, false, 0.1, true);
+    EXPECT_EQ(slow.reasonMask, PageGuardReorderedStarved);
+    EXPECT_EQ(slow.slowWindows, 1U);
+    EXPECT_FALSE(slow.stopped);
+    const auto stop = reorderedStarved.update(81, true, false, 1.0, true);
+    EXPECT_EQ(stop.reasonMask, PageGuardReorderedCpu | PageGuardReorderedStarved);
+    EXPECT_EQ(stop.stopReasonMask, PageGuardReorderedCpu | PageGuardReorderedStarved);
+    EXPECT_EQ(stop.slowWindows, 2U);
+    EXPECT_TRUE(stop.stopped);
+
+    PageConcurrency regression(0);
+    regression.update(100, false, false, 0.1, false);
+    const auto regressed = regression.update(80, true, true, 0.1, false);
+    EXPECT_EQ(regressed.reasonMask, PageGuardPressureRegression);
+}
+
+TEST(TmpfsPagePipeline, ExportsGuardWindowTelemetryAsStructuredJson) {
+    using namespace cpnetflux::storage;
+    cpnetflux::core::io::PersistentFileTiming timing;
+    timing.mappedWrite.pages.guardWindows.push_back({
+        128ULL << 20, 42.0, 0.9, 0.08, PageGuardPressureCpu,
+        1, 4, 5, true, true, false, false});
+    timing.mappedWrite.pages.guardWindows.push_back({
+        128ULL << 20, 39.0, 1.1, 0.12, PageGuardReorderedStarved,
+        2, 5, 5, true, false, true, true});
+    timing.mappedWrite.pages.guardWindowsDropped = 2;
+    timing.mappedWrite.pages.guardStopReasonMask =
+        PageGuardPressureCpu | PageGuardReorderedStarved;
+    timing.mappedWrite.pages.guardStopAfterSlowWindows = 2;
+    timing.mappedWrite.pages.guardStopLimit = 5;
+    std::ostringstream json;
+    cpnetflux::core::io::appendPersistentFileTimings(
+        json, std::vector<cpnetflux::core::io::PersistentFileTiming>{std::move(timing)});
+    EXPECT_NE(json.str().find("\"guard_windows_dropped\":2"), std::string::npos);
+    EXPECT_NE(json.str().find("\"guard_stop_after_slow_windows\":2"), std::string::npos);
+    EXPECT_NE(json.str().find("\"reason_mask\":1"), std::string::npos);
+    EXPECT_NE(json.str().find("\"cpu_seconds_per_gib\":0.9"), std::string::npos);
+    EXPECT_NE(json.str().find("\"current_limit\":5"), std::string::npos);
+    EXPECT_NE(json.str().find("\"stopped\":true"), std::string::npos);
 }
 
 TEST(TmpfsPagePipeline, LookaheadNeverWritesDataOrCertifiesItAndDrainsBeforeUnmap) {
