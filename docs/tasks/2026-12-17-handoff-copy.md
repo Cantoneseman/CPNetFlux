@@ -37,3 +37,11 @@ Raw evidence will remain under /home/Su/experiments/CPNetFlux/2026-12-17-handoff
 The old binary rejected handoff_copy before implementation. The experiment now records handoff_copy_bytes separately from handoff_readv_bytes and buffered_tmpfs_bytes. Handoff copies yield only after successful mapped writes and frame certification. Page-preparation combinations are rejected. The default selector is unchanged.
 
 R1 built the affected executables and unit tests. The focused CTest selection passed 78/78, including automatic-download failure, recovery, content checks and the new mode. Logs are retained under the experiment evidence directory.
+
+## Local allocation control scope
+
+The ordinary handoff-copy comparison did not reproduce a stable gain. Add a standalone local 16 GiB mechanism probe under docs/experiments/2026-12-17-handoff-copy. Retain eight lanes, 256 KiB copies, the existing 24-candidate HandoffPool and 4 MiB observation interval. Compare first write to a sparse ordinary tmpfs file, overwrite with the same mapping, and overwrite after unmapping and remapping the resident file. Every pass changes all bytes and verifies the entire file by pread after timing.
+
+This diagnostic has no network, CRC, protocol or publication, maps each lane's complete range instead of runtime 64 MiB windows, and reuses allocated pages only in the explicitly warm controls. Its rates cannot be reported as CP throughput or a strict CP ceiling. File creation, mapping, pool startup and verification are recorded separately. No preallocation, memory-policy or system changes are permitted.
+
+Acceptance requires a small all-pass smoke with full content verification, strict compiler warnings, matching source/header/binary identities on both hosts before their local tests, three 16 GiB repetitions per host, complete cleanup and unchanged sampled network/mount state. Preserve all results including unfavorable ones. Affected files additionally include this task and the compact experiment source, runner, analysis, receipts and report. Raw payloads and executables remain outside Git.
