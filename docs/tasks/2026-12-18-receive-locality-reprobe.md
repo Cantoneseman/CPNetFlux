@@ -327,3 +327,46 @@
 
 - 本任务记录 docs/tasks/2026-12-18-receive-locality-reprobe.md
 - 外部探针与结果目录 /home/Su/experiments/CPNetFlux/2026-12-18-large-folio-parallel
+
+## 8 路 tmpfs 大 folio规模实测（2026-12-18）
+
+- 固定 CPNetFlux 源码输入提交 7bdf7ae269eade1ce0c6381ae98441a54af3c264。探针源文件 SHA-256 在两端均为 c11aa456e25308867a009c717531e2deb4c5fb4097e6634c052cac013f0ee495，二进制 SHA-256 均为 ba7f7652e9491d415c37ac27f9fdb8493e22d3e2481dd86ba969d21f3acb8442。
+- 构建命令为 g++ -std=c++20 -O2 -Wall -Wextra -Werror large_folio_parallel.cpp -o large_folio_parallel。测试单个 1 GiB O_TMPFILE、8 个固定不重叠写入 lane。比较普通首次写和 2、4、16、64 MiB collapse 批次。每个 collapse 批次先为每个 2 MiB 子区间触碰一页，再调用 MADV_COLLAPSE，随后完整覆盖数据。随机交错 6 轮，每端 30 次样本。
+- 两端 30/30 样本均通过完整数据验证和临时文件清理。所有 collapse 批次均零失败，整份 1 GiB 的 ShmemPmdMapped 为 1,048,576 KiB，ShmemHugePages 增量为 1,073,741,824 bytes。默认首次写的 VMA 没有 shmem PMD 映射。试验结束后两端 shmem 巨页计数回到零，/dev/shm 空间恢复到基线。
+- R1 各策略端到端本地写入中位耗时分别为默认 135.362 ms、2 MiB 批次 29.471 ms、4 MiB 35.055 ms、16 MiB 38.670 ms、64 MiB 40.782 ms。相对默认的配对中位变化分别为 -78.3%、-74.1%、-71.4%、-69.8%。轻微缺页从 262,152 降至 520。
+- R2 各策略端到端本地写入中位耗时分别为默认 147.401 ms、2 MiB 批次 80.384 ms、4 MiB 109.351 ms、16 MiB 133.906 ms、64 MiB 140.433 ms。配对中位变化分别为 -45.3%、-25.6%、-12.7%、-4.8%。默认组有一个 339.643 ms 样本，其余结论按随机配对中位数计算。轻微缺页从 262,152 降至 520。
+- 这是本机 tmpfs 写入探针，不是 TCP 传输结果。它在 8 路同 inode 写入下复现了大 folio带来的大幅缺页和页缓存路径下降。当前选用 2 MiB 作为内部 collapse 粒度，工作队列仍沿用项目 4 MiB 批次，每个任务内部处理两个大 folio。
+- 结果脚本位于两端 /home/Su/experiments/CPNetFlux/2026-12-18-large-folio-parallel/。R1 原始结果 SHA-256 为 b6623e7b10516bb07f97ecf38cdb23c8847ab1194df3baf3b7d84f42980b9ee3，R2 为 0cf4280f07d2e9fbd74bb516bd1888df899dfa3b7c39824b86368891eb97d7b9。
+
+### 下一阶段任务范围（CPNetFlux 默认关闭的大 folio接收试验）
+
+#### 任务范围
+
+在 V3 自动 TCP tmpfs 直收中新增默认关闭的 CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO=collapse2m 模式。每个 4 MiB 准备任务由现有 PageWorkers 异步执行。线程先在两个 2 MiB 文件区间各触碰一个种子页，再分别调用 MADV_COLLAPSE。正常 DATA 通过现有 readv 直接覆盖种子数据。准备成本、映射对齐、线程等待和任何回退都必须进入同一份阶段统计。
+
+实验模式只允许用于新建普通 tmpfs 目标、自动 V3 明文 TCP、CRC32C、直接接收和 2 MiB 对齐的范围。续传、TLS、原生 RDMA 和竞争的文件写入策略拒绝启用。页准备 worker 使用现有自动选择的目标内存节点策略，不绑 CPU、不改主机网络或内核设置。映射无法安全对齐或内核拒绝 collapse 时回到原始直接接收并记录旁路字节。
+
+#### 非目标
+
+- 不更改默认下载行为、handoff 间隔、TCP、网卡、sysctl、THP 全局策略或 /dev/shm 挂载。
+- 不让实验模式成为 V3 外的执行路径，不更改已认证数据、检查点、续传或最终发布语义。
+- 不把本地 tmpfs 探针性能等同为网络带宽提升。
+
+#### 验收标准
+
+- 默认未设置该变量时，相关文件传输路径与现有代码一致。
+- 单元测试覆盖 2 MiB 对齐、4 MiB 双区间 collapse、种子写入不被计为已认证数据、unsupported/ENOMEM 回退、range 尾部和映射关闭前排空。
+- R1 修改、提交并推送后，R2 快进到同一提交。双端相同 CMake 摘要、build-info、二进制 SHA 和相关 CTest 均通过。
+- 在 16 GiB 单文件、8 连接、8 路并行、CRC32C 和普通 /dev/shm 上，随机交错比较变量未设置与 collapse2m。正向和反向各至少 6 组，全量 SHA-256、网络快照、双端 TCP 重传、接收缓冲、设备计数和清理收据都要通过。
+- collapse 组若在两方向未能稳定降低端到端时间或接收端 CPU，保持默认关闭并停止调参。任何校验或回退差异立即停止样本。
+
+#### 受影响文件
+
+- include/cpnetflux/storage/tmpfs_receive_pipeline.h
+- src/storage/tmpfs_receive_pipeline.cpp
+- include/cpnetflux/storage/mapped_file_window.h
+- src/storage/mapped_file_window.cpp
+- src/core/io/persistent_tree_transfer.cpp
+- tests/unit/mapped_file_window_test.cpp
+- 接收端性能实验 runner
+- 本任务记录 docs/tasks/2026-12-18-receive-locality-reprobe.md
