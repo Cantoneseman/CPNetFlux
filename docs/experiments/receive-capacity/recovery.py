@@ -10,7 +10,7 @@ M=1<<20
 def digest(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f,'sha256').hexdigest()
-def run(build):
+def run(build,dispatch=False):
     assert __debug__ and len(os.sched_getaffinity(0))>=16 and shutil.disk_usage('/dev/shm').free>20*G
     with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='cpnetflux-capacity-resume-') as tmp:
         root=Path(tmp)
@@ -27,7 +27,7 @@ def run(build):
         control=str(free_port())
         server=sp.Popen([build/'cpnetflux-gridftp-server','--root',folder.parent,'--host','127.0.0.1',
             '--port',control,'--data-port-base',str(clamp_passive_data_port_base(free_port())),
-            '--access-policy','read-only'],env=env|{'CPNETFLUX_EXPERIMENTAL_TCP_TAIL':'taper'},
+            '--access-policy','read-only'],env=env|{'CPNETFLUX_EXPERIMENTAL_TCP_TAIL':'service' if dispatch else 'taper'},
             stdout=sp.DEVNULL,stderr=sp.DEVNULL,stdin=sp.DEVNULL)
         try:
             wait_for_control(int(control))
@@ -38,7 +38,8 @@ def run(build):
             command=[build/'cpnetflux','download','--host','127.0.0.1','--local-bind-address','127.0.0.1',
                 '--port',control,'--source-dir','src','--dest-dir',dst,'--phase-timing','on','--json-summary',summary]
             trace=(root/'fresh.log').open('w')
-            client=sp.Popen(command,env=env|{'CPNETFLUX_V3_PROTOCOL_TRACE':'1','CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO':'inline2m',
+            trial={'CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT':'1'} if dispatch else {}
+            client=sp.Popen(command,env=env|trial|{'CPNETFLUX_V3_PROTOCOL_TRACE':'1','CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO':'inline2m',
                 'CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME':'populate'},stdout=sp.DEVNULL,stderr=trace,stdin=sp.DEVNULL)
             try:
                 deadline=time.monotonic()+30
@@ -72,4 +73,6 @@ def run(build):
         finally:
             server.terminate()
             server.wait(timeout=10)
-if __name__=='__main__':run(Path(sys.argv[1]).resolve())
+if __name__=='__main__':
+    assert len(sys.argv)==2 or sys.argv[2:]==['dispatch']
+    run(Path(sys.argv[1]).resolve(),len(sys.argv)==3)

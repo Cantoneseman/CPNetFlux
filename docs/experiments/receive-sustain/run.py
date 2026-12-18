@@ -57,14 +57,16 @@ def ident(v):
     assert output('git','rev-parse','HEAD')==stamp.splitlines()[0]
     sp.run(['git','diff','--quiet','HEAD'],check=True)
     return stamp
-def service(v,port,layout=''):
+def service(v,port,layout='',measure_service=False):
     if v in servers:
         servers[v].terminate()
         servers[v].wait(5)
     server_env=env.copy()
     if layout=='fine':server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='8'
     if layout=='flat':server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='4'
-    if layout=='taper':server_env['CPNETFLUX_EXPERIMENTAL_TCP_TAIL']='taper'
+    if layout in ('taper','service'):
+        server_env['CPNETFLUX_EXPERIMENTAL_TCP_TAIL']=layout
+        if measure_service:server_env['CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE']='1'
 
     b=base/v/'bin'
     argv=[b/'cpnetflux-gridftp-server','--root',root/'src','--host',ip(H),'--port',str(port),
@@ -219,6 +221,11 @@ def run(k,label,src,alg,v,port):
     # Layout is selected only by the sender, independent of receiver trial.
     if alg.endswith(('flat','taper')):
         alg=alg.removesuffix('flat').removesuffix('taper') or 'both'
+    if alg.startswith('packed'):
+        opts['CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT']='1'
+        alg=alg.removeprefix('packed') or 'both'
+    if alg.startswith('smart'):
+        alg=alg.removeprefix('smart') or 'both'
     if alg in ('range','match','wait','retry','pressure','swait'):
         opts['CPNETFLUX_EXPERIMENTAL_RX_TRIAL']='wait' if alg=='swait' else alg
         alg='stripe' if alg=='swait' else 'both'
@@ -394,7 +401,7 @@ def control():
             k,repeats,series=group.split(':')
             algorithms=series.split(',')
             assert k=='double' and len(set(algorithms))==len(algorithms)
-            assert set(algorithms)<=set('auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper'.split())
+            assert set(algorithms)<=set('auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper packedtaper smarttaper packedsmarttaper packedstripetaper smartstripetaper packedsmartstripetaper'.split())
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
@@ -425,7 +432,9 @@ def control():
                         # Retain identical control and data ports.
                         layout=next((x for x in ('fine','flat','taper') if alg.endswith(x)),'')
                         if any(x.endswith(('fine','flat','taper')) for x in algorithms):
-                            call(src,service,v,ports[v],layout)
+                            dispatch='service' if 'smart' in alg else layout
+                            call(src,service,v,ports[v],dispatch,
+                                 dispatch=='service' and not out.name.startswith('rx-bare'))
                         for attempt in range(1200):
                             if not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established'):
                                 a0=stats()
@@ -446,7 +455,7 @@ def control():
                         time.sleep(.085)
                         b=both(finish)
                         assert not call(2,bacs_active) and not bacs_active()
-                        row={'sync':min(sync),'label':label,'src':src,'k':k,'i':rep,'alg':alg,'layout':layout,'bytes':total,'before':a,'after':b,'result':res}
+                        row={'sync':min(sync),'label':label,'src':src,'k':k,'i':rep,'alg':alg,'layout':layout,'service':('smart' in alg),'bytes':total,'before':a,'after':b,'result':res}
                         save(label,row)
                         if res['rc']:raise RuntimeError(res.get('failure','client failed'))
                         cp=res['report']

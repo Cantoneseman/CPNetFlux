@@ -280,6 +280,22 @@ std::string buildManifestBody(const DownloadManifest& manifest,
     output << "updated_at_unix_ns=" << manifest.updatedAtUnixNanos << '\n';
     output << "state=" << manifestStateName(manifest.state) << '\n';
     output << "completed_ranges=" << serializeRanges(ranges) << '\n';
+    if (cache && cache->packed()) {
+        OptionalManifestTimer formatting(stats ? &stats->recordFormatSeconds : nullptr);
+        output << "verified_chunks=";
+        auto body = output.str();
+        if (body.max_size() - body.size() >= 64 &&
+            records.size() <= (body.max_size() - body.size() - 64) / 48)
+            body.reserve(body.size() + records.size() * 48 + 64);
+        bool first = true;
+        for (const auto& record : records) {
+            if (!first) body.push_back(',');
+            first = false;
+            cache->append(body, record);
+        }
+        body.push_back('\n');
+        return body;
+    }
     if (cache) {
         OptionalManifestTimer formatting(stats ? &stats->recordFormatSeconds : nullptr);
         std::string encoded;
@@ -332,6 +348,32 @@ std::string downloadTempPathForOutput(const std::string& outputPath,
 }
 
 void DownloadManifestRecordCache::append(std::string& output, const ChunkChecksumRecord& record) {
+    if (packed_) {
+        constexpr std::size_t capacity = 16384;
+        const auto index = record.offset >> 20;
+        if (index >= capacity) {
+            detail::appendOrderedRecord(output, record);
+            return;
+        }
+        if (slots_.empty()) slots_.resize(capacity);
+        auto& slot = slots_[index];
+        const auto& prior = slot.record;
+        if (slot.size && prior.chunkId == record.chunkId && prior.offset == record.offset &&
+            prior.length == record.length && prior.checksum.algorithm == record.checksum.algorithm &&
+            prior.checksum.value == record.checksum.value) {
+            output.append(slot.text, slot.size);
+            return;
+        }
+        const auto start = output.size();
+        detail::appendOrderedRecord(output, record);
+        const auto length = output.size() - start;
+        if (length <= sizeof(slot.text)) {
+            slot.record = record;
+            std::memcpy(slot.text, output.data() + start, length);
+            slot.size = static_cast<unsigned char>(length);
+        }
+        return;
+    }
     if (record.chunkId >= kMaxEntries) {
         detail::appendOrderedRecord(output, record);
         return;
@@ -371,11 +413,15 @@ common::Result<std::string> serializeDownloadManifest(const DownloadManifest& ma
     if (!completed.isOk()) {
         return completed.status();
     }
-    const std::string body = buildManifestBody(manifest, completed.value().ranges(), records.records(), stats, cache);
+    std::string body = buildManifestBody(manifest, completed.value().ranges(), records.records(), stats, cache);
     OptionalManifestTimer bodyCrc(stats ? &stats->bodyCrcSeconds : nullptr);
     const std::uint32_t bodyChecksum =
         checksum::crc32c(reinterpret_cast<const std::uint8_t*>(body.data()), body.size());
     bodyCrc.stop();
+    if (cache && cache->packed()) {
+        body.append("manifest_body_crc32c=").append(hex32(bodyChecksum)).push_back('\n');
+        return body;
+    }
     return body + "manifest_body_crc32c=" + hex32(bodyChecksum) + '\n';
 }
 

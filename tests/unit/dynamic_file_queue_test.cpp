@@ -1412,3 +1412,61 @@ TEST(DynamicFileQueueTest, TaperedRangesKeepIdentitiesAndDrainOnAvailableLanes) 
     ASSERT_TRUE(odd.isOk());
     EXPECT_EQ(odd.value().size(),16u);
 }
+
+TEST(DynamicFileQueueTest, ServiceTimeCanOnlyReorderUnclaimedTaperedWork) {
+    for (bool adaptive : {false, true}) {
+        auto f = tasks(1);
+        f[0].totalSize = 16ULL << 30;
+        f[0].chunkSize = 1U << 20;
+        auto ranges = expandPersistentFileRanges(f, 8, 2, true);
+        ASSERT_TRUE(ranges.isOk());
+        DynamicFileQueue q(ranges.value(), 8, 2, 32);
+        if (adaptive) ASSERT_TRUE(q.enableServiceAwareTail().isOk());
+        const auto start = WorkClock::now();
+        std::vector<WorkLease> first;
+        for (unsigned i = 0; i < 8; ++i) {
+            auto lease = q.claim(q.worker(i).value(), start);
+            ASSERT_TRUE(lease.isOk() && lease.value());
+            first.push_back(*lease.value());
+            ASSERT_TRUE(q.begin(first.back(), start).isOk());
+        }
+        EXPECT_FALSE(q.enableServiceAwareTail().isOk());
+        for (unsigned i = 0; i < 5; ++i) {
+            const auto end = start + std::chrono::milliseconds(i == 4 ? 1500 : 1000);
+            ASSERT_TRUE(q.awaitResult(first[i], end).isOk());
+            ASSERT_TRUE(q.commit(first[i], end).isOk());
+        }
+        auto next = q.claim(4);
+        ASSERT_TRUE(next.isOk() && next.value());
+        EXPECT_EQ(next.value()->file.rangeId, adaptive ? 17U : 9U);
+        std::vector<bool> seen(33);
+        auto finish = [&](const WorkLease& lease) {
+            auto id = lease.file.rangeId;
+            ASSERT_LT(id, seen.size());
+            ASSERT_NE(id, 0u);
+            ASSERT_FALSE(seen[id]);
+            seen[id] = true;
+            ASSERT_TRUE(samePersistentRangeIdentity(lease.file, ranges.value()[id-1]));
+            ASSERT_TRUE(q.begin(lease).isOk());
+            ASSERT_TRUE(q.awaitResult(lease).isOk());
+            ASSERT_TRUE(q.commit(lease).isOk());
+        };
+        finish(*next.value());
+        for (unsigned i = 0; i < 8; ++i) {
+            seen[i+1] = true;
+            if (i < 5) continue;
+            ASSERT_TRUE(q.awaitResult(first[i]).isOk());
+            ASSERT_TRUE(q.commit(first[i]).isOk());
+        }
+        while (true) {
+            auto work = q.claim(1);
+            ASSERT_TRUE(work.isOk());
+            if (!work.value()) break;
+            finish(*work.value());
+        }
+        EXPECT_EQ(std::count(seen.begin(), seen.end(), true), 32);
+        EXPECT_EQ(q.outstanding(), 0U);
+    }
+    DynamicFileQueue ordinary(tasks(32), 8, 2, 32);
+    EXPECT_FALSE(ordinary.enableServiceAwareTail().isOk());
+}

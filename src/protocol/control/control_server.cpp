@@ -1175,7 +1175,8 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
                 return common::Status::invalidArgument("CPNETFLUX_TCP_RANGES_PER_CHANNEL must be 2..16");
         }
         const char* tail = std::getenv("CPNETFLUX_EXPERIMENTAL_TCP_TAIL");
-        const bool tapered = tail && std::string_view(tail) == "taper" && !managedGrant &&
+        const bool serviceAware = tail && std::string_view(tail) == "service";
+        const bool tapered = tail && (std::string_view(tail) == "taper" || serviceAware) && !managedGrant &&
             !resume && !compressionCodecs && dataBytes == 262144 &&
             policyOptions.dataTransport == core::io::DataTransport::Tcp &&
             policyOptions.dataTlsMode == core::io::DataTlsMode::Off &&
@@ -1190,6 +1191,12 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
         if (interleave) core::io::interleaveDownloadRanges(expanded.value(), channels);
         created->queue = std::make_unique<core::io::DynamicFileQueue>(
             std::move(expanded.value()), channels, window, channels*window*2, interleave);
+        if (tapered && serviceAware && files.size() == 1 && channels == 8 && window == 2 &&
+            files.front().chunkSize == (1U << 20) && files.front().totalSize >= (8ULL << 30) &&
+            files.front().totalSize <= (16ULL << 30) && files.front().totalSize % (256ULL << 20) == 0) {
+            auto enabled = created->queue->enableServiceAwareTail();
+            if (!enabled.isOk()) return enabled;
+        }
     }
     created->batch = std::make_shared<core::io::PersistentDirectoryBatch>(
         created->total, channels, managedGrant.has_value());

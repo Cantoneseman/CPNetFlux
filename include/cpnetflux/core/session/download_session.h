@@ -72,7 +72,7 @@ class DownloadSession {
     [[nodiscard]] const std::string& manifestPath() const noexcept;
     void setManifestSaveStats(checkpoint::ManifestSaveStats* stats) noexcept { manifestSaveStats_ = stats; }
     void releaseRecordEncodingCache() { recordEncodingCache_.reset(); }
-    void enableRecordEncodingCache() { recordEncodingCache_.emplace(); }
+    void enableRecordEncodingCache(bool packed = false) { recordEncodingCache_.emplace(packed); }
     void setRecordStats(VerifiedChunkRecordStats* stats) noexcept { recordStats_ = stats; }
     void setPhaseStats(metrics::TransferPhaseStats* phaseStats) noexcept;
 

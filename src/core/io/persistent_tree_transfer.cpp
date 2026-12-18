@@ -636,7 +636,10 @@ class FileTransaction {
             id.chunkSize == (1U << 20) && encodingCache && std::string_view(encodingCache) == "1";
         if (download && id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
             (automaticCache || diagnosticCache)) {
-            std::get<session::DownloadSession>(session_).enableRecordEncodingCache();
+            const auto* trial = std::getenv("CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT");
+            const bool packed = trial && std::string_view(trial) == "1" && automaticCache &&
+                !resume && id.totalSize >= (8ULL << 30) && id.totalSize <= (16ULL << 30);
+            std::get<session::DownloadSession>(session_).enableRecordEncodingCache(packed);
         }
         ScopedManifestObservation observing(session_, observation, wholeObservation());
         temp_ = std::visit([](auto& s) { return s.manifest().tempPath; }, session_);

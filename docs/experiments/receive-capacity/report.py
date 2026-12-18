@@ -35,6 +35,11 @@ def rows(root):
                 assert all(x['offset']==sum(expected[:i])<<20 for i,x in enumerate(plan))
         assert not doc['result']['report']['buffered_tmpfs_bytes']
         arm=m.removesuffix(layout) or 'both'
+        packed=arm.startswith('packed')
+        assert env.get('CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT')==('1' if packed else None)
+        arm=arm.removeprefix('packed')
+        assert doc.get('service',False)==arm.startswith('smart')
+        arm=arm.removeprefix('smart') or 'both'
         expected=('wait' if arm=='swait' else arm) if arm in ('range','match','wait','swait','retry','pressure') else None
         assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TRIAL')==expected
         assert env.get('CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO')==(None if arm=='auto' else 'stripe2m' if arm in ('swait','stripe') else 'inline2m')
@@ -82,7 +87,7 @@ def merge(roots,out):
     for root in roots:
         data=list(rows(root))
         trials+=data
-        if root.name.startswith('rx-bare-next'):
+        if root.name.startswith(('rx-bare-next','rx-bare-dispatch')):
             expected=read(root/'groups.json')['groups'][0].split(':')[-1].split(',')
             assert len(data)==16
             for key in expected:
@@ -115,6 +120,10 @@ def merge(roots,out):
             g['pct_all']=100*g['rebytes_sum']/(16*len(b)*(1<<30))
             groups.append(g)
             base=['auto','stripe' if d==2 else 'both']
+            if 'dispatch' in a[0]['campaign']:
+                tail='stripetaper' if d==2 else 'taper'
+                base=[tail]
+                if m=='packedsmart'+tail:base.extend(['smart'+tail,'packed'+tail])
             if m=='match':base.append('range')
             if m=='matchtaper':base.extend(['match','stripetaper'])
             if m.endswith('taper'):base.extend([m[:-5]+'flat',m[:-5]or'both'])

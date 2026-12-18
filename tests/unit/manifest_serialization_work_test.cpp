@@ -215,3 +215,40 @@ TYPED_TEST(ManifestSerializationWorkTest, OverlapZeroLengthAndOverflowRemainReje
     EXPECT_FALSE(legacyBytes(manifest).isOk());
 }
 }  // namespace
+
+TEST(DownloadManifestEncodingCacheTest, PackedBoundariesRemainByteIdentical) {
+    checkpoint::DownloadManifest m;
+    m.transferId = "packed-check";
+    m.sourcePath = "/source";
+    m.targetPath = "/target";
+    m.tempPath = "/target.part";
+    m.totalSize = 17ULL << 30;
+    m.chunkSize = 1U << 20;
+    checkpoint::DownloadManifestRecordCache cache(true);
+    for (std::uint64_t i = 0; i < 16385; ++i) {
+        m.verifiedChunks.push_back({i, i << 20, m.chunkSize,
+            {checksum::ChecksumAlgorithm::Crc32c, static_cast<std::uint32_t>(i * 337)}});
+    }
+    auto check = [&] {
+        auto expected = legacyBytes(m);
+        auto actual = checkpoint::serializeDownloadManifest(m, nullptr, &cache);
+        ASSERT_TRUE(expected.isOk());
+        ASSERT_TRUE(actual.isOk());
+        EXPECT_EQ(expected.value(), actual.value());
+    };
+    check();
+    std::reverse(m.verifiedChunks.begin(), m.verifiedChunks.end());
+    check();
+    m.verifiedChunks[1].checksum.value ^= 0x11223344;
+    std::swap(m.verifiedChunks[2].chunkId, m.verifiedChunks[5].chunkId);
+    m.verifiedChunks[4].chunkId = UINT64_MAX;
+    m.verifiedChunks[6].length--;
+    m.verifiedChunks[8].checksum.algorithm = checksum::ChecksumAlgorithm::None;
+    m.verifiedChunks[9].offset++;
+    m.verifiedChunks[9].length--;
+    check();
+    m.verifiedChunks.erase(m.verifiedChunks.begin() + 7);
+    check();
+    m.verifiedChunks[1].offset = 0;
+    EXPECT_FALSE(checkpoint::serializeDownloadManifest(m, nullptr, &cache).isOk());
+}

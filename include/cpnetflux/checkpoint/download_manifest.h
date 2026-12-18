@@ -34,6 +34,9 @@ struct DownloadManifest {
 // Owned by a single checkpoint writer. Cache entries are only an encoding shortcut.
 class DownloadManifestRecordCache {
  public:
+    DownloadManifestRecordCache() = default;
+    explicit DownloadManifestRecordCache(bool packed) : packed_(packed) {}
+    bool packed() const noexcept { return packed_; }
     void append(std::string& output, const ChunkChecksumRecord& record);
 
  private:
@@ -43,6 +46,15 @@ class DownloadManifestRecordCache {
     };
     static constexpr std::size_t kMaxEntries = 8192;
     std::vector<Entry> entries_;
+    // Index by file position so the final offset-ordered scan is sequential.
+    // A slot is valid only when all input fields match, including the chunk ID.
+    struct PackedEntry {
+        ChunkChecksumRecord record{};
+        char text[56];
+        unsigned char size = 0;
+    };
+    bool packed_ = false;
+    std::vector<PackedEntry> slots_;
 };
 
 [[nodiscard]] std::string downloadManifestPathForOutput(const std::string& outputPath);

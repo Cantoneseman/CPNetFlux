@@ -36,6 +36,8 @@ class DynamicFileQueue {
     [[nodiscard]] common::Status setConnectionEpoch(ConnectionEpoch epoch);
     // Prevent future claims while existing leases remain valid for teardown/finalization.
     [[nodiscard]] common::Status stopClaims();
+    // Only a validated, fresh tapered download can enable this before first claim.
+    [[nodiscard]] common::Status enableServiceAwareTail();
     // Compatibility entry points are restricted to the original epoch. New executors retain handles.
     [[nodiscard]] common::Result<std::optional<DynamicFileLease>> claim(std::uint32_t channel);
     [[nodiscard]] common::Status markInFlight(std::uint32_t channel, const PersistentFileIdentity& file);
@@ -107,6 +109,13 @@ class DynamicFileQueue {
     bool leasesIssued_ = false;
     bool claimsStopped_ = false;
     bool workEverRequeued_ = false;
+    struct ServiceSample {
+        WorkClock::time_point started{};
+        std::uint64_t lease = 0;
+        double secondsPerByte = 0;
+    };
+    std::vector<ServiceSample> service_;
+    bool slowForTail(std::size_t worker) const;
     std::vector<WorkItem> files_;
     std::vector<std::optional<Ready>> ring_;
     // Reclaimed work is bounded by released active credits and is claimed before fresh ready work.

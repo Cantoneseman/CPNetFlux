@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <cstdio>
+#include <cstdlib>
 #include "cpnetflux/core/scheduler/work_item.h"
 #include "cpnetflux/core/scheduler/work_item_planner.h"
 #include "cpnetflux/core/scheduler/scheduler.h"
@@ -172,6 +174,34 @@ DynamicFileQueue::DynamicFileQueue(std::vector<WorkItem> files,
         fill();
     }
 }
+common::Status DynamicFileQueue::enableServiceAwareTail() {
+    std::lock_guard lock(mutex_);
+    if (!status_.isOk()) return status_;
+    if (leasesIssued_ || scheduler_ || staticChannelAffinity_ || rangeAffinity_ ||
+        workers_.size() != 8 || size_ != 32 || files_.size() != size_ || !service_.empty())
+        return mismatch();
+    // The constructor already checked partition identity and coverage.
+    for (std::size_t i = 0; i < size_; ++i) {
+        const auto& f = ring_[i]->item.file;
+        const auto unit = f.totalSize / 128;
+        if (f.attempt || f.rangeCount != size_ || f.rangeId != i + 1 || !unit ||
+            f.rangeLength != unit * (i < 8 ? 10 : i < 16 ? 4 : 1))
+            return mismatch();
+    }
+    service_.resize(workers_.size());
+    return common::Status::ok();
+}
+
+bool DynamicFileQueue::slowForTail(std::size_t worker) const {
+    const auto cost = service_[worker].secondsPerByte;
+    if (cost <= 0) return false;
+    // Require three distinct, substantially faster observations. With at
+    // most eight slots this is a bounded scan only at lease boundaries.
+    return std::count_if(service_.begin(), service_.end(), [cost](const ServiceSample& s) {
+        return s.secondsPerByte > 0 && cost > 1.15 * s.secondsPerByte;
+    }) >= 3;
+}
+
 common::Status DynamicFileQueue::attachScheduler(scheduler::GlobalScheduler* scheduler) {
     std::lock_guard lock(mutex_);
     if (!status_.isOk()) return status_;
@@ -466,6 +496,25 @@ common::Result<std::optional<WorkLease>> DynamicFileQueue::claim(const WorkerCon
                 }
                 if (!found && !fallback) return std::optional<WorkLease>{};
             }
+            if (!service_.empty() && !scheduler_ && !workEverRequeued_ &&
+                ring_[head_] && ring_[head_]->item.file.rangeId > 8 &&
+                ring_[head_]->item.file.rangeId <= 16 &&
+                slowForTail(owner.workerId)) {
+                // Take the first shorter ready range, never the final range
+                // early. Unissued medium work stays ahead of the small tail.
+                const auto length = ring_[head_]->item.file.rangeLength;
+                for (std::size_t i = 1; i + 1 < size_; ++i) {
+                    const auto slot = (head_ + i) % ring_.size();
+                    if (ring_[slot] && ring_[slot]->item.file.rangeLength < length) {
+                        if (std::getenv("CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE"))
+                            std::fprintf(stderr, "CPNETFLUX_TAIL lane=%u head=%llu selected=%llu\n",
+                                owner.workerId, static_cast<unsigned long long>(ring_[head_]->item.file.rangeId),
+                                static_cast<unsigned long long>(ring_[slot]->item.file.rangeId));
+                        selected = slot;
+                        break;
+                    }
+                }
+            }
             if (!ring_[selected]) return common::Status::runtimeError("dynamic ready ring is inconsistent");
             if (selected != head_) std::swap(ring_[selected], ring_[head_]);
             ready = std::move(*ring_[head_]);
@@ -628,6 +677,11 @@ common::Status DynamicFileQueue::begin(const WorkLease& lease, WorkClock::time_p
     auto& current = found.value()->lease;
     if (current.state != WorkLeaseState::Claimed || now >= current.deadline) return mismatch();
     current.state = WorkLeaseState::InFlight;
+    if (!service_.empty()) {
+        auto& s = service_[current.owner.workerId];
+        s.started = now;
+        s.lease = current.leaseId;
+    }
     return common::Status::ok();
 }
 common::Status DynamicFileQueue::startIo(const WorkLease& lease, std::uint64_t bytes,
@@ -684,6 +738,12 @@ common::Status DynamicFileQueue::commit(const WorkLease& lease, WorkClock::time_
         if (observed.isOk()) observed = schedulerEvent(current, "executor_complete");
         if (observed.isOk()) observed = schedulerFeedback();
         if (!observed.isOk()) { status_ = observed; changed_.notify_all(); return observed; }
+    }
+    if (!service_.empty() && !current.file.attempt && current.file.rangeId <= 8) {
+        auto& s = service_[current.owner.workerId];
+        if (s.lease == current.leaseId && now > s.started && current.file.rangeLength)
+            s.secondsPerByte = std::chrono::duration<double>(now - s.started).count() /
+                               current.file.rangeLength;
     }
     current.state = WorkLeaseState::Completed;
     --credits_[current.owner.workerId]; active_.erase(activeKey(lease.file));
