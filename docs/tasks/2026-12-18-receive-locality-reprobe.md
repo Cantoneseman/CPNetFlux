@@ -553,3 +553,14 @@ ctest --test-dir build -R 'TmpfsPagePipeline|ReceiveLocality|MappedFileWindow|Ma
 ~~~
 
 R1 结果为定向测试 17/17、相关 CTest 76/76 全部通过。该修复没有重跑 16 GiB 网络性能矩阵，后续基线应同时报告 manifest_flush_interval_chunks、range_checkpoint_batch_chunks_effective 和 manifest_save.attempts。
+
+### 修复提交与双端验收
+
+- 修复提交：fa38a42a4fa8d61b126751aa0d415ee5d46411e8，GitHub 分支回读一致。
+- R1、R2 均从该提交重新构建，源版本由 build-info.json 回读为同一 SHA。
+- 两端构建清单 SHA-256：2016ea0f0584b32e08153ebf46a0f948908eda094cfce17da125d3a0d9dc3fb3。
+- 两端 cpnetflux SHA-256：362201a7150bf3640974b3e1a9b9ea6b6690a9647bf8a5a63fe30b5ba18e397d。
+- 两端 cpnetflux-gridftp-server SHA-256：0fdd4881a94d9255dfd54c174aad366ea08f768d6b02784fd93a5313d2a4e7eb。
+- 两端 cpnetflux-tree-download-client SHA-256：d46d3f67815f588510c2b49535a1ccb9d3f8ee5f5639df01ab2e5a43b59e94ff。
+- 两端 build-info.json SHA-256：285940603127b31a155efd5f8ea91210e9f4ce69735681eef39eb48306572ca6。
+- R1 和 R2 的定向单元测试均为 17/17，相关 CTest 均为 76/76。默认网络性能矩阵尚未重跑。
