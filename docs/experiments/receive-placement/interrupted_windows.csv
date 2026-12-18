@@ -1,0 +1,3 @@
+tag,dst,control,candidate,zone,n,control_ms,candidate_ms,control_total_ms,candidate_total_ms,median_change,faster
+diag-place2,2,sync,ahead,before,279,59.06865700000008,58.868519000000006,17402.028459,16284.185332000001,-5.715200594006021,166
+diag-place2,2,sync,ahead,after,40,93.85805299999998,204.15376899999998,3762.118599,7997.753732,113.96431655979757,0
