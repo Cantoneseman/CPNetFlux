@@ -64,6 +64,9 @@ struct PagePreparationStats {
     std::uint64_t bypassBytes = 0, exits = 0, reordered = 0, inlineBatches = 0;
     std::uint64_t collapseAttempts = 0, collapsedBytes = 0;
     int collapseError = 0;
+    std::uint64_t frameAttempts = 0, frameBytes = 0, frameFailures = 0;
+    std::uint64_t firstRejectNs = 0;
+    unsigned queuePeak = 0;
     std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
     std::uint64_t minorFaults = 0, majorFaults = 0;
     std::uint64_t samples = 0, lowWindow = 0, backlog = 0, adjustments = 0;
@@ -123,7 +126,8 @@ struct PageBatch {
     std::size_t length = 0;
     int error = 0;
     int node = -1;
-    unsigned peak = 0;
+    unsigned peak = 0, queueDepth = 0;
+    std::uint64_t rejectNs = 0;
     bool preferred = false;
     double seconds = 0, cpuSeconds = 0;
     std::uint64_t minorFaults = 0, majorFaults = 0;
@@ -202,6 +206,7 @@ class PageWorkers {
         void* start;
         std::size_t length;
         std::promise<PageBatch> done;
+        unsigned queueDepth = 0;
     };
     void run(int preferredNode);
     void stop();

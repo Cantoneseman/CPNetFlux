@@ -121,6 +121,40 @@ def main():
                         # Old kernels may reject MADV_POPULATE_WRITE on this filesystem.
                         assert all(x["failures"] == x["batches"] == 1 for x in pages), pages
                 shutil.rmtree(dest)
+            # Use a known single file to select automatic handoff eligibility,
+            # and full 2 MiB multiples in each range for inline collapse.
+            single = source.parent / "single"
+            single.mkdir()
+            with (single / "aligned").open("wb") as output:
+                for i in range(256):
+                    output.write(bytes([i]) * 2**20)
+            experiment = trial.copy()
+            experiment[experiment.index("--source-dir") + 1] = single.name
+            fresh = {"CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME": "populate"}
+            for options in (fresh, fresh | {"CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO": "inline2m"}):
+                child = env | options | {"CPNETFLUX_TMPFS_WINDOWS": "1",
+                                         "CPNETFLUX_RECEIVER_CPU_PROFILE": "1"}
+                result = subprocess.run(experiment, env=child, capture_output=True, timeout=25)
+                assert result.returncode == 0, result.stderr
+                info = json.loads(summary.read_text())
+                for original in single.iterdir():
+                    assert file_sha256(original) == file_sha256(dest / original.name)
+                for t in info["file_timings"]:
+                    assert t["relative_path"] == "aligned"
+                    m = t["mapped_write"]
+                    p = m["page_preparation"]
+                    assert p.get("frame_attempts", 0) or p["collapsed_bytes"] == t["length"]
+                    assert p["collapsed_bytes"] + p["frame_bytes"] <= t["length"]
+                    assert sum(w["read_s"] for w in t["tmpfs_time"]) > 0
+                    assert t["tmpfs_origin_ns"] > 0
+                shutil.rmtree(dest)
+            for bad in ({"CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME": "bad"},
+                        fresh | {"CPNETFLUX_TMPFS_PREPARE": "adaptive"}):
+                result = subprocess.run(experiment, env=env | bad, capture_output=True, timeout=25)
+                assert result.returncode > 0
+                assert not (dest / "a").exists()
+                if dest.exists():
+                    shutil.rmtree(dest)
             key = "CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE"
             invalid = subprocess.run(trial, env=env | {key: "bad"}, capture_output=True, timeout=25)
             assert invalid.returncode == 2 and key.encode() in invalid.stderr

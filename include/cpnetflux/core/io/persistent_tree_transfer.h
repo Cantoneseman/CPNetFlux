@@ -131,6 +131,9 @@ struct TmpfsProgressWindow {
 struct TmpfsTimeBucket {
     static constexpr std::uint64_t intervalMs = 50;
     std::uint64_t tick = 0, node0 = 0, node1 = 0, other = 0;
+    double readSeconds = 0, crcSeconds = 0, spanSeconds = 0;
+    std::uint64_t minor = 0, collapsed = 0;
+    unsigned queuePeak = 0;
 };
 struct PersistentFileTiming {
     std::uint32_t receivePoolWorkers = 0;
@@ -149,6 +152,7 @@ struct PersistentFileTiming {
     int receivePreferredNode = -1;
     double receivePoolWaitSeconds = 0;
     bool tmpfsTimeOverflow = false;
+    std::uint64_t tmpfsOriginNs = 0;
     std::vector<TmpfsTimeBucket> tmpfsTime;
     int receiveWorkerTid = 0;
     double receiveWorkerCpuSeconds = 0;

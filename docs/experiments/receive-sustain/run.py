@@ -202,13 +202,18 @@ def run(k,label,src,alg,v,port):
           '--local-bind-address',ip(target),'--source-dir',k,'--dest-dir',str(root/label),
           '--json-summary',str(rep)]
     # Keep existing 50 ms frame counts, with deep profiling only for diagnostics.
-    argv+=['--phase-timing','on']
-    opts['CPNETFLUX_TMPFS_WINDOWS']='1'
+    if not out.name.startswith('rx-bare'):
+        argv+=['--phase-timing','on']
+        opts['CPNETFLUX_TMPFS_WINDOWS']='1'
     if out.name.startswith(('rx-diag','rx-perf')):
         opts['CPNETFLUX_RECEIVER_CPU_PROFILE']='1'
         opts['CPNETFLUX_RECEIVER_PAGE_FAULT_PROFILE']='1'
     if alg=='folio':
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='collapse2m'
+    if alg in ('inline','both'):
+        opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='inline2m'
+    if alg in ('frame','both'):
+        opts['CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME']='populate'
     if alg=='off':
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE']='off'
     profile=out.name.startswith('rx-perf')
@@ -342,7 +347,7 @@ def control():
         initialized=True
         call(2,init,tag)
         save('groups',{'direction':direction,'groups':groups})
-        save('randomization',{'seed':seed,'method':'random.Random(seed).shuffle per repetition'})
+        save('randomization',{'seed':seed,'method':'Williams for multiples of four treatments and repetitions, otherwise shuffled AB then BA'})
         lane_plan=call(2,auto_connections)
         assert lane_plan['connections']==8, ('automatic lane default',lane_plan)
         save('receiver-lanes',{'node':2,**lane_plan})
@@ -363,8 +368,8 @@ def control():
         for group in groups:
             k,repeats,series=group.split(':')
             algorithms=series.split(',')
-            assert k in ("one","large","multi","double","wide") and len(set(algorithms))==len(algorithms)
-            assert set(algorithms)<=set('auto folio off'.split())
+            assert k=='double' and len(set(algorithms))==len(algorithms)
+            assert set(algorithms)<=set('auto folio off inline both frame'.split())
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
@@ -372,7 +377,15 @@ def control():
                 total=sum(sizes[k])
                 for rep in range(int(repeats)):
                     order=algorithms.copy()
-                    if rep%2==0:
+                    if len(order)==4 and int(repeats)%4==0:
+                        # Williams design. Each treatment occupies each position
+                        # once and follows every other treatment exactly once.
+                        if rep%4==0:
+                            perm=order[:]
+                            rng.shuffle(perm)
+                        idx=((0,1,3,2),(2,3,1,0),(1,2,0,3),(3,0,2,1))[rep%4]
+                        order=[perm[j] for j in idx]
+                    elif rep%2==0:
                         rng.shuffle(order)
                         previous=order[:]
                     else:
@@ -420,17 +433,23 @@ def control():
                         assert all(len(b[h][1])==16 for h in (1,2))
                         row['swap_pages']=[b[h][0]['swapout']-a[h]['swapout'] for h in (1,2)]
                         assert all(b[h][0]['oom_kill']==a[h]['oom_kill'] for h in (1,2))
-                        if alg in ('auto','folio'):
+                        if alg!='off' and not out.name.startswith('rx-bare'):
+                            huge=alg in ('folio','inline','both')
                             pages=[t['mapped_write']['page_preparation'] for t in cp['file_timings']]
                             sums={key:sum(p[key] for p in pages) for key in ('collapse_attempts','collapsed_bytes','failures','bypass_bytes')}
                             row['folio_stats']=sums
-                            assert sums['collapsed_bytes']+sums['bypass_bytes']==(total if alg=='folio' else 0),(label,sums)
+                            assert sums['collapsed_bytes']+sums['bypass_bytes']==(total if huge else 0),(label,sums)
                             assert sums['collapse_attempts']==sums['collapsed_bytes']//(2*M)+sums['failures'],(label,sums)
                             assert all(p['collapse_errno'] in (0,11,12) and bool(p['collapse_errno'])==bool(p['failures']) for p in pages)
                             assert all(p['bytes']==p['collapsed_bytes'] and p['bytes']%(2*M)==0 for p in pages)
                             assert sum(t['mapped_write']['direct_received_bytes'] for t in cp['file_timings'])==total
+                            if alg in ('frame','both'):
+                                assert sum(p['frame_bytes']+p['collapsed_bytes'] for p in pages)==total
+                                assert not any(p['frame_failures'] for p in pages)
+                            if alg in ('inline','both'):
+                                assert all(p['inline_batches']==p['batches'] for p in pages)
                             assert cp['automatic_tmpfs_handoff_enabled']
-                            assert sums['collapse_attempts']>0 if alg=='folio' else sums['collapse_attempts']==0
+                            assert sums['collapse_attempts']>0 if huge else sums['collapse_attempts']==0
                             print('coverage',round(sums['collapsed_bytes']/total*100,2),'%',end=' ',flush=True)
                         if any(row["swap_pages"]): print("flag swap",row["swap_pages"],flush=True)
                         if alg in ('auto','off'):

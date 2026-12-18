@@ -49,6 +49,8 @@ class MappedFileWindow {
     void prepareAhead(std::shared_ptr<PageWorkers> workers, std::shared_ptr<PageFile> file,
                       std::uint64_t rangeEnd, int socket);
     void prepareInline(std::shared_ptr<PageFile> file, std::uint64_t rangeEnd);
+    // Applies only to a frame without a prepared large extent.
+    void enableFramePopulation() noexcept { populateFrame_ = true; }
     void recordDirectReceive(std::size_t bytes) {
         if (bypassed_ && directOffset_ >= readyEnd_) stats_.pages.bypassBytes += bytes;
         if (baseline_) stats_.pages.baselineBytes += bytes;
@@ -69,7 +71,8 @@ class MappedFileWindow {
     std::future<PageBatch> job_;
     std::uint64_t rangeEnd_ = 0, readyEnd_ = 0, submittedEnd_ = 0, received_ = 0;
     std::uint32_t previousOutOfOrder_ = UINT32_MAX;
-    bool bypassed_ = false, baseline_ = false;
+    bool bypassed_ = false, baseline_ = false, populateFrame_ = false;
+    void accountCollapse(const PageBatch& result);
     double batchCpu_ = 0;
     std::uint64_t directOffset_ = 0;
     int socket_ = -1;

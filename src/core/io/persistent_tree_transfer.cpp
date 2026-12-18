@@ -1145,7 +1145,8 @@ class RangeFileCoordinator {
                 std::getenv("CPNETFLUX_TMPFS_PREPARE") || directSetting)
                 return Status::invalidArgument("collapse2m needs fresh aligned automatic TCP ranges");
             pageLimit = storage::PageWorkers::kMaximum;
-            prefer = true;
+            inlinePages = std::string_view(folio) == "inline2m";
+            prefer = !inlinePages;
         }
         bool rangeScopedGuard = false;
         if (const auto* scope = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_GUARD_SCOPE")) {
@@ -1328,6 +1329,9 @@ class RangeFileCoordinator {
             const auto* requested = std::getenv("CPNETFLUX_MAPPED_WRITE_PROFILE");
             const bool profile = observation && requested && std::string_view(requested) == "1";
             slot.mapped = entry->transaction->mappedWindow(profile, diagnoseWindows);
+            if (entry->tmpfsDirect && !resume && plainTcpSocket >= 0 &&
+                std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME"))
+                slot.mapped->enableFramePopulation();
             if (entry->pageFile && !resume && plainTcpSocket >= 0 && id.chunkSize == (1U << 20) &&
                 id.rangeOffset % id.chunkSize == 0) {
                 const auto end = id.rangeOffset + id.rangeLength;
@@ -1426,7 +1430,8 @@ class RangeFileCoordinator {
     template <typename Reader>
     static common::Result<bool> receiveDirect(const std::shared_ptr<Entry>& entry,
         const PersistentFileIdentity& id, std::uint64_t offset, std::size_t logicalBytes,
-        Reader&& reader, RangeObservation* observation) {
+        Reader&& reader, RangeObservation* observation,
+        TmpfsTimeBucket* progress = nullptr) {
         if (!entry || !logicalBytes) return false;
         ObservedEntryLock lock(entry->mutex, observation);
         if (!entry->checkpointFailure.isOk()) return entry->checkpointFailure;
@@ -1476,6 +1481,11 @@ class RangeFileCoordinator {
         auto status = certifyRange(entry, lease, id, logicalBytes, received.value(), observation);
         if (!status.isOk()) return status;
         lease.mapped->recordDirectReceive(logicalBytes);
+        if (progress) {
+            const auto& pages = lease.mapped->stats().pages;
+            progress->collapsed = pages.collapsedBytes;
+            progress->queuePeak = pages.queuePeak;
+        }
         return true;
     }
     static std::pair<std::uint64_t, std::uint64_t> takeStats(
@@ -2871,8 +2881,15 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             (!prepare || std::string_view(prepare) == "off" ||
              std::string_view(prepare) == "handoff_adaptive");
     };
-    if (const auto* folio = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO")) {
-        if (std::string_view(folio) != "collapse2m" || mode != TmpfsMode::Off || resume ||
+    const auto* frameHint = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME");
+    const auto* large = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO");
+    if (frameHint && (std::string_view(frameHint) != "populate" || mode != TmpfsMode::Off || resume ||
+                  pagePreparation || !compatible() || !context->policy.autoTmpfsHandoff ||
+                  (large && std::string_view(large) != "inline2m")))
+        return Status::invalidArgument("frame population requires fresh automatic plain TCP with no competing policy");
+    if (large) {
+        if ((std::string_view(large) != "collapse2m" && std::string_view(large) != "inline2m") ||
+            mode != TmpfsMode::Off || resume ||
             pagePreparation || std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_GUARD_SCOPE") || !compatible())
             return Status::invalidArgument("collapse2m requires fresh automatic plain TCP without other write policies");
     }
@@ -3179,9 +3196,14 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             if (windows && std::string_view(windows) == "1") {
                 timing.tmpfsProgress.reserve((id.rangeLength + progressBytes - 1) / progressBytes);
                 timing.tmpfsTime.reserve(128);
+                if (receiverCpu.enabled)
+                    timing.tmpfsOriginNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        context->progressOrigin.time_since_epoch()).count();
             }
         }
-        auto recordProgress = [&](int node, std::uint64_t bytes) {
+        auto recordProgress = [&](int node, std::uint64_t bytes, double read = 0,
+                                  double crc = 0, double span = 0, std::uint64_t faults = 0,
+                                  const TmpfsTimeBucket* pages = nullptr) {
             if (!timing.tmpfsProgress.capacity()) return;
             // All lanes in this download share an epoch. Attribute the whole
             // completed frame to its finish tick, with no inter-lane lock.
@@ -3196,6 +3218,14 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             if (!timing.tmpfsTimeOverflow) {
                 auto& sample = series.back();
                 (node == 0 ? sample.node0 : node == 1 ? sample.node1 : sample.other) += bytes;
+                if (pages) {
+                    sample.readSeconds += read;
+                    sample.crcSeconds += crc;
+                    sample.spanSeconds += span;
+                    sample.minor += faults;
+                    sample.collapsed = pages->collapsed;
+                    sample.queuePeak = pages->queuePeak;
+                }
             }
             while (bytes) {
                 auto& trace = timing.tmpfsProgress;
@@ -3399,6 +3429,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 std::uint32_t directCrc = 0;
                 double directReadSeconds = secondsSince(payloadStarted);
                 double directChecksumSeconds = 0;
+                TmpfsTimeBucket progress;
+                double spanSeconds = 0;
+                rusage beforeSpan{};
                 const bool directEligible = (timing.receiverTmpfsDirect || directMmapReceive.value()) &&
                     rangeEntry && timing.receiverMappedPayload &&
                     timing.receiverInlinePayload && socket->transport() == DataTransport::Tcp &&
@@ -3421,9 +3454,13 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         }
                         directLeaseStarted = true;
                     }
+                    const bool detail = timing.tmpfsOriginNs != 0;
+                    const bool haveFaults = detail && ::getrusage(RUSAGE_THREAD, &beforeSpan) == 0;
+                    const auto spanStart = detail ? Clock::now() : Clock::time_point{};
                     auto direct = RangeFileCoordinator::receiveDirect(rangeEntry, id, receivedHeader.offset,
                         directLogicalBytes, [&](std::span<std::uint8_t> destination)
                             -> common::Result<checksum::ChecksumValue> {
+                            if (detail) spanSeconds = secondsSince(spanStart);
                             std::uint32_t expectedChecksum = 0;
                             const auto readStarted = Clock::now();
                             {
@@ -3462,7 +3499,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                             directCrc = verified.value().value;
                             directChecksumSeconds += secondsSince(checksumStarted);
                             return verified.value();
-                        }, observation);
+                        }, observation, detail ? &progress : nullptr);
+                    if (!haveFaults) beforeSpan.ru_minflt = -1;
                     Status directStatus = direct.isOk() ? Status::ok() : direct.status();
                     if (directLeaseStarted) {
                         OptionalThreadCpuTimer leaseCpu(
@@ -3486,7 +3524,12 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         if (node == 0) timing.directNode0 += directLogicalBytes;
                         else if (node == 1) timing.directNode1 += directLogicalBytes;
                         else timing.directNodeOther += directLogicalBytes;
-                        recordProgress(node, directLogicalBytes);
+                        rusage last{};
+                        const auto faults = timing.tmpfsOriginNs && beforeSpan.ru_minflt >= 0 &&
+                            ::getrusage(RUSAGE_THREAD, &last) == 0 && last.ru_minflt >= beforeSpan.ru_minflt
+                            ? last.ru_minflt - beforeSpan.ru_minflt : 0;
+                        recordProgress(node, directLogicalBytes, directReadSeconds, directChecksumSeconds,
+                                       spanSeconds, faults, timing.tmpfsOriginNs ? &progress : nullptr);
                     }
                     incoming.header = receivedHeader;
                     incoming.payload.clear();
@@ -4020,13 +4063,19 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"receive_worker_minor_faults\":" << t.receiveWorkerMinorFaults
             << ",\"receive_worker_major_faults\":" << t.receiveWorkerMajorFaults;
         if (!t.tmpfsProgress.empty()) {
+            if (t.tmpfsOriginNs) out << ",\"tmpfs_origin_ns\":" << t.tmpfsOriginNs;
             out << ",\"tmpfs_tick_ms\":" << TmpfsTimeBucket::intervalMs
                 << ",\"tmpfs_time_overflow\":" << (t.tmpfsTimeOverflow ? "true" : "false")
                 << ",\"tmpfs_time\":[";
             for (const auto& sample : t.tmpfsTime) {
                 if (&sample != &t.tmpfsTime.front()) out << ',';
                 out << "{\"tick\":" << sample.tick << ",\"node0\":" << sample.node0
-                    << ",\"node1\":" << sample.node1 << ",\"other\":" << sample.other << '}';
+                    << ",\"node1\":" << sample.node1 << ",\"other\":" << sample.other;
+                if (t.tmpfsOriginNs)
+                    out << ",\"read_s\":" << sample.readSeconds << ",\"crc_s\":" << sample.crcSeconds
+                        << ",\"span_s\":" << sample.spanSeconds << ",\"minor\":" << sample.minor
+                        << ",\"collapsed_total\":" << sample.collapsed << ",\"queue_peak_so_far\":" << sample.queuePeak;
+                out << '}';
             }
             out << "],\"tmpfs_progress\":[";
             bool comma = false;
@@ -4068,6 +4117,10 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"collapse_attempts\":" << t.mappedWrite.pages.collapseAttempts
             << ",\"collapsed_bytes\":" << t.mappedWrite.pages.collapsedBytes
             << ",\"collapse_errno\":" << t.mappedWrite.pages.collapseError
+            << ",\"first_reject_ns\":" << t.mappedWrite.pages.firstRejectNs
+            << ",\"frame_attempts\":" << t.mappedWrite.pages.frameAttempts
+            << ",\"frame_failures\":" << t.mappedWrite.pages.frameFailures
+            << ",\"frame_bytes\":" << t.mappedWrite.pages.frameBytes
             << ",\"failures\":" << t.mappedWrite.pages.failures
             << ",\"peak\":" << t.mappedWrite.pages.peak
             << ",\"inline_batches\":" << t.mappedWrite.pages.inlineBatches

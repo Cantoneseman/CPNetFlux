@@ -1051,3 +1051,53 @@ TEST(ReceiveLocality, HandoffCopyUsesTheSameOwnerWithABufferedSink) {
     EXPECT_FALSE(usesReceiveHandoff(TmpfsReceiveMode::InlineCopy));
     EXPECT_STREQ(tmpfsReceiveName(TmpfsReceiveMode::HandoffCopy), "tmpfs_handoff_copy");
 }
+
+TEST(TmpfsPagePipeline, InlineFolioStopsOnRejectionAndAccountsForTail) {
+    using namespace cpnetflux::storage;
+    constexpr auto end = 2 * kFolioBytes + 91;
+    WindowFile tmp;
+    ASSERT_TRUE(tmp.file.resize(end).isOk());
+    MappedFileWindow window(tmp.file.fd(), end);
+    auto file = std::make_shared<PageFile>(8, false, false, +[](void*, std::size_t) {
+        return EAGAIN;
+    });
+    window.prepareInline(file, end);
+    for (std::size_t i = 0; i < end;) {
+        const auto bytes = std::min<std::size_t>(256U << 10, end - i);
+        auto view = window.writableSpan(i, bytes);
+        ASSERT_TRUE(view.isOk());
+        EXPECT_EQ(window.stats().directReceivedBytes, i);
+        window.recordDirectReceive(bytes);
+        i += bytes;
+    }
+    EXPECT_TRUE(window.close().isOk());
+    EXPECT_TRUE(file->bypass());
+    EXPECT_EQ(window.stats().pages.collapseAttempts, 1U);
+    EXPECT_EQ(window.stats().pages.collapseError, EAGAIN);
+    EXPECT_EQ(window.stats().pages.bypassBytes, end);
+    EXPECT_EQ(window.stats().pages.bytes, 0U);
+}
+
+TEST(TmpfsPagePipeline, InlineFolioUsesOneExtentAcrossMappedWindows) {
+    using namespace cpnetflux::storage;
+    constexpr auto end = MappedFileWindow::kWindowBytes + kFolioBytes + 3;
+    WindowFile tmp;
+    ASSERT_TRUE(tmp.file.resize(end).isOk());
+    MappedFileWindow window(tmp.file.fd(), end);
+    auto file = std::make_shared<PageFile>(8, false, false, +[](void*, std::size_t n) {
+        EXPECT_EQ(n, kFolioBytes);
+        return 0;
+    });
+    window.prepareInline(file, end);
+    for (std::size_t i = 0; i < end;) {
+        const auto bytes = std::min<std::size_t>(256U << 10, end - i);
+        ASSERT_TRUE(window.writableSpan(i, bytes).isOk());
+        window.recordDirectReceive(bytes);
+        i += bytes;
+    }
+    ASSERT_TRUE(window.close().isOk());
+    EXPECT_EQ(window.stats().pages.collapseAttempts, 33U);
+    EXPECT_EQ(window.stats().pages.collapsedBytes, end - 3);
+    EXPECT_EQ(window.stats().pages.bypassBytes, 3U);
+    EXPECT_EQ(window.stats().unmapCalls, 2U);
+}

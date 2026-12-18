@@ -205,6 +205,20 @@ void MappedFileWindow::prepareInline(std::shared_ptr<PageFile> file, std::uint64
     rangeEnd_ = std::min(rangeEnd, fileSize_);
 }
 
+void MappedFileWindow::accountCollapse(const PageBatch& result) {
+    auto& pages = stats_.pages;
+    pages.queuePeak = std::max(pages.queuePeak, result.queueDepth);
+    if (result.rejectNs && !pages.firstRejectNs) pages.firstRejectNs = result.rejectNs;
+    pages.collapseAttempts += result.collapseAttempts;
+    pages.collapsedBytes += result.collapsedBytes;
+    pages.bytes += result.collapsedBytes;
+    pages.bypassBytes += result.length - result.collapsedBytes;
+    if (result.error) {
+        ++pages.failures;
+        if (!pages.collapseError) pages.collapseError = result.error;
+    }
+}
+
 int MappedFileWindow::drainPageJob(bool consume) {
     if (!job_.valid()) return 0;
     using namespace std::chrono;
@@ -221,14 +235,7 @@ int MappedFileWindow::drainPageJob(bool consume) {
     pages.peak = std::max(pages.peak, result.peak);
     ++pages.batches;
     if (pageFile_->largeFolio()) {
-        pages.collapseAttempts += result.collapseAttempts;
-        pages.collapsedBytes += result.collapsedBytes;
-        pages.bytes += result.collapsedBytes;
-        pages.bypassBytes += result.length - result.collapsedBytes;
-        if (result.error) {
-            ++pages.failures;
-            if (!pages.collapseError) pages.collapseError = result.error;
-        }
+        accountCollapse(result);
     } else {
         if (result.error) {
             ++pages.failures;
@@ -255,7 +262,17 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
         // Populate only this lane's bounded partition. Never touch bytes beyond
         // the range end. No temporary file or final assembly pass.
         auto& pages = stats_.pages;
-        const auto length = std::min<std::uint64_t>(end - offset, std::max<std::size_t>(1U << 20, count));
+        const bool folio = pageFile_->largeFolio();
+        // The owning receiver prepares exactly the next extent. Never retry
+        // a rejected inode or extend a partial tail past the range boundary.
+        if (folio && (pageFile_->bypass() || offset % kFolioBytes ||
+                      end - offset < kFolioBytes || count > kFolioBytes)) {
+            bypassed_ = true;
+            pageFile_.reset();
+            return common::Status::ok();
+        }
+        const auto length = folio ? kFolioBytes :
+            std::min<std::uint64_t>(end - offset, std::max<std::size_t>(1U << 20, count));
         double wait = 0;
         const auto batch = pageFile_->populateHere(static_cast<std::uint8_t*>(mapping_) + (offset - base_),
                                                    length, wait);
@@ -268,7 +285,18 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
         pages.minorFaults += batch.minorFaults;
         pages.majorFaults += batch.majorFaults;
         pages.peak = std::max(pages.peak, batch.peak);
-        if (batch.error) {
+        if (folio) {
+            accountCollapse(batch);
+            pages.node0 += batch.node == 0;
+            pages.node1 += batch.node == 1;
+            readyEnd_ = offset + length;
+            if (batch.error) {
+                // accountCollapse already charged this entire rejected
+                // extent as bypass. Count direct frames beyond it only.
+                bypassed_ = true;
+                pageFile_.reset();
+            }
+        } else if (batch.error) {
             ++pages.failures;
             if (batch.error != ENOTSUP && batch.error != EINVAL && batch.error != ENOSYS)
                 return common::Status::systemError("inline tmpfs page preparation", batch.error);
@@ -452,7 +480,23 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
         const auto prepared = prepare(offset, count);
         if (!prepared.isOk()) return prepared;
     }
-    return std::span<std::uint8_t>(static_cast<std::uint8_t*>(mapping_) + (offset - base_), count);
+    auto* begin = static_cast<std::uint8_t*>(mapping_) + (offset - base_);
+    if (populateFrame_ && count == requested && (!pageFile_ || offset >= readyEnd_)) {
+        // A failed hint must never imply a successful DATA read. The plain
+        // scatter read below remains responsible for every payload byte.
+        auto& pages = stats_.pages;
+        ++pages.frameAttempts;
+#if defined(__linux__) && defined(MADV_POPULATE_WRITE)
+        if (::madvise(begin, count, MADV_POPULATE_WRITE) == 0)
+            pages.frameBytes += count;
+        else
+#endif
+        {
+            ++pages.frameFailures;
+            populateFrame_ = false;
+        }
+    }
+    return std::span<std::uint8_t>(begin, count);
 }
 
 common::Status MappedFileWindow::write(std::uint64_t offset, std::span<const std::uint8_t> bytes) {

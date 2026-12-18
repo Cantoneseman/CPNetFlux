@@ -33,6 +33,8 @@ def audit(root):
         assert delta('tx_bytes',s)>=n and delta('rx_bytes')>=n
         assert all(z['mapped_write']['map_calls']==z['mapped_write']['unmap_calls'] and not z['mapped_write']['map_failures'] for z in t)
         assert sum(z['mapped_write']['direct_received_bytes'] for z in t)==n
+        if a in ('both','frame'):
+            assert pg('collapsed_bytes')+pg('frame_bytes')==n and not pg('frame_failures')
         assert pg('collapse_attempts')==pg('collapsed_bytes')//2097152+pg('failures')
         saves=sum(z['range_observation']['manifest_save']['attempts'] for z in t)
         boundaries=obs('checkpoint_manifest_flush_calls')
@@ -65,6 +67,7 @@ def audit(root):
             prep_wall_sum=pg('prepare_seconds'),prep_wait_sum=pg('wait_seconds'),prep_failure=pg('failures'),errno='|'.join(map(str,sorted(set(z['collapse_errno'] for z in pages if z['collapse_errno'])))),
             retrans=net('retrans_total'),rebytes=net('bytes_retrans'),re_pct=net('bytes_retrans')*100/n,oob=delta('rx_out_of_buffer'),phy=delta('rx_discards_phy'),
             softnet=delta('softnet'),rwnd_pct=100*net('rwnd_limited_us')/net('busy_time_us'),swapped=delta('swapout')+delta('swapout',s),
+            frame_gib=sum(z.get('frame_bytes',0) for z in pages)/G,
             saves=saves,boundaries=boundaries,fast_ms=fast,longest_ms=longest,peak250=max(sum(vals[k:k+5]) for k in range(len(vals)))/5,
             **{f'ms{j*500}':sum(vals[j*10:j*10+10])/10 if len(vals)>=(j+1)*10 else '' for j in range(4)},
             file=f.name,sha256=hashlib.sha256(f.read_bytes()).hexdigest())

@@ -76,7 +76,11 @@ PageBatch populate(void* address, std::size_t length, CollapsePage collapse = nu
         result.error = errno;
     }
     result.cpuSeconds = std::max(0., cpuSeconds() - cpu);
-    result.seconds = std::chrono::duration<double>(Clock::now() - started).count();
+    const auto ended = Clock::now();
+    result.seconds = std::chrono::duration<double>(ended - started).count();
+    if (collapse && result.error)
+        result.rejectNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            ended.time_since_epoch()).count();
     if (haveFaultsBefore && ::getrusage(RUSAGE_THREAD, &faultsAfter) == 0 &&
         faultsAfter.ru_minflt >= faultsBefore.ru_minflt && faultsAfter.ru_majflt >= faultsBefore.ru_majflt) {
         result.minorFaults = static_cast<std::uint64_t>(faultsAfter.ru_minflt - faultsBefore.ru_minflt);
@@ -275,7 +279,8 @@ PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait) 
     permits_.acquire();
     wait = std::chrono::duration<double>(Clock::now() - t).count();
     const auto active = ++populating_;
-    auto batch = populate(start, length);
+    auto batch = populate(start, length, collapse_);
+    if (collapse_ && batch.error) bypass_.store(true, std::memory_order_release);
     batch.peak = active;
     --populating_;
     permits_.release();
@@ -311,6 +316,7 @@ std::future<PageBatch> PageWorkers::schedule(std::shared_ptr<PageFile> file,
         // Pair with observeBatch under the same mutex. Other lanes may
         // have checked bypass() just before the controller switched off.
         if (job.file->bypass()) return {};
+        job.queueDepth = static_cast<unsigned>(queue_.size() + 1);
         queue_.push_back(std::move(job));
     }
     changed_.notify_one();
@@ -338,6 +344,7 @@ void PageWorkers::run(int preferredNode) {
         lock.unlock();
         auto batch = populate(job.start, job.length, job.file->collapse_);
         batch.peak = concurrent;
+        batch.queueDepth = job.queueDepth;
         batch.preferred = preference.active();
         lock.lock();
         // Stop submitting speculative work for this inode after a rejection.
