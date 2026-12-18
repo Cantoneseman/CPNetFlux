@@ -22,11 +22,17 @@ def join(root,row):
         return out
     sx=trace(src,tx); dx=trace(dst,rx)
     slices=collections.defaultdict(list)
+    collapse=collections.Counter()
     for lane in lanes:
+        previous=0
         for w in lane['tmpfs_time']:
+            assert w['collapsed_total']>=previous
+            collapse[w['tick']]+=w['collapsed_total']-previous
+            previous=w['collapsed_total']
             slices[w['tick']].append((lane['channel_index'],w))
     def nearest(series,at):return min(series,key=lambda w:abs(w[0]-at))
     rows=[]
+    assert sum(collapse.values())==sum(l['mapped_write']['page_preparation']['collapsed_bytes'] for l in lanes)
     for k in range(max(slices)+1):
         tick=k*50
         start,r0,_=nearest(dx,tick); end,r1,_=nearest(dx,tick+50)
@@ -41,6 +47,8 @@ def join(root,row):
             phase=('base' if first is None else 'early' if tick+50 < first*1e-6-50 else 'late' if tick>=first*1e-6+50 else 'edge'),
             gbps=sum(rates),**{f'lane{j}':v for j,v in enumerate(rates)},read_lane_s=sw('read_s'),crc_lane_s=sw('crc_s'),span_lane_s=sw('span_s'),
             worker_minor=sw('minor'),queue_peak_so_far=max((w['queue_peak_so_far'] for _,w in slices[k]),default=0),
+            collapse_mib=collapse[k]/2**20,rx_mib=(r1['rx']-r0['rx'])/2**20,
+            phy=qdelta('rx_discards_phy'),alloc_err=qdelta('rx_buff_alloc_err'),
             oob=qdelta('rx_out_of_buffer'),miss=r1['miss']-r0['miss'],net_rx=sum(r1['soft'])-sum(r0['soft']),
             max_soft_cpu=max(a-b for a,b in zip(r1['soft'],r0['soft'])),softnet_drop=r1['softnet'][0]-r0['softnet'][0],
             squeeze=r1['softnet'][1]-r0['softnet'][1],softirq_jiffies=r1['cpu'][6]-r0['cpu'][6],
@@ -49,6 +57,7 @@ def join(root,row):
             retrans=delta('retrans_total'),rebytes=delta('bytes_retrans'),limited_us=delta('rwnd_limited_us'),busy_us=delta('busy_time_us'),
             buddy0=r1['buddy'].get('0',''),buddy1=r1['buddy'].get('1',''),vm_collapse=r1['vm']['thp_collapse_alloc']-r0['vm']['thp_collapse_alloc'],
             vm_fail=r1['vm']['thp_collapse_alloc_failed']-r0['vm']['thp_collapse_alloc_failed'],vm_stall=r1['vm']['compact_stall']-r0['vm']['compact_stall'],
+            tx_collect_ms=(nearest(sx,tick+50)[1]['end']-nearest(sx,tick+50)[1]['at'])/1e6,
             sync_rtt_ms=rtt/1e6,start_rx_ms=start,end_rx_ms=end,start_tx_ms=ts,end_tx_ms=te,rx_collect_ms=(r1['end']-r1['at'])/1e6))
     assert abs(sum(z['gbps'] for z in rows)*5e7/8-16*G)<2
     return rows
