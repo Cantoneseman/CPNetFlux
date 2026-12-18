@@ -586,7 +586,8 @@ common::Status PersistentDataSession::readDataPayloadInto(FramedDataSocket* sock
                                                            const protocol::FrameHeader& header,
                                                            std::uint8_t* logicalPayload,
                                                            std::size_t logicalLength,
-                                                           std::uint32_t* expectedChecksum) {
+                                                           std::uint32_t* expectedChecksum,
+                                                           bool waitForFrame) {
     if (!socket || !socket->valid() || socket->tlsEnabled() ||
         socket->transport() != DataTransport::Tcp)
         return common::Status::invalidArgument("direct DATA receive requires plain TCP");
@@ -597,7 +598,7 @@ common::Status PersistentDataSession::readDataPayloadInto(FramedDataSocket* sock
     const auto valid = validateHeaderForPayload(socket, header, socket->dataPayloadLimit());
     if (!valid.isOk()) return valid;
     std::uint8_t prefix[4]{};
-    auto status = socket->readAllV(prefix, sizeof(prefix), logicalPayload, logicalLength);
+    auto status = socket->readAllV(prefix, sizeof(prefix), logicalPayload, logicalLength, waitForFrame);
     if (!status.isOk()) return status;
     *expectedChecksum = (static_cast<std::uint32_t>(prefix[0]) << 24) |
         (static_cast<std::uint32_t>(prefix[1]) << 16) |

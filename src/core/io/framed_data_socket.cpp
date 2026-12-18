@@ -360,7 +360,8 @@ common::Status FramedDataSocket::readAll(std::uint8_t* data, std::size_t length)
 }
 
 common::Status FramedDataSocket::readAllV(std::uint8_t* prefix, std::size_t prefixLength,
-                                         std::uint8_t* payload, std::size_t payloadLength) {
+                                         std::uint8_t* payload, std::size_t payloadLength,
+                                         bool waitForFrame) {
     if (tlsMode_ || rdmaMode_ || !fd_.isValid())
         return common::Status::invalidArgument("scatter receive requires a plain TCP socket");
     if ((prefixLength && !prefix) || (payloadLength && !payload) ||
@@ -372,8 +373,13 @@ common::Status FramedDataSocket::readAllV(std::uint8_t* prefix, std::size_t pref
     while (first < spans.size()) {
         while (first < spans.size() && spans[first].iov_len == 0) ++first;
         if (first == spans.size()) break;
-        const auto count = ::readv(fd_.get(), spans.data() + first,
-                                   static_cast<int>(spans.size() - first));
+        // Never wait for the next header. A signal, timeout or EOF can
+        // still end recvmsg early, so both paths share the short-read loop.
+        msghdr message{};
+        message.msg_iov = spans.data() + first;
+        message.msg_iovlen = spans.size() - first;
+        const auto count = waitForFrame ? ::recvmsg(fd_.get(), &message, MSG_WAITALL)
+            : ::readv(fd_.get(), message.msg_iov, static_cast<int>(message.msg_iovlen));
         if (count < 0 && errno == EINTR) continue;
         if (count < 0) return common::Status::systemError("TCP scatter receive failed", errno);
         if (count == 0) return common::Status::transportError("TCP scatter receive closed");

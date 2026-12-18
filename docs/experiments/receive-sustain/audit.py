@@ -25,7 +25,7 @@ def audit(root):
         assert n==16*G==u['bytes_transferred'] and u['result']=='pass'
         assert r['target']['hashes']==read(root/f'double-source-{s}.json')['hashes']
         assert u['actual_transport']=='v3' and u['data_transport']=='tcp' and u['checksum_algorithm']=='crc32c'
-        assert u['connections']==u['file_parallelism']==8 and (bare or len(t)==(64 if a=='fine' else 16))
+        assert u['connections']==u['file_parallelism']==8 and (bare or len(t)==(64 if a=='fine' else 32 if a.endswith(('flat','taper')) else 16))
         assert u['receiver_policy']['manifest_flush_interval_chunks']==16
         assert u['receiver_policy']['range_checkpoint_batch_chunks_effective']==256
         assert not u['resume'] and u['completed_files']==1 and u['automatic_tcp_download']
@@ -40,7 +40,7 @@ def audit(root):
         else:
             assert all(z['mapped_write']['map_calls']==z['mapped_write']['unmap_calls'] and not z['mapped_write']['map_failures'] for z in t)
             assert sum(z['mapped_write']['direct_received_bytes'] for z in t)==n
-            if a in ('both','frame','fine','split','stripe'):
+            if a not in ('auto','off','inline','folio'):
                 assert pg('collapsed_bytes')+pg('frame_bytes')==n and not pg('frame_failures')
             assert pg('collapse_attempts')==pg('collapsed_bytes')//2097152+pg('failures')
             saves=sum(z['range_observation']['manifest_save']['attempts'] for z in t)

@@ -1377,3 +1377,38 @@ TEST(PersistentDirectoryBatchTest, FailedWorkReconciliationPreservesLaneAndRejec
     EXPECT_FALSE(batch.releaseFailedWork(0,id).isOk());
     EXPECT_TRUE(batch.fileEvent(1,id,Status::ok(),true).isOk());
 }
+
+TEST(DynamicFileQueueTest, TaperedRangesKeepIdentitiesAndDrainOnAvailableLanes) {
+    auto f = tasks(1);
+    f[0].totalSize = 16ULL << 30;
+    f[0].chunkSize = 1ULL << 20;
+    auto plan = expandPersistentFileRanges(f, 8, 2, true);
+    ASSERT_TRUE(plan.isOk());
+    auto& ranges = plan.value();
+    ASSERT_EQ(ranges.size(), 32u);
+    std::uint64_t offset = 0;
+    for (std::size_t i = 0; i < ranges.size(); ++i) {
+        EXPECT_EQ(ranges[i].rangeOffset, offset);
+        EXPECT_EQ(ranges[i].rangeId, i+1);
+        EXPECT_EQ(ranges[i].rangeCount, ranges.size());
+        EXPECT_EQ(ranges[i].rangeLength, (i < 8 ? 1280ULL : i < 16 ? 512ULL : 128ULL) << 20);
+        offset += ranges[i].rangeLength;
+    }
+    EXPECT_EQ(offset, f[0].totalSize);
+    DynamicFileQueue q(std::move(ranges), 8, 2, 16);
+    for (unsigned i = 0; i < 32; ++i) {
+        unsigned lane = i < 8 ? i : i%5;
+        auto picked = q.claim(lane);
+        ASSERT_TRUE(picked.isOk() && picked.value());
+        const auto id = picked.value()->file;
+        EXPECT_EQ(id.rangeId, i+1);
+        ASSERT_TRUE(q.markInFlight(lane,id).isOk());
+        ASSERT_TRUE(q.markCommitPending(lane,id).isOk());
+        ASSERT_TRUE(q.complete(lane,id).isOk());
+    }
+    EXPECT_EQ(q.outstanding(), 0U);
+    f[0].totalSize++;
+    auto odd = expandPersistentFileRanges(f,8,2,true);
+    ASSERT_TRUE(odd.isOk());
+    EXPECT_EQ(odd.value().size(),16u);
+}

@@ -329,11 +329,11 @@ class HandoffPool {
 
     common::Status run(std::function<common::Status()> op, HandoffCursor& cursor,
                        double& wait, std::optional<Clock::time_point> deadline,
-                       bool useAlternate = false) {
+                       bool useAlternate = false, int rangeTarget = -1) {
         Job job;
         job.operation = std::move(op);
         job.deadline = deadline;
-        cursor.startOn(preferred_, useAlternate ? alternate_ : -1);
+        cursor.startOn(preferred_, rangeTarget >= 0 ? rangeTarget : (useAlternate ? alternate_ : -1));
         unsigned previous = size();
         do {
             cursor.yielded = false;

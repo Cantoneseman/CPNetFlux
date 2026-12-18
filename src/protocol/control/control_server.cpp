@@ -1115,7 +1115,7 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
     checksum::ChecksumAlgorithm checksumAlgorithm,
     const ControlServerOptions& policyOptions, std::uint32_t compressionCodecs,
     const std::optional<ManagedGrantIdentity>& managedGrant, std::uint32_t dataBytes,
-    bool directoryMetadata) {
+    bool directoryMetadata, bool resume) {
     std::lock_guard lock(directoryRegistryMutex);
     for (auto i = directoryRegistry.begin(); i != directoryRegistry.end();)
         if (i->second.lifetime->released.load(std::memory_order_acquire))
@@ -1174,7 +1174,14 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
                 rangesPerChannel < 2 || rangesPerChannel > 16)
                 return common::Status::invalidArgument("CPNETFLUX_TCP_RANGES_PER_CHANNEL must be 2..16");
         }
-        auto expanded = core::io::expandPersistentFileRanges(files, channels, rangesPerChannel);
+        const char* tail = std::getenv("CPNETFLUX_EXPERIMENTAL_TCP_TAIL");
+        const bool tapered = tail && std::string_view(tail) == "taper" && !managedGrant &&
+            !resume && !compressionCodecs && dataBytes == 262144 &&
+            policyOptions.dataTransport == core::io::DataTransport::Tcp &&
+            policyOptions.dataTlsMode == core::io::DataTlsMode::Off &&
+            checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
+            !std::getenv("CPNETFLUX_TCP_RANGES_PER_CHANNEL");
+        auto expanded = core::io::expandPersistentFileRanges(files, channels, rangesPerChannel, tapered);
         if (!expanded.isOk()) return expanded.status();
         const bool interleave = !managedGrant && dataBytes == 262144 && channels > 1 &&
             policyOptions.dataTransport == core::io::DataTransport::Tcp &&
@@ -1266,7 +1273,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
             : managedBatchPrefix + batchId;
         auto group = acquireDynamicDirectory(guard.key, destination.string(),
             upload, channelCount, pendingWindow, requestedTotalFiles, channelIndex, options.chunkSize,
-            options.checksumAlgorithm, options, compressionCodecs, managedGrant, dataBytes, directoryMetadata);
+            options.checksumAlgorithm, options, compressionCodecs, managedGrant, dataBytes, directoryMetadata, resume);
         if (!group.isOk()) return sendLine(control, formatReply(550, group.status().message()));
         guard.directory = group.value();
         guard.attached = true;

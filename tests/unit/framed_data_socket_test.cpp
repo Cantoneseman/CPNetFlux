@@ -1618,3 +1618,15 @@ TEST(DiagnosticOutputTest, MergedStdoutAndStderrKeepConcurrentLargeRecordsWhole)
     EXPECT_TRUE(line.empty());
     EXPECT_EQ(actual,expected);
 }
+
+TEST(FramedDataSocketTest, BoundedScatterStopsAtPayloadAndRejectsEarlyEof) {
+    SocketPair pair;
+    std::array<std::uint8_t, 9> input{1,2,3,4,5,6,7,8,9};
+    ASSERT_EQ(::send(pair.receiver.get(), input.data(), input.size(), MSG_NOSIGNAL), 9);
+    pair.receiver.reset();
+    std::array<std::uint8_t, 8> bytes{};
+    ASSERT_TRUE(pair.sender.readAllV(bytes.data(), 4, bytes.data()+4, 4, true).isOk());
+    EXPECT_TRUE(std::equal(bytes.begin(),bytes.end(),input.begin()));
+    EXPECT_FALSE(pair.sender.readAllV(bytes.data(), 2, bytes.data()+2, 2, true).isOk());
+    EXPECT_EQ(bytes[0],9);
+}

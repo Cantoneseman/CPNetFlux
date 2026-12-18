@@ -1341,6 +1341,10 @@ class RangeFileCoordinator {
                     slot.mapped->prepareInline(entry->pageFile, end);
                 else if (context.pageWorkers)
                     slot.mapped->prepareAhead(context.pageWorkers, entry->pageFile, end, plainTcpSocket);
+                if (const auto* trial = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL")) {
+                    if (std::string_view(trial) == "retry") slot.mapped->enableBoundedRetry();
+                    if (std::string_view(trial) == "pressure") slot.mapped->enablePressureSampling(plainTcpSocket);
+                }
             }
         }
         slot.checksum = checksum::ChecksumComputer(id.checksumAlgorithm);
@@ -1685,7 +1689,7 @@ common::Status verifyCommittedPersistentOutputs(
 
 common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
     const std::vector<PersistentFileIdentity>& files, std::uint32_t channelCount,
-    std::uint32_t rangesPerChannel) {
+    std::uint32_t rangesPerChannel, bool taperedTail) {
     if (channelCount == 0 || channelCount > kUnifiedFileMaxChannels)
         return Status::invalidArgument("invalid range planner channel count");
     std::vector<PersistentFileIdentity> expanded;
@@ -1699,6 +1703,25 @@ common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
         if (!planned.isOk()) return planned.status();
         if (!planned.value().striped) {
             expanded.push_back(file);
+            continue;
+        }
+        // Freeze a complete, aligned partition before issuing any lease.
+        // Faster lanes claim the smaller remaining units from the normal
+        // shared V3 queue. Never split or change an outstanding lease.
+        if (taperedTail && files.size() == 1 && channelCount == 8 && rangesPerChannel == 2 &&
+            file.totalSize >= (8ULL << 30) && file.totalSize <= (16ULL << 30) &&
+            file.totalSize % (256ULL << 20) == 0 && file.chunkSize == (1U << 20)) {
+            const auto unit = file.totalSize / 128;
+            std::uint64_t offset = 0;
+            for (unsigned j = 0; j < 32; ++j) {
+                auto ranged = file;
+                ranged.rangeId = j + 1;
+                ranged.rangeOffset = offset;
+                ranged.rangeLength = unit * (j < 8 ? 10 : j < 16 ? 4 : 1);
+                ranged.rangeCount = 32;
+                offset += ranged.rangeLength;
+                expanded.push_back(std::move(ranged));
+            }
             continue;
         }
         for (const auto& range : planned.value().ranges) {
@@ -2885,6 +2908,16 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     };
     const auto* frameHint = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME");
     const auto* large = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO");
+    const auto* experiment = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL");
+    const std::string_view trial = experiment ? experiment : "";
+    const bool matchRange = trial == "match";
+    const bool preferRange = trial == "range" || matchRange;
+    const bool waitFrame = trial == "wait";
+    if (experiment && ((!waitFrame && !preferRange && trial != "retry" && trial != "pressure") ||
+                       !automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes ||
+                       !frameHint || !large || (std::string_view(large) != "inline2m" &&
+                                                !(waitFrame && std::string_view(large) == "stripe2m"))))
+        return Status::invalidArgument("RX trial requires compatible automatic inline folios with frame population");
     const bool splitPages = large && std::string_view(large) == "split2m";
     const bool stripePages = large && std::string_view(large) == "stripe2m";
     if (stripePages && (!automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes))
@@ -3414,7 +3447,16 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         receive_locality::HandoffCursor cursor(
             context->policy.receiveHandoffIntervalBytes,
             context->policy.receiveHandoffReprobeIntervalBytes);
+        // One target per leased range. The scoped per-thread preference is
+        // restored whenever the job yields, exits or falls back to base pages.
+        const int rangeTarget = preferRange && timing.tmpfsMode == TmpfsMode::HandoffReadv &&
+            rangeEntry && rangeEntry->pageFile && !rangeEntry->pageFile->bypass()
+            ? storage::PagePreference::stripeNode(storage::PagePreference::allowedNodes(),
+                  ((id.rangeId - 1) % 2) * storage::kFolioBytes) : -1;
         auto receivePayload = [&]() -> Status {
+            std::optional<storage::PagePreference> rangePreference;
+            if (rangeTarget >= 0 && !rangeEntry->pageFile->bypass())
+                rangePreference.emplace(rangeTarget);
             for (;;) {
                 if (diagnose && !bucket.bytes) {
                     bucket.hasFaults = ::getrusage(RUSAGE_THREAD, &bucket.previous) == 0;
@@ -3475,7 +3517,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                                 OptionalThreadCpuTimer directSocketCpu(
                                     receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
                                 status = PersistentDataSession::readDataPayloadInto(socket, receivedHeader,
-                                    destination.data(), destination.size(), &expectedChecksum);
+                                    destination.data(), destination.size(), &expectedChecksum, waitFrame);
                             }
                             directReadSeconds += secondsSince(readStarted);
                             if (!status.isOk()) return status;
@@ -3610,6 +3652,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         ++payloadObservation->dataFrameCount;
                         payloadObservation->framePayloadBytes += receivedHeader.payloadSize;
                     }
+                    if (rangePreference && rangeEntry->pageFile->bypass()) rangePreference.reset();
                     // Yield only between certified frames. The next owner resumes
                     // at readNextHeader with the same live V3 lease and mapping.
                     if (timing.tmpfsMode == TmpfsMode::HandoffReadv &&
@@ -3811,9 +3854,11 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     timing.receivePoolWorkers = pool->size();
                     const bool alternate = splitPages && channelIndex % 2 && pool->alternate() >= 0 &&
                         rangeEntry && rangeEntry->pageFile && !rangeEntry->pageFile->bypass();
-                    timing.receivePreferredNode = alternate ? pool->alternate() : pool->preferred();
+                    timing.receivePreferredNode = matchRange && rangeTarget >= 0 ? rangeTarget :
+                        (alternate ? pool->alternate() : pool->preferred());
                     auto result = pool->run(work, cursor, timing.receivePoolWaitSeconds,
-                                            context->policy.limits.taskDeadline, alternate);
+                                            context->policy.limits.taskDeadline, alternate,
+                                            matchRange ? rangeTarget : -1);
                     timing.receiveHandoffs = cursor.yields;
                     timing.receiveHandoffLocalityMissSamples = cursor.localityMissSamples;
                     timing.receiveHandoffLocalityStopEvents = cursor.localityStopEvents;

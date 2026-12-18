@@ -1136,3 +1136,32 @@ TEST(TmpfsPagePipeline, InlineFolioUsesOneExtentAcrossMappedWindows) {
     EXPECT_EQ(window.stats().pages.bypassBytes, 3U);
     EXPECT_EQ(window.stats().unmapCalls, 2U);
 }
+
+TEST(TmpfsPagePipeline, BoundedRetrySkipsOrdinaryExtentsAndStopsAfterBudget) {
+    using namespace cpnetflux::storage;
+    constexpr std::uint64_t end = 256ULL << 20;
+    WindowFile tmp;
+    ASSERT_TRUE(tmp.file.resize(end).isOk());
+    MappedFileWindow window(tmp.file.fd(),end);
+    auto file = std::make_shared<PageFile>(8,false,false,+[](void*,std::size_t){return EAGAIN;});
+    window.prepareInline(file,end);
+    window.enableBoundedRetry();
+    for (std::uint64_t i=0;i<end;i+=kFolioBytes) {
+        auto view=window.writableSpan(i,kFolioBytes);
+        ASSERT_TRUE(view.isOk());
+        window.recordDirectReceive(kFolioBytes);
+    }
+    EXPECT_TRUE(window.close().isOk());
+    EXPECT_EQ(window.stats().pages.failures,3u);
+    EXPECT_EQ(window.stats().pages.bypassBytes,end);
+    EXPECT_EQ(window.stats().pages.collapsedBytes,0u);
+    EXPECT_TRUE(file->bypass());
+}
+
+TEST(TmpfsPagePipeline, PreparationPressureNeedsReorderingAndSpareConsumerCapacity) {
+    using namespace cpnetflux::storage;
+    EXPECT_FALSE(PageFile::conserve(0, false, false));
+    EXPECT_FALSE(PageFile::conserve(64, true, false));
+    EXPECT_FALSE(PageFile::conserve(64, false, true));
+    EXPECT_TRUE(PageFile::conserve(64, false, false));
+}

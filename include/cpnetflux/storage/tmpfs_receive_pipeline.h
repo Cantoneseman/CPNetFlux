@@ -162,9 +162,15 @@ class PageFile {
     bool bypass() const noexcept { return bypass_.load(std::memory_order_acquire); }
     // Called synchronously by the receiving lane. The permit only covers the
     // kernel page operation, never socket I/O, CRC, a checkpoint or publication.
-    PageBatch populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset);
+    static bool conserve(std::uint32_t reordered, bool low, bool backlog) noexcept {
+        return reordered >= 8 && !low && !backlog;
+    }
+    static bool samplePressure(int socket, std::uint32_t& prior, PagePreparationStats& stats);
+    PageBatch populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset,
+                           bool allowRetry = false, bool pressured = false);
  private:
     std::counting_semaphore<8> permits_;
+    std::counting_semaphore<4> pressurePermits_{4};
     std::atomic<unsigned> populating_{0};
     std::atomic<bool> bypass_{false};
     const bool trial_;

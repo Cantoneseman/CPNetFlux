@@ -292,8 +292,30 @@ PageFile::PageFile(unsigned fixed, bool trial, bool rangeScopedGuard, CollapsePa
       stripeNodes_(stripe && collapse ? PagePreference::allowedNodes() : 0),
       control_(fixed), since_(Clock::now()) {}
 
-PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset) {
+bool PageFile::samplePressure(int socket, std::uint32_t& prior, PagePreparationStats& stats) {
+#ifdef __linux__
+    tcp_info info{};
+    socklen_t length = sizeof(info);
+    int queued = 0;
+    if (socket >= 0 && ::getsockopt(socket, IPPROTO_TCP, TCP_INFO, &info, &length) == 0 &&
+        ::ioctl(socket, FIONREAD, &queued) == 0) {
+        const auto reordered = incomingReordering(info, length, &prior);
+        const bool low = lowWindow(info, length);
+        const bool backlog = queued >= 256 * 1024;
+        ++stats.samples;
+        stats.reordered += reordered;
+        stats.lowWindow += low;
+        stats.backlog += backlog;
+        return conserve(reordered, low, backlog);
+    }
+#endif
+    return false;
+}
+
+PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
+                                std::uint64_t offset, bool allowRetry, bool pressured) {
     const auto t = Clock::now();
+    if (pressured) pressurePermits_.acquire();
     permits_.acquire();
     wait = std::chrono::duration<double>(Clock::now() - t).count();
     const auto active = ++populating_;
@@ -316,10 +338,12 @@ PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait, 
         return populate(start, length, collapse_);
 #endif
     }();
-    if (collapse_ && batch.error) bypass_.store(true, std::memory_order_release);
+    if (collapse_ && batch.error && !(allowRetry && (batch.error == ENOMEM || batch.error == EAGAIN)))
+        bypass_.store(true, std::memory_order_release);
     batch.peak = active;
     --populating_;
     permits_.release();
+    if (pressured) pressurePermits_.release();
     return batch;
 }
 

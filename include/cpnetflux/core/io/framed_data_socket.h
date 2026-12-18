@@ -67,7 +67,8 @@ class FramedDataSocket {
     // Plain TCP only. Both destinations remain caller-owned until completion.
     // Partial reads may mutate either span on failure; callers must not certify it.
     [[nodiscard]] common::Status readAllV(std::uint8_t* prefix, std::size_t prefixLength,
-                                         std::uint8_t* payload, std::size_t payloadLength);
+                                         std::uint8_t* payload, std::size_t payloadLength,
+                                         bool waitForFrame = false);
 
     [[nodiscard]] common::Status writeFrame(const std::uint8_t* header,
                                             std::size_t headerLength,

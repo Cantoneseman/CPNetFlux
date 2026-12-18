@@ -95,7 +95,8 @@ class PersistentDataSession {
                                                              const protocol::FrameHeader& header,
                                                              std::uint8_t* logicalPayload,
                                                              std::size_t logicalLength,
-                                                             std::uint32_t* expectedChecksum);
+                                                             std::uint32_t* expectedChecksum,
+                                                             bool waitForFrame = false);
     [[nodiscard]] static common::Result<checksum::ChecksumValue> verifyDataPayloadChecksum(
         const std::uint8_t* logicalPayload, std::size_t logicalLength,
         std::uint32_t expectedChecksum);

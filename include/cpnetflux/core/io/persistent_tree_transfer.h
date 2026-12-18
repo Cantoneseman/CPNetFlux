@@ -247,7 +247,7 @@ using PersistentFileCallback = std::function<common::Status(
 [[nodiscard]] common::Result<std::vector<tree::TreeFileInfo>> scanPersistentTree(const std::string& root, bool managedSite = false);
 [[nodiscard]] common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
     const std::vector<PersistentFileIdentity>& files, std::uint32_t channelCount,
-    std::uint32_t rangesPerChannel = 2);
+    std::uint32_t rangesPerChannel = 2, bool taperedTail = false);
 
 // Input is grouped by file from expandPersistentFileRanges. Interleave at
 // most one channel group to bound simultaneously open transactions.

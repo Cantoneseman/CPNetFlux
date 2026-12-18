@@ -57,12 +57,14 @@ def ident(v):
     assert output('git','rev-parse','HEAD')==stamp.splitlines()[0]
     sp.run(['git','diff','--quiet','HEAD'],check=True)
     return stamp
-def service(v,port,fine=False):
+def service(v,port,layout=''):
     if v in servers:
         servers[v].terminate()
         servers[v].wait(5)
     server_env=env.copy()
-    if fine:server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='8'
+    if layout=='fine':server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='8'
+    if layout=='flat':server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='4'
+    if layout=='taper':server_env['CPNETFLUX_EXPERIMENTAL_TCP_TAIL']='taper'
 
     b=base/v/'bin'
     argv=[b/'cpnetflux-gridftp-server','--root',root/'src','--host',ip(H),'--port',str(port),
@@ -214,6 +216,12 @@ def run(k,label,src,alg,v,port):
     if out.name.startswith(('rx-diag','rx-perf')):
         opts['CPNETFLUX_RECEIVER_CPU_PROFILE']='1'
         opts['CPNETFLUX_RECEIVER_PAGE_FAULT_PROFILE']='1'
+    # Layout is selected only by the sender, independent of receiver trial.
+    if alg.endswith(('flat','taper')):
+        alg=alg.removesuffix('flat').removesuffix('taper') or 'both'
+    if alg in ('range','match','wait','retry','pressure','swait'):
+        opts['CPNETFLUX_EXPERIMENTAL_RX_TRIAL']='wait' if alg=='swait' else alg
+        alg='stripe' if alg=='swait' else 'both'
     if alg=='folio':
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='collapse2m'
     if alg in ('inline','both','fine'):
@@ -386,7 +394,7 @@ def control():
             k,repeats,series=group.split(':')
             algorithms=series.split(',')
             assert k=='double' and len(set(algorithms))==len(algorithms)
-            assert set(algorithms)<=set('auto folio off inline both frame split fine stripe'.split())
+            assert set(algorithms)<=set('auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper'.split())
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
@@ -415,8 +423,9 @@ def control():
                         print(label,end=' ',flush=True)
                         # Restart both treatments for the range-size comparison.
                         # Retain identical control and data ports.
-                        if 'fine' in algorithms:
-                            call(src,service,v,ports[v],alg=='fine')
+                        layout=next((x for x in ('fine','flat','taper') if alg.endswith(x)),'')
+                        if any(x.endswith(('fine','flat','taper')) for x in algorithms):
+                            call(src,service,v,ports[v],layout)
                         for attempt in range(1200):
                             if not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established'):
                                 a0=stats()
@@ -437,12 +446,15 @@ def control():
                         time.sleep(.085)
                         b=both(finish)
                         assert not call(2,bacs_active) and not bacs_active()
-                        row={'sync':min(sync),'label':label,'src':src,'k':k,'i':rep,'alg':alg,'bytes':total,'before':a,'after':b,'result':res}
+                        row={'sync':min(sync),'label':label,'src':src,'k':k,'i':rep,'alg':alg,'layout':layout,'bytes':total,'before':a,'after':b,'result':res}
                         save(label,row)
                         if res['rc']:raise RuntimeError(res.get('failure','client failed'))
                         cp=res['report']
                         if not out.name.startswith('rx-bare'):
-                            assert len(cp['file_timings'])==(64 if alg=='fine' else 16)
+                            assert len(cp['file_timings'])=={'fine':64,'flat':32,'taper':32}.get(layout,16)
+                            if layout in ('flat','taper'):
+                                expected=[512]*32 if layout=='flat' else [1280]*8+[512]*8+[128]*16
+                                assert [z['length']//M for z in sorted(cp['file_timings'],key=lambda x:x['range_id'])]==expected
                         assert cp['result']=='pass' and cp['data_transport']=='tcp' and cp['actual_transport']=='v3'
                         assert cp['connections']==8 and cp['file_parallelism']==8, (label,cp['connections'],cp['file_parallelism'])
                         assert cp['automatic_tcp_download'] and cp['bytes_transferred']==total and cp['completed_files']==len(sizes[k]) and cp['checksum_algorithm']=='crc32c'
@@ -457,7 +469,7 @@ def control():
                         row['swap_pages']=[b[h][0]['swapout']-a[h]['swapout'] for h in (1,2)]
                         assert all(b[h][0]['oom_kill']==a[h]['oom_kill'] for h in (1,2))
                         if alg!='off' and not out.name.startswith('rx-bare'):
-                            huge=alg in ('folio','inline','both','split','fine','stripe')
+                            huge=alg not in ('frame','auto')
                             pages=[t['mapped_write']['page_preparation'] for t in cp['file_timings']]
                             sums={key:sum(p[key] for p in pages) for key in ('collapse_attempts','collapsed_bytes','failures','bypass_bytes')}
                             row['folio_stats']=sums
@@ -466,10 +478,10 @@ def control():
                             assert all(p['collapse_errno'] in (0,11,12) and bool(p['collapse_errno'])==bool(p['failures']) for p in pages)
                             assert all(p['bytes']==p['collapsed_bytes'] and p['bytes']%(2*M)==0 for p in pages)
                             assert sum(t['mapped_write']['direct_received_bytes'] for t in cp['file_timings'])==total
-                            if alg in ('frame','both','split','fine','stripe'):
+                            if alg not in ('auto','inline','folio'):
                                 assert sum(p['frame_bytes']+p['collapsed_bytes'] for p in pages)==total
                                 assert not any(p['frame_failures'] for p in pages)
-                            if alg in ('inline','both','split','fine','stripe'):
+                            if huge and alg!='folio':
                                 assert all(p['inline_batches']==p['batches'] for p in pages)
                             assert cp['automatic_tmpfs_handoff_enabled']
                             assert sums['collapse_attempts']>0 if huge else sums['collapse_attempts']==0

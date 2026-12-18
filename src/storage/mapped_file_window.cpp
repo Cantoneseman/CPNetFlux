@@ -263,19 +263,31 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
         // the range end. No temporary file or final assembly pass.
         auto& pages = stats_.pages;
         const bool folio = pageFile_->largeFolio();
-        // The owning receiver prepares exactly the next extent. Never retry
-        // a rejected inode or extend a partial tail past the range boundary.
+        // Prepare at most one owned extent. A transient rejection may only
+        // be retried on a later untouched extent in the explicit trial.
+        if (retryAt_ && offset < retryAt_) return common::Status::ok();
         if (folio && (pageFile_->bypass() || offset % kFolioBytes ||
                       end - offset < kFolioBytes || count > kFolioBytes)) {
             bypassed_ = true;
             pageFile_.reset();
             return common::Status::ok();
         }
+        if (retryAt_) {
+            ++pages.probeStarts;
+            retryAt_ = 0;
+            bypassed_ = false;
+        }
+        if (pressureSocket_ >= 0 && pages.batches % 8 == 0) {
+            const bool next = PageFile::samplePressure(pressureSocket_, previousOutOfOrder_, pages);
+            pages.adjustments += next != pressured_;
+            pressured_ = next;
+        }
         const auto length = folio ? kFolioBytes :
             std::min<std::uint64_t>(end - offset, std::max<std::size_t>(1U << 20, count));
         double wait = 0;
         const auto batch = pageFile_->populateHere(static_cast<std::uint8_t*>(mapping_) + (offset - base_),
-                                                   length, wait, offset);
+                                                   length, wait, offset,
+                                                   retry_ && pages.probeStarts < 2, pressured_);
         ++pages.inlineBatches;
         ++pages.batches;
         pages.waitSeconds += wait;
@@ -294,7 +306,14 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
                 // accountCollapse already charged this entire rejected
                 // extent as bypass. Count direct frames beyond it only.
                 bypassed_ = true;
-                pageFile_.reset();
+                if (retry_ && pages.probeStarts < 2 && !pageFile_->bypass() &&
+                    (batch.error == EAGAIN || batch.error == ENOMEM)) {
+                    // Advance on ordinary frames. Only try a future untouched
+                    // aligned extent, at most twice per range, 32 then 64 MiB.
+                    retryAt_ = offset + ((32ULL << 20) << pages.probeStarts);
+                } else {
+                    pageFile_.reset();
+                }
             }
         } else if (batch.error) {
             ++pages.failures;
@@ -481,7 +500,7 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
         if (!prepared.isOk()) return prepared;
     }
     auto* begin = static_cast<std::uint8_t*>(mapping_) + (offset - base_);
-    if (populateFrame_ && count == requested && (!pageFile_ || offset >= readyEnd_)) {
+    if (populateFrame_ && count == requested && (bypassed_ || !pageFile_ || offset >= readyEnd_)) {
         // A failed hint must never imply a successful DATA read. The plain
         // scatter read below remains responsible for every payload byte.
         auto& pages = stats_.pages;
