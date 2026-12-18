@@ -1145,7 +1145,8 @@ class RangeFileCoordinator {
                 std::getenv("CPNETFLUX_TMPFS_PREPARE") || directSetting)
                 return Status::invalidArgument("collapse2m needs fresh aligned automatic TCP ranges");
             pageLimit = storage::PageWorkers::kMaximum;
-            inlinePages = std::string_view(folio) == "inline2m" || std::string_view(folio) == "split2m";
+            inlinePages = std::string_view(folio) == "inline2m" ||
+                          std::string_view(folio) == "split2m" || std::string_view(folio) == "stripe2m";
             prefer = !inlinePages;
         }
         bool rangeScopedGuard = false;
@@ -1248,7 +1249,8 @@ class RangeFileCoordinator {
                         if (!inlinePages && !context.pageWorkers)
                             context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
                         entry->pageFile = std::make_shared<storage::PageFile>(
-                            *pageLimit, trialPages, rangeScopedGuard, folio ? storage::collapseTmpfsPage : nullptr);
+                            *pageLimit, trialPages, rangeScopedGuard, folio ? storage::collapseTmpfsPage : nullptr,
+                            folio && std::string_view(folio) == "stripe2m");
                     } catch (const std::system_error& error) {
                         return Status::systemError("start tmpfs page workers", error.code().value());
                     }
@@ -2884,14 +2886,17 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     const auto* frameHint = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME");
     const auto* large = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO");
     const bool splitPages = large && std::string_view(large) == "split2m";
+    const bool stripePages = large && std::string_view(large) == "stripe2m";
+    if (stripePages && (!automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes))
+        return Status::invalidArgument("stripe2m requires automatic handoff without reprobe");
     if (splitPages && (!automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes))
         return Status::invalidArgument("split2m requires automatic handoff without reprobe");
     if (frameHint && (std::string_view(frameHint) != "populate" || mode != TmpfsMode::Off || resume ||
                   pagePreparation || !compatible() || !context->policy.autoTmpfsHandoff ||
-                  (large && !splitPages && std::string_view(large) != "inline2m")))
+                  (large && !splitPages && !stripePages && std::string_view(large) != "inline2m")))
         return Status::invalidArgument("frame population requires fresh automatic plain TCP with no competing policy");
     if (large) {
-        if ((!splitPages && std::string_view(large) != "collapse2m" && std::string_view(large) != "inline2m") ||
+        if ((!splitPages && !stripePages && std::string_view(large) != "collapse2m" && std::string_view(large) != "inline2m") ||
             mode != TmpfsMode::Off || resume ||
             pagePreparation || std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_GUARD_SCOPE") || !compatible())
             return Status::invalidArgument("collapse2m requires fresh automatic plain TCP without other write policies");

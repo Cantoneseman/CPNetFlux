@@ -40,7 +40,7 @@ def audit(root):
         else:
             assert all(z['mapped_write']['map_calls']==z['mapped_write']['unmap_calls'] and not z['mapped_write']['map_failures'] for z in t)
             assert sum(z['mapped_write']['direct_received_bytes'] for z in t)==n
-            if a in ('both','frame','fine','split'):
+            if a in ('both','frame','fine','split','stripe'):
                 assert pg('collapsed_bytes')+pg('frame_bytes')==n and not pg('frame_failures')
             assert pg('collapse_attempts')==pg('collapsed_bytes')//2097152+pg('failures')
             saves=sum(z['range_observation']['manifest_save']['attempts'] for z in t)

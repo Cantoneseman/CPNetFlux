@@ -23,6 +23,8 @@ namespace cpnetflux::storage {
 class PagePreference {
  public:
     static int chooseNode() noexcept;
+    static unsigned long allowedNodes() noexcept;
+    static int stripeNode(unsigned long allowed, std::uint64_t offset) noexcept;
     explicit PagePreference(int node) noexcept;
     ~PagePreference();
     PagePreference(const PagePreference&) = delete;
@@ -153,14 +155,14 @@ class PageFile {
     friend class PageWorkers;
  public:
     explicit PageFile(unsigned fixed, bool trial = false, bool rangeScopedGuard = false,
-                      CollapsePage collapse = nullptr);
+                      CollapsePage collapse = nullptr, bool stripe = false);
     bool largeFolio() const noexcept { return collapse_ != nullptr; }
     bool trial() const noexcept { return trial_; }
     bool rangeScopedGuard() const noexcept { return rangeScopedGuard_; }
     bool bypass() const noexcept { return bypass_.load(std::memory_order_acquire); }
     // Called synchronously by the receiving lane. The permit only covers the
     // kernel page operation, never socket I/O, CRC, a checkpoint or publication.
-    PageBatch populateHere(void* start, std::size_t length, double& wait);
+    PageBatch populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset);
  private:
     std::counting_semaphore<8> permits_;
     std::atomic<unsigned> populating_{0};
@@ -168,6 +170,7 @@ class PageFile {
     const bool trial_;
     const bool rangeScopedGuard_;
     const CollapsePage collapse_;
+    const unsigned long stripeNodes_;
     PageTrial probe_;
     PageConcurrency control_;
     unsigned active_ = 0;

@@ -218,9 +218,11 @@ def run(k,label,src,alg,v,port):
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='collapse2m'
     if alg in ('inline','both','fine'):
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='inline2m'
+    if alg=='stripe':
+        opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='stripe2m'
     if alg=='split':
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='split2m'
-    if alg in ('frame','both','split','fine'):
+    if alg in ('frame','both','split','fine','stripe'):
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME']='populate'
     if alg=='off':
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE']='off'
@@ -377,7 +379,7 @@ def control():
             k,repeats,series=group.split(':')
             algorithms=series.split(',')
             assert k=='double' and len(set(algorithms))==len(algorithms)
-            assert set(algorithms)<=set('auto folio off inline both frame split fine'.split())
+            assert set(algorithms)<=set('auto folio off inline both frame split fine stripe'.split())
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
@@ -448,7 +450,7 @@ def control():
                         row['swap_pages']=[b[h][0]['swapout']-a[h]['swapout'] for h in (1,2)]
                         assert all(b[h][0]['oom_kill']==a[h]['oom_kill'] for h in (1,2))
                         if alg!='off' and not out.name.startswith('rx-bare'):
-                            huge=alg in ('folio','inline','both','split','fine')
+                            huge=alg in ('folio','inline','both','split','fine','stripe')
                             pages=[t['mapped_write']['page_preparation'] for t in cp['file_timings']]
                             sums={key:sum(p[key] for p in pages) for key in ('collapse_attempts','collapsed_bytes','failures','bypass_bytes')}
                             row['folio_stats']=sums
@@ -457,10 +459,10 @@ def control():
                             assert all(p['collapse_errno'] in (0,11,12) and bool(p['collapse_errno'])==bool(p['failures']) for p in pages)
                             assert all(p['bytes']==p['collapsed_bytes'] and p['bytes']%(2*M)==0 for p in pages)
                             assert sum(t['mapped_write']['direct_received_bytes'] for t in cp['file_timings'])==total
-                            if alg in ('frame','both','split','fine'):
+                            if alg in ('frame','both','split','fine','stripe'):
                                 assert sum(p['frame_bytes']+p['collapsed_bytes'] for p in pages)==total
                                 assert not any(p['frame_failures'] for p in pages)
-                            if alg in ('inline','both','split','fine'):
+                            if alg in ('inline','both','split','fine','stripe'):
                                 assert all(p['inline_batches']==p['batches'] for p in pages)
                             assert cp['automatic_tmpfs_handoff_enabled']
                             assert sums['collapse_attempts']>0 if huge else sums['collapse_attempts']==0

@@ -275,7 +275,7 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
             std::min<std::uint64_t>(end - offset, std::max<std::size_t>(1U << 20, count));
         double wait = 0;
         const auto batch = pageFile_->populateHere(static_cast<std::uint8_t*>(mapping_) + (offset - base_),
-                                                   length, wait);
+                                                   length, wait, offset);
         ++pages.inlineBatches;
         ++pages.batches;
         pages.waitSeconds += wait;

@@ -1076,6 +1076,17 @@ TEST(ReceiveLocality, HandoffCopyUsesTheSameOwnerWithABufferedSink) {
     EXPECT_STREQ(tmpfsReceiveName(TmpfsReceiveMode::HandoffCopy), "tmpfs_handoff_copy");
 }
 
+TEST(TmpfsPagePipeline, StripeOnlyAcrossTwoAllowedNodesByAbsoluteOffset) {
+    using namespace cpnetflux::storage;
+    EXPECT_EQ(PagePreference::stripeNode(0, 0), -1);
+    EXPECT_EQ(PagePreference::stripeNode(4, 0), -1);
+    EXPECT_EQ(PagePreference::stripeNode(7, kFolioBytes), -1);
+    EXPECT_EQ(PagePreference::stripeNode(0b10100, 0), 2);
+    EXPECT_EQ(PagePreference::stripeNode(0b10100, kFolioBytes), 4);
+    EXPECT_EQ(PagePreference::stripeNode(0b10100, 16ULL << 30), 2);
+    EXPECT_EQ(PagePreference::stripeNode(0b10100, (16ULL << 30) + kFolioBytes), 4);
+}
+
 TEST(TmpfsPagePipeline, InlineFolioStopsOnRejectionAndAccountsForTail) {
     using namespace cpnetflux::storage;
     constexpr auto end = 2 * kFolioBytes + 91;

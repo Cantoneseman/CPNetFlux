@@ -1,6 +1,7 @@
 #include "cpnetflux/storage/tmpfs_receive_pipeline.h"
 
 #include <algorithm>
+#include <bit>
 #include <cerrno>
 #include <ctime>
 #include <climits>
@@ -119,6 +120,21 @@ int collapseTmpfsPage(void* start, std::size_t length) {
 #else
     return ENOTSUP;
 #endif
+}
+
+unsigned long PagePreference::allowedNodes() noexcept {
+#if defined(__linux__) && defined(SYS_get_mempolicy)
+    unsigned long allowed = 0;
+    if (::syscall(SYS_get_mempolicy, nullptr, &allowed, sizeof(allowed) * CHAR_BIT,
+                  nullptr, MPOL_F_MEMS_ALLOWED) == 0) return allowed;
+#endif
+    return 0;
+}
+
+int PagePreference::stripeNode(unsigned long allowed, std::uint64_t offset) noexcept {
+    if (std::popcount(allowed) != 2) return -1;
+    if ((offset / kFolioBytes) % 2) allowed &= allowed - 1;
+    return std::countr_zero(allowed);
 }
 
 int PagePreference::chooseNode() noexcept {
@@ -270,16 +286,36 @@ void PageTrial::sample(std::uint64_t received, int node, double cpu, double seco
     elapsed_ = cpu_ = 0;
 }
 
-PageFile::PageFile(unsigned fixed, bool trial, bool rangeScopedGuard, CollapsePage collapse)
+PageFile::PageFile(unsigned fixed, bool trial, bool rangeScopedGuard, CollapsePage collapse, bool stripe)
     : permits_(std::clamp(fixed, 1U, PageWorkers::kMaximum)), trial_(trial),
-      rangeScopedGuard_(rangeScopedGuard), collapse_(collapse), control_(fixed), since_(Clock::now()) {}
+      rangeScopedGuard_(rangeScopedGuard), collapse_(collapse),
+      stripeNodes_(stripe && collapse ? PagePreference::allowedNodes() : 0),
+      control_(fixed), since_(Clock::now()) {}
 
-PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait) {
+PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset) {
     const auto t = Clock::now();
     permits_.acquire();
     wait = std::chrono::duration<double>(Clock::now() - t).count();
     const auto active = ++populating_;
-    auto batch = populate(start, length, collapse_);
+    // Rotate the seed's preferred node independently of the receiving
+    // CPU. Restore the worker policy before returning to socket I/O.
+    auto batch = [&] {
+#ifdef __linux__
+        if (!stripeNodes_) return populate(start, length, collapse_);
+        const auto started = Clock::now();
+        const auto cpu = cpuSeconds();
+        PageBatch result;
+        {
+            PagePreference preference(PagePreference::stripeNode(stripeNodes_, offset));
+            result = populate(start, length, collapse_);
+        }
+        result.cpuSeconds = std::max(0., cpuSeconds() - cpu);
+        result.seconds = std::chrono::duration<double>(Clock::now() - started).count();
+        return result;
+#else
+        return populate(start, length, collapse_);
+#endif
+    }();
     if (collapse_ && batch.error) bypass_.store(true, std::memory_order_release);
     batch.peak = active;
     --populating_;

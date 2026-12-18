@@ -133,7 +133,8 @@ def main():
             fresh = {"CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME": "populate"}
             for options in (fresh,
                             fresh | {"CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO": "inline2m"},
-                            fresh | {"CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO": "split2m"}):
+                            fresh | {"CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO": "split2m"},
+                            fresh | {"CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO": "stripe2m"}):
                 child = env | options | {"CPNETFLUX_TMPFS_WINDOWS": "1",
                                          "CPNETFLUX_RECEIVER_CPU_PROFILE": "1"}
                 result = subprocess.run(experiment, env=child, capture_output=True, timeout=25)
