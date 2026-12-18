@@ -732,6 +732,30 @@ TEST(ReceiveLocality, ParsesOnlySupportedExperimentalHandoffIntervals) {
     EXPECT_FALSE(parseExperimentalHandoffReprobeMiB("64x"));
 }
 
+TEST(ReceiveLocality, SplitRejoinsOnceAfterFileFallbackWithoutChangingNormalCursor) {
+    using namespace cpnetflux::core::io::receive_locality;
+    HandoffCursor c;
+    c.startOn(3, 1);
+    EXPECT_EQ(c.preferred, 1);
+    for (unsigned i = 0; i < HandoffCursor::maxMisses; ++i)
+        c.afterFrame(c.interval, [] { return 3; });
+    EXPECT_TRUE(c.localityStopped);
+    EXPECT_TRUE(c.rejoin());
+    EXPECT_EQ(c.preferred, 3);
+    EXPECT_EQ(c.remaining, c.interval);
+    EXPECT_FALSE(c.localityStopped);
+    EXPECT_EQ(c.localityStopEvents, 1u);
+    EXPECT_FALSE(c.rejoin());
+    HandoffCursor single;
+    single.startOn(3, -1);
+    EXPECT_EQ(single.preferred, 3);
+    EXPECT_FALSE(single.rejoin());
+    HandoffCursor probe(4ULL << 20, 64ULL << 20);
+    probe.startOn(3, 1);
+    EXPECT_EQ(probe.preferred, 3);
+    EXPECT_FALSE(probe.rejoin());
+}
+
 TEST(ReceiveLocality, HandoffCursorUsesConfiguredFrameCheckInterval) {
     using namespace cpnetflux::core::io::receive_locality;
     constexpr std::uint64_t interval = 16ULL << 20;

@@ -1145,7 +1145,7 @@ class RangeFileCoordinator {
                 std::getenv("CPNETFLUX_TMPFS_PREPARE") || directSetting)
                 return Status::invalidArgument("collapse2m needs fresh aligned automatic TCP ranges");
             pageLimit = storage::PageWorkers::kMaximum;
-            inlinePages = std::string_view(folio) == "inline2m";
+            inlinePages = std::string_view(folio) == "inline2m" || std::string_view(folio) == "split2m";
             prefer = !inlinePages;
         }
         bool rangeScopedGuard = false;
@@ -2883,12 +2883,15 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     };
     const auto* frameHint = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME");
     const auto* large = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO");
+    const bool splitPages = large && std::string_view(large) == "split2m";
+    if (splitPages && (!automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes))
+        return Status::invalidArgument("split2m requires automatic handoff without reprobe");
     if (frameHint && (std::string_view(frameHint) != "populate" || mode != TmpfsMode::Off || resume ||
                   pagePreparation || !compatible() || !context->policy.autoTmpfsHandoff ||
-                  (large && std::string_view(large) != "inline2m")))
+                  (large && !splitPages && std::string_view(large) != "inline2m")))
         return Status::invalidArgument("frame population requires fresh automatic plain TCP with no competing policy");
     if (large) {
-        if ((std::string_view(large) != "collapse2m" && std::string_view(large) != "inline2m") ||
+        if ((!splitPages && std::string_view(large) != "collapse2m" && std::string_view(large) != "inline2m") ||
             mode != TmpfsMode::Off || resume ||
             pagePreparation || std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_GUARD_SCOPE") || !compatible())
             return Status::invalidArgument("collapse2m requires fresh automatic plain TCP without other write policies");
@@ -3605,7 +3608,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     // Yield only between certified frames. The next owner resumes
                     // at readNextHeader with the same live V3 lease and mapping.
                     if (timing.tmpfsMode == TmpfsMode::HandoffReadv &&
-                        cursor.afterFrame(directLogicalBytes, receive_locality::currentNode))
+                        ((cursor.returnNode >= 0 && rangeEntry->pageFile->bypass() && cursor.rejoin()) ||
+                         cursor.afterFrame(directLogicalBytes, receive_locality::currentNode)))
                         return Status::ok();
                     continue;
                 }
@@ -3800,9 +3804,11 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         pool = context->handoffs;
                     }
                     timing.receivePoolWorkers = pool->size();
-                    timing.receivePreferredNode = pool->preferred();
+                    const bool alternate = splitPages && channelIndex % 2 && pool->alternate() >= 0 &&
+                        rangeEntry && rangeEntry->pageFile && !rangeEntry->pageFile->bypass();
+                    timing.receivePreferredNode = alternate ? pool->alternate() : pool->preferred();
                     auto result = pool->run(work, cursor, timing.receivePoolWaitSeconds,
-                                            context->policy.limits.taskDeadline);
+                                            context->policy.limits.taskDeadline, alternate);
                     timing.receiveHandoffs = cursor.yields;
                     timing.receiveHandoffLocalityMissSamples = cursor.localityMissSamples;
                     timing.receiveHandoffLocalityStopEvents = cursor.localityStopEvents;

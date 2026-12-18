@@ -13,7 +13,8 @@ def audit(root):
     rows=[]
     for f in sorted(root.glob('double-?-?-*.json')):
         r=read(f)
-        s=str(r['src']); d=str(3-r['src']); c=r['result']; u=c['report']; t=u['file_timings']
+        s=str(r['src']); d=str(3-r['src']); c=r['result']; u=c['report']; t=u.get('file_timings',[])
+        bare=root.name.startswith('rx-bare')
         pages=[z['mapped_write']['page_preparation'] for z in t]
         def pg(k):return sum(z[k] for z in pages)
         def tot(k):return sum(z[k] for z in t)
@@ -24,21 +25,27 @@ def audit(root):
         assert n==16*G==u['bytes_transferred'] and u['result']=='pass'
         assert r['target']['hashes']==read(root/f'double-source-{s}.json')['hashes']
         assert u['actual_transport']=='v3' and u['data_transport']=='tcp' and u['checksum_algorithm']=='crc32c'
-        assert u['connections']==u['file_parallelism']==8 and len(t)==16
+        assert u['connections']==u['file_parallelism']==8 and (bare or len(t)==(64 if a=='fine' else 16))
         assert u['receiver_policy']['manifest_flush_interval_chunks']==16
         assert u['receiver_policy']['range_checkpoint_batch_chunks_effective']==256
         assert not u['resume'] and u['completed_files']==1 and u['automatic_tcp_download']
         assert all(len(b[h][1])==16 and not delta('oom_kill',h) for h in '12')
         assert all(z['data_local_address']=='192.168.100.'+d and z['data_peer_address']=='192.168.100.'+s for z in u['lane_endpoints'] if z['data_connections'])
         assert delta('tx_bytes',s)>=n and delta('rx_bytes')>=n
-        assert all(z['mapped_write']['map_calls']==z['mapped_write']['unmap_calls'] and not z['mapped_write']['map_failures'] for z in t)
-        assert sum(z['mapped_write']['direct_received_bytes'] for z in t)==n
-        if a in ('both','frame'):
-            assert pg('collapsed_bytes')+pg('frame_bytes')==n and not pg('frame_failures')
-        assert pg('collapse_attempts')==pg('collapsed_bytes')//2097152+pg('failures')
-        saves=sum(z['range_observation']['manifest_save']['attempts'] for z in t)
-        boundaries=obs('checkpoint_manifest_flush_calls')
-        assert saves==boundaries+3
+        if bare:
+            assert not t and '--phase-timing' not in c['argv']
+            assert 'CPNETFLUX_TMPFS_WINDOWS' not in c['mode_env']
+            assert u['handoff_readv_bytes']==(n if d=='2' else 0)
+            saves=boundaries=''
+        else:
+            assert all(z['mapped_write']['map_calls']==z['mapped_write']['unmap_calls'] and not z['mapped_write']['map_failures'] for z in t)
+            assert sum(z['mapped_write']['direct_received_bytes'] for z in t)==n
+            if a in ('both','frame','fine','split'):
+                assert pg('collapsed_bytes')+pg('frame_bytes')==n and not pg('frame_failures')
+            assert pg('collapse_attempts')==pg('collapsed_bytes')//2097152+pg('failures')
+            saves=sum(z['range_observation']['manifest_save']['attempts'] for z in t)
+            boundaries=obs('checkpoint_manifest_flush_calls')
+            assert saves==boundaries+3
         tx=[x for x in b[s][1] if 59000<=x['local_port']<59016]
         assert len(tx)==8
         def net(k):return sum(x[k] for x in tx)
@@ -47,8 +54,8 @@ def audit(root):
             assert not z['tmpfs_time_overflow'] and z['tmpfs_tick_ms']==50
             for q in z['tmpfs_time']:
                 ticks[q['tick']]+=q['node0']+q['node1']+q['other']
-        assert sum(ticks.values())==n
-        vals=[ticks[k]*8/5e7 for k in range(max(ticks)+1)]
+        assert sum(ticks.values())==(0 if bare else n)
+        vals=[ticks[k]*8/5e7 for k in range(max(ticks,default=-1)+1)]
         fast=run=longest=0
         for v in vals:
             run=run+50 if v>=90 else 0
@@ -68,9 +75,17 @@ def audit(root):
             retrans=net('retrans_total'),rebytes=net('bytes_retrans'),re_pct=net('bytes_retrans')*100/n,oob=delta('rx_out_of_buffer'),phy=delta('rx_discards_phy'),
             softnet=delta('softnet'),rwnd_pct=100*net('rwnd_limited_us')/net('busy_time_us'),swapped=delta('swapout')+delta('swapout',s),
             frame_gib=sum(z.get('frame_bytes',0) for z in pages)/G,
-            saves=saves,boundaries=boundaries,fast_ms=fast,longest_ms=longest,peak250=max(sum(vals[k:k+5]) for k in range(len(vals)))/5,
+            saves=saves,boundaries=boundaries,fast_ms=fast,longest_ms=longest,peak250=max((sum(vals[k:k+5]) for k in range(len(vals))),default=0)/5,
             **{f'ms{j*500}':sum(vals[j*10:j*10+10])/10 if len(vals)>=(j+1)*10 else '' for j in range(4)},
             file=f.name,sha256=hashlib.sha256(f.read_bytes()).hexdigest())
+        if bare:
+            for k in ('lane_cpu worker_cpu entry_wait io_sum crc_sum handoffs stops n0_gib coverage prep_cpu '
+                      'prep_wall_sum prep_wait_sum prep_failure frame_gib fast_ms longest_ms peak250').split():
+                row[k]=''
+            row['tail_ms']=''
+        else:
+            last={j:max(w['tick'] for z in t if z['channel_index']==j for w in z['tmpfs_time']) for j in range(8)}
+            row['tail_ms']=50*(max(last.values())-min(last.values()))
         rows.append(row)
     for group in read(root/'groups.json')['groups']:
         _,reps,algs=group.split(':')
@@ -87,4 +102,4 @@ if __name__=='__main__':
         save(root/'verified.csv',rows)
         for key in sorted(set((r['dst'],r['mode']) for r in rows)):
             selected=[r for r in rows if (r['dst'],r['mode'])==key]
-            print(key,len(selected),*[round(st.median(r[k] for r in selected),3) for k in ('gbps','cpu_gib','coverage','rwnd_pct','longest_ms','oob','re_pct')])
+            print(key,len(selected),*[round(st.median(r[k] for r in selected),3) if selected[0][k]!='' else '-' for k in ('gbps','cpu_gib','coverage','rwnd_pct','longest_ms','oob','re_pct')])

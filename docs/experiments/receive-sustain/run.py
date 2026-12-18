@@ -57,12 +57,18 @@ def ident(v):
     assert output('git','rev-parse','HEAD')==stamp.splitlines()[0]
     sp.run(['git','diff','--quiet','HEAD'],check=True)
     return stamp
-def service(v,port):
+def service(v,port,fine=False):
+    if v in servers:
+        servers[v].terminate()
+        servers[v].wait(5)
+    server_env=env.copy()
+    if fine:server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='8'
+
     b=base/v/'bin'
     argv=[b/'cpnetflux-gridftp-server','--root',root/'src','--host',ip(H),'--port',str(port),
           '--data-port-base',str(59000+(port-46500)*16),'--access-policy','read-only']
-    with (out/(v+'.log')).open('xb') as log:
-        proc=sp.Popen(argv,env=env,stdin=sp.DEVNULL,stdout=log,stderr=log)
+    with (out/(v+'.log')).open('ab') as log:
+        proc=sp.Popen(argv,env=server_env,stdin=sp.DEVNULL,stdout=log,stderr=log)
     servers[v]=proc
     for i in range(80):
         if proc.poll()!=None:break
@@ -210,9 +216,11 @@ def run(k,label,src,alg,v,port):
         opts['CPNETFLUX_RECEIVER_PAGE_FAULT_PROFILE']='1'
     if alg=='folio':
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='collapse2m'
-    if alg in ('inline','both'):
+    if alg in ('inline','both','fine'):
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='inline2m'
-    if alg in ('frame','both'):
+    if alg=='split':
+        opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']='split2m'
+    if alg in ('frame','both','split','fine'):
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME']='populate'
     if alg=='off':
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE']='off'
@@ -369,7 +377,7 @@ def control():
             k,repeats,series=group.split(':')
             algorithms=series.split(',')
             assert k=='double' and len(set(algorithms))==len(algorithms)
-            assert set(algorithms)<=set('auto folio off inline both frame'.split())
+            assert set(algorithms)<=set('auto folio off inline both frame split fine'.split())
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
@@ -396,6 +404,10 @@ def control():
                         v=opt
                         label=f'{k}-{src}-{rep}-{alg}'
                         print(label,end=' ',flush=True)
+                        # Restart both treatments for the range-size comparison.
+                        # Retain identical control and data ports.
+                        if 'fine' in algorithms:
+                            call(src,service,v,ports[v],alg=='fine')
                         for attempt in range(1200):
                             if not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established'):
                                 a0=stats()
@@ -420,6 +432,8 @@ def control():
                         save(label,row)
                         if res['rc']:raise RuntimeError(res.get('failure','client failed'))
                         cp=res['report']
+                        if not out.name.startswith('rx-bare'):
+                            assert len(cp['file_timings'])==(64 if alg=='fine' else 16)
                         assert cp['result']=='pass' and cp['data_transport']=='tcp' and cp['actual_transport']=='v3'
                         assert cp['connections']==8 and cp['file_parallelism']==8, (label,cp['connections'],cp['file_parallelism'])
                         assert cp['automatic_tcp_download'] and cp['bytes_transferred']==total and cp['completed_files']==len(sizes[k]) and cp['checksum_algorithm']=='crc32c'
@@ -434,7 +448,7 @@ def control():
                         row['swap_pages']=[b[h][0]['swapout']-a[h]['swapout'] for h in (1,2)]
                         assert all(b[h][0]['oom_kill']==a[h]['oom_kill'] for h in (1,2))
                         if alg!='off' and not out.name.startswith('rx-bare'):
-                            huge=alg in ('folio','inline','both')
+                            huge=alg in ('folio','inline','both','split','fine')
                             pages=[t['mapped_write']['page_preparation'] for t in cp['file_timings']]
                             sums={key:sum(p[key] for p in pages) for key in ('collapse_attempts','collapsed_bytes','failures','bypass_bytes')}
                             row['folio_stats']=sums
@@ -443,10 +457,10 @@ def control():
                             assert all(p['collapse_errno'] in (0,11,12) and bool(p['collapse_errno'])==bool(p['failures']) for p in pages)
                             assert all(p['bytes']==p['collapsed_bytes'] and p['bytes']%(2*M)==0 for p in pages)
                             assert sum(t['mapped_write']['direct_received_bytes'] for t in cp['file_timings'])==total
-                            if alg in ('frame','both'):
+                            if alg in ('frame','both','split','fine'):
                                 assert sum(p['frame_bytes']+p['collapsed_bytes'] for p in pages)==total
                                 assert not any(p['frame_failures'] for p in pages)
-                            if alg in ('inline','both'):
+                            if alg in ('inline','both','split','fine'):
                                 assert all(p['inline_batches']==p['batches'] for p in pages)
                             assert cp['automatic_tmpfs_handoff_enabled']
                             assert sums['collapse_attempts']>0 if huge else sums['collapse_attempts']==0

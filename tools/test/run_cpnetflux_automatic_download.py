@@ -131,7 +131,9 @@ def main():
             experiment = trial.copy()
             experiment[experiment.index("--source-dir") + 1] = single.name
             fresh = {"CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME": "populate"}
-            for options in (fresh, fresh | {"CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO": "inline2m"}):
+            for options in (fresh,
+                            fresh | {"CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO": "inline2m"},
+                            fresh | {"CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO": "split2m"}):
                 child = env | options | {"CPNETFLUX_TMPFS_WINDOWS": "1",
                                          "CPNETFLUX_RECEIVER_CPU_PROFILE": "1"}
                 result = subprocess.run(experiment, env=child, capture_output=True, timeout=25)
@@ -139,6 +141,10 @@ def main():
                 info = json.loads(summary.read_text())
                 for original in single.iterdir():
                     assert file_sha256(original) == file_sha256(dest / original.name)
+                if "CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO" in options:
+                    stats = [t["mapped_write"]["page_preparation"] for t in info["file_timings"]]
+                    assert sum(p["collapse_attempts"] for p in stats) > 0
+                    assert all(p["inline_batches"] == p["batches"] for p in stats)
                 for t in info["file_timings"]:
                     assert t["relative_path"] == "aligned"
                     m = t["mapped_write"]

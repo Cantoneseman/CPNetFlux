@@ -73,6 +73,26 @@ struct HandoffCursor {
     bool localityReprobeInFlight = false;
     bool localityReprobeDisabled = false;
 
+    // A range may return once to the ordinary-page target. The optional
+    // reprobe experiment has its own state machine and never splits.
+    int returnNode = -1;
+    void startOn(int home, int alternate) noexcept {
+        const bool split = !reprobeInterval && alternate >= 0 && home >= 0 && alternate != home;
+        preferred = split ? alternate : home;
+        returnNode = split ? home : -1;
+    }
+    bool rejoin() noexcept {
+        if (returnNode < 0) return false;
+        preferred = returnNode;
+        returnNode = -1;
+        remaining = interval;
+        misses = 0;
+        localityStopped = false;
+        ++yields;
+        yielded = true;
+        return true;
+    }
+
     template<class Sample>
     bool afterFrame(std::size_t bytes, Sample sample) noexcept {
         if (preferred < 0 || (localityStopped && (!reprobeInterval || localityReprobeDisabled)))
@@ -234,6 +254,7 @@ class HandoffPool {
     std::vector<std::thread> workers_;
     unsigned arrived_ = 0;
     int preferred_ = -1;
+    int alternate_ = -1;
     bool stopping_ = false;
 
     void serve(unsigned index) {
@@ -281,13 +302,22 @@ class HandoffPool {
                 workers_.emplace_back([this,i] { serve(i); });
             std::unique_lock lock(mutex_);
             ready_.wait(lock, [&] { return arrived_ == count; });
-            unsigned largest = 0;
+            unsigned largest = 0, second = 0;
             for (unsigned i = 0; i < count; ++i) {
                 const int node = slots_[i].node;
                 if (node < 0) continue;
                 unsigned votes = 0;
                 for (unsigned j = 0; j < count; ++j) votes += slots_[j].node == node;
-                if (votes > largest) { preferred_ = node; largest = votes; }
+                if (node == preferred_ || node == alternate_) continue;
+                if (votes > largest) {
+                    alternate_ = preferred_;
+                    second = largest;
+                    preferred_ = node;
+                    largest = votes;
+                } else if (votes > second) {
+                    alternate_ = node;
+                    second = votes;
+                }
             }
         } catch (...) { stop(); throw; }
     }
@@ -295,12 +325,15 @@ class HandoffPool {
     unsigned size() const noexcept { return static_cast<unsigned>(workers_.size()); }
     int preferred() const noexcept { return preferred_; }
 
+    int alternate() const noexcept { return alternate_; }
+
     common::Status run(std::function<common::Status()> op, HandoffCursor& cursor,
-                       double& wait, std::optional<Clock::time_point> deadline) {
+                       double& wait, std::optional<Clock::time_point> deadline,
+                       bool useAlternate = false) {
         Job job;
         job.operation = std::move(op);
         job.deadline = deadline;
-        cursor.preferred = preferred_;
+        cursor.startOn(preferred_, useAlternate ? alternate_ : -1);
         unsigned previous = size();
         do {
             cursor.yielded = false;
@@ -310,7 +343,7 @@ class HandoffPool {
             for (unsigned i = 0; i < size(); ++i) {
                 if (slots_[i].job || i == previous) continue;
                 if (chosen == size()) chosen = i;
-                if (slots_[i].node == preferred_) { chosen = i; break; }
+                if (slots_[i].node == cursor.preferred) { chosen = i; break; }
             }
             if (chosen == size() || stopping_)
                 return common::Status::runtimeError("receive handoff capacity exhausted");
