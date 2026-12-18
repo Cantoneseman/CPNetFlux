@@ -236,10 +236,12 @@ def run(k,label,src,alg,v,port):
     if alg.startswith('device'):
         opts['CPNETFLUX_EXPERIMENTAL_RX_DEVICE']='1'
         alg=alg.removeprefix('device')
-    elif alg.startswith(('sync','ahead')):
-        prefix='sync' if alg.startswith('sync') else 'ahead'
-        opts['CPNETFLUX_EXPERIMENTAL_RX_TAIL']=prefix
-        alg=alg.removeprefix(prefix)
+    else:
+        for prefix in ('sync','ahead','demand','probe'):
+            if alg.startswith(prefix):
+                opts['CPNETFLUX_EXPERIMENTAL_RX_TAIL']=prefix
+                alg=alg.removeprefix(prefix)
+                break
     if alg.startswith('peek'):
         opts['CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD']='1'
         alg=alg.removeprefix('peek')
@@ -434,7 +436,7 @@ def control():
                 for dispatch in ('','smart','forecast')
                 for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
                 for layout in ('','stripe')} | {
-                prefix+path for prefix in ('peek','device','sync','ahead')
+                prefix+path for prefix in ('peek','device','sync','ahead','demand','probe')
                 for path in ('packedsmarttaper','packedoverlap6stripetaper')}
             if k=='gb25':
                 assert all(m=='auto' or m.endswith('taper') for m in algorithms)
@@ -538,7 +540,11 @@ def control():
                             assert all(p['bytes']==p['collapsed_bytes'] and p['bytes']%(2*M)==0 for p in pages)
                             assert sum(t['mapped_write']['direct_received_bytes'] for t in cp['file_timings'])==total
                             if alg not in ('auto','inline','folio'):
-                                assert sum(p['frame_bytes']+p['collapsed_bytes'] for p in pages)==total
+                                demand=sum(p.get('demand_bytes',0) for p in pages)
+                                if alg.startswith('demand'):
+                                    assert demand>0 and not any(p['frame_attempts'] for p in pages)
+                                else:assert demand==0
+                                assert sum(p['frame_bytes']+p['collapsed_bytes'] for p in pages)+demand==total
                                 assert not any(p['frame_failures'] for p in pages)
                             if huge and alg!='folio':
                                 if 'overlap' in alg:
@@ -550,7 +556,7 @@ def control():
                                     assert all(p['inline_batches']==p['batches'] for p in pages)
                                 if 'flow' in alg:
                                     assert sum(p['feedback_samples'] for p in pages)>0
-                            if alg.startswith(('sync','ahead')):
+                            if alg.startswith(('sync','ahead','demand','probe')):
                                 cutoff=total//5*4//(2*M)*(2*M)
                                 assert all(p['planned_base_offset']==cutoff for p in pages)
                                 assert sums['collapsed_bytes']<=cutoff

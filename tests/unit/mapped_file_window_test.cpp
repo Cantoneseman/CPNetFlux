@@ -807,6 +807,137 @@ TEST(TmpfsPagePipeline, ControlledSwitchKeepsTheSameOffsetsAndOnlyPreparesOneFra
     }
 }
 
+TEST(TmpfsPagePipeline, DemandTailAccountsOnlyCompletedReadsAcrossMappingsAndRejection) {
+    using namespace cpnetflux::storage;
+    constexpr auto frame = 256U << 10;
+    constexpr auto edge = MappedFileWindow::kWindowBytes;
+    constexpr auto end = edge + frame + 17;
+    for (bool fail : {false,true}) for (bool overlap : {false,true}) {
+        WindowFile tmp;
+        ASSERT_TRUE(tmp.file.resize(end + frame).isOk());
+        MappedFileWindow w(tmp.file.fd(),end + frame);
+        const auto ok = +[](void*,std::size_t){return 0;};
+        const auto bad = +[](void*,std::size_t){return ENOMEM;};
+        auto file = std::make_shared<PageFile>(6,false,false,fail ? bad : ok);
+        w.prepareInline(file,end);
+        w.enableFramePopulation();
+        w.enableTransition(std::make_shared<PageWorkers>(),std::make_shared<PageFile>(8),overlap);
+        w.setOrdinaryTail(edge-kFolioBytes,false,true);
+        const auto start = edge-2*kFolioBytes;
+        const auto cutoff = fail ? start : edge-kFolioBytes;
+        for (auto pos=start; pos<end; pos+=frame) {
+            const auto bytes = std::min<std::uint64_t>(frame,end-pos);
+            auto span = w.writableSpan(pos,bytes);
+            ASSERT_TRUE(span.isOk());
+            EXPECT_EQ(w.stats().pages.demandBytes, pos > cutoff ? pos-cutoff : 0);
+            std::fill(span.value().begin(),span.value().end(),17);
+            w.recordDirectReceive(bytes);
+        }
+        EXPECT_FALSE(w.writableSpan(end,frame).isOk());
+        ASSERT_TRUE(w.close().isOk());
+        EXPECT_EQ(w.stats().pages.demandBytes,end-cutoff);
+        EXPECT_EQ(w.stats().pages.bypassBytes,end-cutoff);
+        EXPECT_EQ(w.stats().pages.collapsedBytes,cutoff-start);
+        EXPECT_EQ(w.stats().pages.frameAttempts,0U);
+        EXPECT_EQ(w.stats().pages.failures,fail ? 1U : 0U);
+        EXPECT_EQ(w.stats().pages.ordinaryAhead,0U);
+        EXPECT_EQ(w.stats().unmapCalls,2U);
+    }
+}
+
+TEST(TmpfsPagePipeline, DemandBorrowAbandonedBeforeReceiveHasNoPayloadCredit) {
+    using namespace cpnetflux::storage;
+    WindowFile tmp;
+    ASSERT_TRUE(tmp.file.resize(kFolioBytes+17).isOk());
+    MappedFileWindow w(tmp.file.fd(),kFolioBytes+17);
+    w.prepareInline(std::make_shared<PageFile>(8,false,false,collapseTmpfsPage),kFolioBytes+17);
+    w.enableFramePopulation();
+    w.enableTransition(nullptr,std::make_shared<PageFile>(8),false);
+    w.setOrdinaryTail(kFolioBytes,false,true);
+    ASSERT_TRUE(w.writableSpan(kFolioBytes,17).isOk());
+    ASSERT_TRUE(w.close().isOk());
+    EXPECT_EQ(w.stats().pages.demandBytes,0U);
+    EXPECT_EQ(w.stats().pages.frameAttempts,0U);
+    EXPECT_EQ(w.stats().directReceivedBytes,0U);
+}
+
+TEST(TmpfsPagePipeline, OrdinaryProbeRelinquishesExactlyTwoCreditsOnRegression) {
+    using namespace cpnetflux::storage;
+    for (auto reason : {OrdinaryProbe::Wait,OrdinaryProbe::Slower,OrdinaryProbe::Cost,OrdinaryProbe::Error}) {
+        OrdinaryProbe p;
+        std::counting_semaphore<8> permits(8);
+        PageBatch b;
+        b.length = OrdinaryProbe::window;
+        b.seconds = b.cpuSeconds = 1;
+        b.peak = 8;
+        p.observe(OrdinaryProbe::Baseline,b,0,1,permits);
+        ASSERT_EQ(p.stage(),OrdinaryProbe::Six);
+        for (int i=0;i<6;++i) ASSERT_TRUE(permits.try_acquire());
+        EXPECT_FALSE(permits.try_acquire());
+        permits.release(6);
+        b.cpuSeconds = .8;
+        p.observe(OrdinaryProbe::Six,b,0,2,permits);
+        ASSERT_EQ(p.stage(),OrdinaryProbe::Six);
+        b.cpuSeconds = reason == OrdinaryProbe::Cost ? 1 : .8;
+        b.seconds = reason == OrdinaryProbe::Slower ? 1.2 : 1;
+        b.error = reason == OrdinaryProbe::Error ? EIO : 0;
+        p.observe(OrdinaryProbe::Six,b,reason == OrdinaryProbe::Wait ? .2 : 0,4,permits);
+        EXPECT_EQ(p.stage(),OrdinaryProbe::Done);
+        EXPECT_EQ(b.probeExit,reason);
+        p.observe(OrdinaryProbe::Six,b,0,5,permits);
+        EXPECT_EQ(b.probeTransitions,2U);
+        for (int i=0;i<8;++i) ASSERT_TRUE(permits.try_acquire());
+        EXPECT_FALSE(permits.try_acquire());
+    }
+}
+
+TEST(TmpfsPagePipeline, OrdinaryProbeAllowsStaggeredLanesAndIgnoresStaleResults) {
+    using namespace cpnetflux::storage;
+    OrdinaryProbe p;
+    std::counting_semaphore<8> permits(8);
+    PageBatch b;
+    b.length = OrdinaryProbe::window;
+    b.peak = 2;
+    b.seconds = b.cpuSeconds = 1;
+    p.observe(OrdinaryProbe::Baseline,b,0,1,permits);
+    ASSERT_EQ(p.stage(),OrdinaryProbe::Baseline);
+    b.peak = 7;
+    p.observe(OrdinaryProbe::Baseline,b,0,2,permits);
+    ASSERT_EQ(p.stage(),OrdinaryProbe::Six);
+    p.observe(OrdinaryProbe::Baseline,b,1,3,permits);
+    EXPECT_EQ(p.stage(),OrdinaryProbe::Six);
+    EXPECT_EQ(b.probeTransitions,1U);
+}
+
+TEST(TmpfsPagePipeline, OrdinaryProbeSkipsLowPressureAndNeverWaitsToShrink) {
+    using namespace cpnetflux::storage;
+    for (unsigned peak : {6U,8U}) {
+        OrdinaryProbe p;
+        std::counting_semaphore<8> permits(1);
+        PageBatch b;
+        b.length = OrdinaryProbe::window;
+        b.peak = peak;
+        b.seconds = b.cpuSeconds = 1;
+        for (unsigned i=1;i<=64;++i) p.observe(OrdinaryProbe::Baseline,b,0,i,permits);
+        EXPECT_EQ(p.stage(),OrdinaryProbe::Done);
+        EXPECT_EQ(b.probeExit,peak == 6 ? OrdinaryProbe::NoPressure : OrdinaryProbe::Busy);
+        ASSERT_TRUE(permits.try_acquire());
+        EXPECT_FALSE(permits.try_acquire());
+    }
+}
+
+TEST(ReceiveLocality, FirstAssignmentCapturesOnlyIdleCandidates) {
+    using namespace cpnetflux::core::io::receive_locality;
+    HandoffPool pool(2);
+    HandoffCursor cursor;
+    IdleNodes idle;
+    double wait = 0;
+    ASSERT_TRUE(pool.run([]{return cpnetflux::common::Status::ok();},cursor,wait,{},
+                         false,-1,nullptr,&idle).isOk());
+    EXPECT_EQ(idle.zero+idle.one+idle.other,6U);
+    EXPECT_EQ(idle.chosen,pool.preferred());
+}
+
 TEST(TmpfsPagePipeline, PlannedTailDrainsOnAbortAndKeepsActualRejectionSeparate) {
     using namespace cpnetflux::storage;
     constexpr auto frame = 256U << 10;

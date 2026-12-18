@@ -11,7 +11,7 @@ def digest(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f,'sha256').hexdigest()
 SIZE=25_000_000_000
-def run(build, *, lookahead=False, placement=False):
+def run(build, *, lookahead=False, placement=False, demand=False):
     assert __debug__ and len(os.sched_getaffinity(0))>=16 and shutil.disk_usage('/dev/shm').free>2*SIZE+4*G
     with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='cpnetflux-capacity-resume-') as tmp:
         root=Path(tmp)
@@ -45,11 +45,11 @@ def run(build, *, lookahead=False, placement=False):
                      'CPNETFLUX_EXPERIMENTAL_RX_TRIAL':'overlap6'}
             if lookahead:
                 options['CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD']='1'
-            if placement:
-                options['CPNETFLUX_EXPERIMENTAL_RX_TAIL']='ahead'
+            if placement or demand:
+                options['CPNETFLUX_EXPERIMENTAL_RX_TAIL']='demand' if demand else 'ahead'
             client=sp.Popen(command,env=env|options|{'CPNETFLUX_V3_PROTOCOL_TRACE':'1','CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO':'stripe2m',
                 'CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME':'populate'},stdout=sp.DEVNULL,stderr=trace,stdin=sp.DEVNULL)
-            threshold=20224 if placement else 12288
+            threshold=20224 if placement or demand else 12288
             try:
                 deadline=time.monotonic()+30
                 while not manifest.is_file() or count()<threshold:
@@ -82,6 +82,7 @@ def run(build, *, lookahead=False, placement=False):
                 assert a.read()==b.read()
             detail = {'lookahead':True} if lookahead else {}
             if placement:detail.update(ordinary_ahead=True)
+            if demand:detail.update(ordinary_demand=True)
             print(json.dumps(dict(**detail,binary=digest(build/'cpnetflux'),bytes=SIZE,tail_frame=SIZE%(256<<10),sha256=sha,
                 fresh_ranges=32,interrupted_chunks=saved,resume_ranges=16,resume_skipped=report['resume_skipped_bytes'],
                 state='committed',result='pass'),indent=2))
@@ -89,7 +90,7 @@ def run(build, *, lookahead=False, placement=False):
             server.terminate()
             server.wait(timeout=10)
 if __name__=='__main__':
-    if len(sys.argv) not in (2,3) or (len(sys.argv)==3 and sys.argv[2] not in ('--lookahead','--ordinary-ahead')):
-        raise SystemExit('usage: resume25.py build [--lookahead|--ordinary-ahead]')
+    if len(sys.argv) not in (2,3) or (len(sys.argv)==3 and sys.argv[2] not in ('--lookahead','--ordinary-ahead','--ordinary-demand')):
+        raise SystemExit('usage: resume25.py build [--lookahead|--ordinary-ahead|--ordinary-demand]')
     run(Path(sys.argv[1]).resolve(),lookahead='--lookahead' in sys.argv[2:],
-        placement='--ordinary-ahead' in sys.argv[2:])
+        placement='--ordinary-ahead' in sys.argv[2:],demand='--ordinary-demand' in sys.argv[2:])

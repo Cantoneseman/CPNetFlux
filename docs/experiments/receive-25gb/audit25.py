@@ -30,7 +30,7 @@ def analyze(root, path, links, flows, ticks, phases):
     assert x['label']==path.stem
     path_mode=mode
     trial=''
-    for prefix in ('device','sync','ahead'):
+    for prefix in ('device','sync','ahead','demand','probe'):
         if mode.startswith(prefix):
             trial=prefix
             path_mode=mode.removeprefix(prefix)
@@ -66,7 +66,7 @@ def analyze(root, path, links, flows, ticks, phases):
     env=result['mode_env']
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TRIAL','')==MODES[path_mode]
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_DEVICE')==('1' if trial=='device' else None)
-    assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TAIL')==(trial if trial in ('sync','ahead') else None)
+    assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TAIL')==(trial if trial in ('sync','ahead','demand','probe') else None)
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD')==('1' if mode.startswith('peek') else None)
     assert env.get('CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT')==('1' if path_mode.removeprefix('peek').startswith('packed') else None)
     assert env.get('CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO')==(
@@ -148,8 +148,13 @@ def analyze(root, path, links, flows, ticks, phases):
             assert offset==(SIZE if i==31 else 2*M*(SIZE*units//(256*M)))
     assert offset==SIZE
     if mode!='auto':
-        assert tot('frame_bytes')+tot('collapsed_bytes')==SIZE
-        assert tot('frame_bytes')==tot('bypass_bytes') and tot('frame_failures')==0
+        demand=sum(t['mapped_write']['page_preparation'].get('demand_bytes',0) for t in times)
+        if trial=='demand':
+            assert demand>0 and tot('frame_attempts')==tot('frame_bytes')==0
+        else:
+            assert demand==0
+        assert tot('frame_bytes')+tot('collapsed_bytes')+demand==SIZE
+        assert tot('frame_bytes')+demand==tot('bypass_bytes') and tot('frame_failures')==0
         assert tot('collapse_attempts')==tot('collapsed_bytes')//(2*M)+tot('failures')
     saves=sum(t['range_observation']['manifest_save']['attempts'] for t in times)
     assert saves==sum(t['range_observation']['checkpoint_manifest_flush_calls'] for t in times)+3

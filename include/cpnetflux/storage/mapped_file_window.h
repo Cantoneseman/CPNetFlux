@@ -61,14 +61,17 @@ class MappedFileWindow {
     void enableTransition(std::shared_ptr<PageWorkers> pool,
                           std::shared_ptr<PageFile> ordinary, bool overlapFolio);
     // Diagnostic cutoff is a file offset, never an allocation failure.
-    // Both arms use the same per-frame PageFile operation.
-    void setOrdinaryTail(std::uint64_t offset, bool ahead) noexcept {
-        if (!ordinary_ || !offset || offset % kFolioBytes || (ahead && !extentPool_)) return;
+    void setOrdinaryTail(std::uint64_t offset, bool ahead, bool demand = false) noexcept {
+        if (!ordinary_ || !offset || offset % kFolioBytes || (ahead && (!extentPool_ || demand))) return;
+        demand_ = demand;
         stats_.pages.plannedBaseOffset = offset;
         ordinaryAhead_ = ahead;
     }
     void recordDirectReceive(std::size_t bytes) {
         if (bypassed_ && directOffset_ >= readyEnd_) stats_.pages.bypassBytes += bytes;
+        // A rejected folio may have been accounted before any data arrived.
+        // Only the successful direct-receive callback credits demand bytes.
+        if (demand_ && bypassed_) stats_.pages.demandBytes += bytes;
         if (baseline_) stats_.pages.baselineBytes += bytes;
         if (workers_) received_ += bytes;
         ++stats_.directReceiveCalls;
@@ -99,7 +102,7 @@ class MappedFileWindow {
     std::shared_ptr<FrameGate> frameGate_;
     std::future<PageBatch> extent_;
     std::uint64_t extentEnd_ = 0;
-    bool extentFolio_ = false, overlapFolio_ = false, ordinaryAhead_ = true;
+    bool extentFolio_ = false, overlapFolio_ = false, ordinaryAhead_ = true, demand_ = false;
     double batchCpu_ = 0;
     std::uint64_t directOffset_ = 0;
     int socket_ = -1;

@@ -72,6 +72,8 @@ struct PagePreparationStats {
     std::uint64_t feedbackReordered = 0, feedbackBacklog = 0, feedbackChanges = 0;
     double ordinaryCpu = 0, ordinaryWall = 0, ordinaryWait = 0;
     std::uint64_t ordinaryAhead = 0, plannedBaseOffset = 0;
+    std::uint64_t demandBytes = 0, limitedFrames = 0;
+    unsigned ordinaryPeak = 0, limitedPeak = 0, probeTransitions = 0, probeExit = 0;
     unsigned queuePeak = 0;
     std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
     std::uint64_t minorFaults = 0, majorFaults = 0;
@@ -134,7 +136,8 @@ struct PageBatch {
     int node = -1;
     unsigned peak = 0, queueDepth = 0;
     std::uint64_t rejectNs = 0;
-    bool preferred = false;
+    bool preferred = false, limited = false;
+    unsigned probeTransitions = 0, probeExit = 0;
     double seconds = 0, cpuSeconds = 0;
     std::uint64_t minorFaults = 0, majorFaults = 0;
 };
@@ -155,11 +158,37 @@ class PageTrial {
     double elapsed_ = 0, cpu_ = 0, baseline_ = 0;
 };
 
+// One optional, non-repeating concurrency trial per ordinary-page file.
+// The owner serializes observations. The controller never holds an IO lease.
+class OrdinaryProbe {
+ public:
+    static constexpr std::size_t window = 256U << 20;
+    enum Stage : unsigned { Baseline, Six, Done };
+    enum Exit : unsigned { None, NoPressure, Busy, Wait, Slower, Cost, Error };
+    Stage stage() const noexcept { return stage_.load(std::memory_order_acquire); }
+    // Charge complete batches only. Drain stale observations on a stage
+    // change without crediting them to a different concurrency setting.
+    void observe(Stage entered, PageBatch& batch, double wait, double now,
+                 std::counting_semaphore<8>& permits);
+ private:
+    std::atomic<Stage> stage_{Baseline};
+    std::mutex mutex_;
+    std::size_t bytes_ = 0;
+    unsigned peak_ = 0, attempts_ = 0, quietWindows_ = 0;
+    double start_ = 0, cpu_ = 0, elapsed_ = 0, waits_ = 0;
+    double baselineRate_ = 0, baselineCost_ = 0;
+};
+
 class PageFile {
     friend class PageWorkers;
  public:
     explicit PageFile(unsigned fixed, bool trial = false, bool rangeScopedGuard = false,
                       CollapsePage collapse = nullptr, bool stripe = false);
+    // Construct before sharing the file with any receiver.
+    void enableOrdinaryProbe() {
+        if (!largeFolio() && control_.limit() == 8 && !ordinaryProbe_)
+            ordinaryProbe_ = std::make_unique<OrdinaryProbe>();
+    }
     bool largeFolio() const noexcept { return collapse_ != nullptr; }
     bool trial() const noexcept { return trial_; }
     bool rangeScopedGuard() const noexcept { return rangeScopedGuard_; }
@@ -173,6 +202,7 @@ class PageFile {
     PageBatch populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset,
                            bool allowRetry = false, bool pressured = false);
  private:
+    std::unique_ptr<OrdinaryProbe> ordinaryProbe_;
     std::counting_semaphore<8> permits_;
     std::counting_semaphore<4> pressurePermits_{4};
     std::atomic<unsigned> populating_{0};

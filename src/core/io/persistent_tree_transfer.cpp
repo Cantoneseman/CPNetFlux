@@ -1304,8 +1304,10 @@ class RangeFileCoordinator {
                         if (plan == "bridge" || plan == "bridgeflow" || plan == "batch")
                             entry->ordinary = std::make_shared<storage::PageFile>(4);
                         const auto* tailTrial = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TAIL");
-                        if (tailTrial) entry->ordinary = std::make_shared<storage::PageFile>(
-                            storage::PageWorkers::kMaximum);
+                        if (tailTrial) {
+                            entry->ordinary = std::make_shared<storage::PageFile>(storage::PageWorkers::kMaximum);
+                            if (std::string_view(tailTrial) == "probe") entry->ordinary->enableOrdinaryProbe();
+                        }
                         if ((!inlinePages || pipeline || tailTrial) && !context.pageWorkers)
                             context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
                         entry->pageFile = std::make_shared<storage::PageFile>(
@@ -1416,7 +1418,8 @@ class RangeFileCoordinator {
                     const auto cutoff = (id.totalSize / 5 * 4 / storage::kFolioBytes) * storage::kFolioBytes;
                     if (!std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL"))
                         slot.mapped->enableTransition(context.pageWorkers, entry->ordinary, false);
-                    slot.mapped->setOrdinaryTail(cutoff, std::string_view(tailTrial) == "ahead");
+                    const std::string_view strategy(tailTrial);
+                    slot.mapped->setOrdinaryTail(cutoff, strategy == "ahead", strategy == "demand");
                 }
             }
         }
@@ -3004,7 +3007,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         if (!frameHint || !automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes ||
             lookahead || (!inlineTrial && !stripedTrial) ||
             (deviceHint && (std::string_view(deviceHint) != "1" || tail)) ||
-            (tail && std::string_view(tail) != "sync" && std::string_view(tail) != "ahead"))
+            (tail && std::string_view(tail) != "sync" && std::string_view(tail) != "ahead" &&
+             std::string_view(tail) != "demand" && std::string_view(tail) != "probe"))
             return Status::invalidArgument("isolated RX trial requires fresh inline or overlap6 frame population");
     }
     // One lookup per data connection, only when an eligible pool actually runs.
@@ -3549,6 +3553,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             ? storage::PagePreference::stripeNode(storage::PagePreference::allowedNodes(),
                   ((id.rangeId - 1) % 2) * storage::kFolioBytes) : -1;
         HeaderLookahead pendingHeader;
+        int previousFrameNode = -1;
         auto receivePayload = [&]() -> Status {
             std::optional<storage::PagePreference> rangePreference;
             if (rangeTarget >= 0 && !rangeEntry->pageFile->bypass())
@@ -3674,6 +3679,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         // Sample execution after each successful direct frame. This
                         // measures the executing CPU, not the location of file pages.
                         const int node = receive_locality::currentNode();
+                        if (node >= 0 && previousFrameNode >= 0 && previousFrameNode != node)
+                            ++timing.executionNodeChanges;
+                        previousFrameNode = node;
                         if (node == 0) timing.directNode0 += directLogicalBytes;
                         else if (node == 1) timing.directNode1 += directLogicalBytes;
                         else timing.directNodeOther += directLogicalBytes;
@@ -3969,7 +3977,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     }
                     auto result = pool->run(work, cursor, timing.receivePoolWaitSeconds,
                                             context->policy.limits.taskDeadline, alternate,
-                                            matchRange ? rangeTarget : -1, hint.node >= 0 ? &hint : nullptr);
+                                            matchRange ? rangeTarget : -1, hint.node >= 0 ? &hint : nullptr,
+                                            stats->phaseTiming ? &timing.idleNodes : nullptr);
                     timing.receiveDeviceUsed = hint.used;
                     timing.receiveDeviceBusy = hint.exhausted;
                     if (hint.used) {
@@ -4243,6 +4252,11 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"receive_device_used\":" << (t.receiveDeviceUsed ? "true" : "false")
             << ",\"receive_device_busy\":" << (t.receiveDeviceBusy ? "true" : "false")
             << ",\"receive_device_stopped\":" << (t.receiveDeviceStopped ? "true" : "false")
+            << ",\"idle_node0\":" << t.idleNodes.zero
+            << ",\"idle_node1\":" << t.idleNodes.one
+            << ",\"idle_other\":" << t.idleNodes.other
+            << ",\"idle_chosen\":" << t.idleNodes.chosen
+            << ",\"execution_node_changes\":" << t.executionNodeChanges
             << ",\"receive_pool_workers\":" << t.receivePoolWorkers
             << ",\"receive_pool_wait_seconds\":" << t.receivePoolWaitSeconds
             << ",\"receive_worker_tid\":" << t.receiveWorkerTid
@@ -4312,6 +4326,12 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"ahead_batches\":" << t.mappedWrite.pages.aheadBatches
             << ",\"ordinary_ahead\":" << t.mappedWrite.pages.ordinaryAhead
             << ",\"planned_base_offset\":" << t.mappedWrite.pages.plannedBaseOffset
+            << ",\"demand_bytes\":" << t.mappedWrite.pages.demandBytes
+            << ",\"ordinary_peak\":" << t.mappedWrite.pages.ordinaryPeak
+            << ",\"limited_frames\":" << t.mappedWrite.pages.limitedFrames
+            << ",\"limited_peak\":" << t.mappedWrite.pages.limitedPeak
+            << ",\"probe_transitions\":" << t.mappedWrite.pages.probeTransitions
+            << ",\"probe_exit\":" << t.mappedWrite.pages.probeExit
             << ",\"ordinary_cpu\":" << t.mappedWrite.pages.ordinaryCpu
             << ",\"ordinary_wall\":" << t.mappedWrite.pages.ordinaryWall
             << ",\"ordinary_wait\":" << t.mappedWrite.pages.ordinaryWait

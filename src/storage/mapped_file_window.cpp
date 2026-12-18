@@ -249,6 +249,13 @@ void MappedFileWindow::consumeExtent(const PageBatch& batch, double waited,
         p.node1 += batch.node == 1;
     } else {
         ++p.frameAttempts;
+        p.ordinaryPeak = std::max(p.ordinaryPeak, batch.peak);
+        if (batch.limited) {
+            ++p.limitedFrames;
+            p.limitedPeak = std::max(p.limitedPeak, batch.peak);
+        }
+        p.probeTransitions += batch.probeTransitions;
+        if (batch.probeExit) p.probeExit = batch.probeExit;
         p.ordinaryCpu += batch.cpuSeconds;
         p.ordinaryWall += batch.seconds;
         p.ordinaryWait += waited;
@@ -279,6 +286,10 @@ void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
         const bool folio = ahead ? extentFolio_ : eligible(offset);
         if (!folio) {
             bypassed_ = true;
+            if (demand_) {
+                populateFrame_ = false;
+                return;
+            }
             if (!ordinary_) return;
         }
         const auto length = folio ? kFolioBytes :
@@ -602,6 +613,7 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
     if ((ordinary_ || overlapFolio_) && (count != (256U << 10) || offset % (256U << 10))) {
         if (extent_.valid()) (void)extent_.get();
         ordinary_.reset();
+        if (demand_) populateFrame_ = false;
         overlapFolio_ = false;
         bypassed_ = true;
         pageFile_.reset();

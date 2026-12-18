@@ -343,6 +343,58 @@ bool ReadFeedback::coalesce(int socket, std::size_t bytes, PagePreparationStats&
     return hold_ != 0;
 }
 
+void OrdinaryProbe::observe(Stage entered, PageBatch& batch, double wait, double now,
+                            std::counting_semaphore<8>& permits) {
+    std::lock_guard lock(mutex_);
+    if (entered != stage() || entered == Done) return;
+    const auto finish = [&](Exit why) {
+        batch.probeExit = why;
+        ++batch.probeTransitions;
+        stage_.store(Done, std::memory_order_release);
+        if (entered == Six) permits.release(2);
+    };
+    if (batch.error || !batch.length) return finish(Error);
+    if (!bytes_) start_ = now - batch.seconds - wait;
+    bytes_ += batch.length;
+    cpu_ += batch.cpuSeconds;
+    elapsed_ += batch.seconds;
+    waits_ += wait;
+    peak_ = std::max(peak_,batch.peak);
+    if (bytes_ < window) return;
+    if (now <= start_ || cpu_ <= 0) return finish(Error);
+    const auto rate = bytes_ / (now - start_);
+    const auto cost = cpu_ / bytes_;
+    if (entered == Baseline) {
+        // Different leases reach the ordinary tail at different times.
+        // Wait for enough lanes, without counting sparse startup against
+        // a later six-permit interval.
+        if (peak_ <= 6) {
+            if (++quietWindows_ == 8) return finish(NoPressure);
+            bytes_ = peak_ = 0;
+            cpu_ = elapsed_ = waits_ = 0;
+            return;
+        }
+        // Only retire spare permits. Never wait for another holder while
+        // shrinking, and undo a partial acquisition before returning.
+        const bool acquired = permits.try_acquire();
+        if (!acquired || !permits.try_acquire()) {
+            if (acquired) permits.release();
+            if (++attempts_ >= 64) finish(Busy);
+            return;
+        }
+        baselineRate_ = rate;
+        baselineCost_ = cost;
+        ++batch.probeTransitions;
+        stage_.store(Six,std::memory_order_release);
+    } else {
+        if (waits_ > 0.10 * elapsed_) return finish(Wait);
+        if (rate < 0.98 * baselineRate_) return finish(Slower);
+        if (cost > 0.95 * baselineCost_) return finish(Cost);
+    }
+    bytes_ = peak_ = 0;
+    cpu_ = elapsed_ = waits_ = 0;
+}
+
 PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
                                 std::uint64_t offset, bool allowRetry, bool pressured) {
     const auto t = Clock::now();
@@ -350,6 +402,7 @@ PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
     permits_.acquire();
     wait = std::chrono::duration<double>(Clock::now() - t).count();
     const auto active = ++populating_;
+    const auto entered = ordinaryProbe_ ? ordinaryProbe_->stage() : OrdinaryProbe::Done;
     // Rotate the seed's preferred node independently of the receiving
     // CPU. Restore the worker policy before returning to socket I/O.
     auto batch = [&] {
@@ -375,6 +428,11 @@ PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
     --populating_;
     permits_.release();
     if (pressured) pressurePermits_.release();
+    if (entered != OrdinaryProbe::Done) {
+        batch.limited = entered == OrdinaryProbe::Six;
+        ordinaryProbe_->observe(entered, batch, wait,
+            std::chrono::duration<double>(Clock::now().time_since_epoch()).count(), permits_);
+    }
     return batch;
 }
 

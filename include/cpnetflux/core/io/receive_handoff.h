@@ -233,6 +233,13 @@ struct HandoffCursor {
 // address. This is a device hint, not a measurement of the RX CPU or DMA.
 int localDeviceNode(int socket) noexcept;
 
+// Diagnostic only. Locations reflect the last CPU sample by each idle
+// worker, not the CPU the scheduler will use when it is woken up.
+struct IdleNodes {
+    unsigned zero = 0, one = 0, other = 0;
+    int chosen = -1;
+};
+
 struct WorkerHint {
     int node = -1;
     bool used = false;
@@ -365,7 +372,7 @@ class HandoffPool {
     common::Status run(std::function<common::Status()> op, HandoffCursor& cursor,
                        double& wait, std::optional<Clock::time_point> deadline,
                        bool useAlternate = false, int rangeTarget = -1,
-                       WorkerHint* hint = nullptr) {
+                       WorkerHint* hint = nullptr, IdleNodes* idle = nullptr) {
         Job job;
         job.operation = std::move(op);
         job.deadline = deadline;
@@ -385,6 +392,15 @@ class HandoffPool {
             if (initial && initial->used) cursor.startOn(initial->node, -1);
             if (chosen == size() || stopping_)
                 return common::Status::runtimeError("receive handoff capacity exhausted");
+            if (idle && previous == size()) {
+                *idle = {};
+                for (unsigned i = 0; i < size(); ++i) {
+                    if (slots_[i].job) continue;
+                    const auto node = slots_[i].node;
+                    ++(node == 0 ? idle->zero : node == 1 ? idle->one : idle->other);
+                }
+                idle->chosen = slots_[chosen].node;
+            }
             previous = chosen;
             job.done = false;
             slots_[chosen].job = &job;
