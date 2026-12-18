@@ -1,0 +1,15 @@
+gridftp_control_server listening
+gridftp_control_server listening
+gridftp_control_server listening
+CPNETFLUX_TAIL lane=4 head=13 selected=17
+CPNETFLUX_TAIL lane=3 head=14 selected=18
+CPNETFLUX_TAIL lane=4 head=15 selected=19
+CPNETFLUX_TAIL lane=2 head=14 selected=20
+CPNETFLUX_TAIL lane=3 head=15 selected=21
+CPNETFLUX_TAIL lane=4 head=14 selected=22
+CPNETFLUX_TAIL lane=3 head=14 selected=23
+CPNETFLUX_TAIL lane=2 head=14 selected=24
+CPNETFLUX_TAIL lane=4 head=14 selected=25
+CPNETFLUX_TAIL lane=6 head=14 selected=26
+gridftp_control_server listening
+gridftp_control_server listening

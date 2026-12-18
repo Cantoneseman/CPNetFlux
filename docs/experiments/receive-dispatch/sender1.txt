@@ -1,0 +1,6 @@
+gridftp_control_server listening
+gridftp_control_server listening
+gridftp_control_server listening
+gridftp_control_server listening
+CPNETFLUX_TAIL lane=6 head=16 selected=17
+gridftp_control_server listening

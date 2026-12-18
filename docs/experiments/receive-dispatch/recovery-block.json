@@ -1,0 +1,11 @@
+{
+  "binary": "8be92c1ea8cd666f32f48c301be2e6dafe3480a107e50dd1b9bfc35685e47883",
+  "bytes": 8589934592,
+  "sha256": "fbf192eff7904d3026f1b35c3a20fb480a7373052503bb1db83b5d7eab0e32f4",
+  "fresh_ranges": 32,
+  "interrupted_chunks": 5394,
+  "resume_ranges": 16,
+  "resume_skipped": 5656018944,
+  "state": "committed",
+  "result": "pass"
+}
