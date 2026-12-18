@@ -1,0 +1,13 @@
+{
+  "ordinary_demand": true,
+  "binary": "32f7ac313ca550e3d4f96d4a81aa4f8501b8368ff8c87463d6c7ea077bf5c1cb",
+  "bytes": 25000000000,
+  "tail_frame": 113152,
+  "sha256": "d2c6d92052a1366889684a867f72673c246f62054444406571cb8eed7e5a60f6",
+  "fresh_ranges": 32,
+  "interrupted_chunks": 20258,
+  "resume_ranges": 16,
+  "resume_skipped": 21242052608,
+  "state": "committed",
+  "result": "pass"
+}
