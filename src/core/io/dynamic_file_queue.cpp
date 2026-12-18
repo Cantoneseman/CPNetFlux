@@ -174,7 +174,7 @@ DynamicFileQueue::DynamicFileQueue(std::vector<WorkItem> files,
         fill();
     }
 }
-common::Status DynamicFileQueue::enableServiceAwareTail() {
+common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast) {
     std::lock_guard lock(mutex_);
     if (!status_.isOk()) return status_;
     if (leasesIssued_ || scheduler_ || staticChannelAffinity_ || rangeAffinity_ ||
@@ -189,6 +189,7 @@ common::Status DynamicFileQueue::enableServiceAwareTail() {
             return mismatch();
     }
     service_.resize(workers_.size());
+    forecast_ = forecast;
     return common::Status::ok();
 }
 
@@ -197,6 +198,24 @@ bool DynamicFileQueue::slowForTail(std::size_t worker) const {
     if (cost <= 0) return false;
     // Require three distinct, substantially faster observations. With at
     // most eight slots this is a bounded scan only at lease boundaries.
+    if (forecast_) {
+        if (service_[worker].swapped) return false;
+        // Estimate the time to drain only the unissued queue. Assume an
+        // unknown worker has this lane's speed. No change to active leases.
+        double rate = 0;
+        for (const auto& s : service_)
+            rate += 1.0 / (s.secondsPerByte > 0 ? s.secondsPerByte : cost);
+        const auto length = ring_[head_]->item.file.rangeLength;
+        std::uint64_t waiting = 0;
+        std::size_t shorter = 0;
+        for (std::size_t i=0; i<size_; ++i) {
+            const auto& ready = ring_[(head_+i)%ring_.size()];
+            if (!ready) return false;
+            waiting += ready->item.file.rangeLength;
+            shorter += ready->item.file.rangeLength < length;
+        }
+        if (shorter <= workers_.size() || cost * length <= waiting / rate) return false;
+    }
     return std::count_if(service_.begin(), service_.end(), [cost](const ServiceSample& s) {
         return s.secondsPerByte > 0 && cost > 1.15 * s.secondsPerByte;
     }) >= 3;
@@ -511,6 +530,7 @@ common::Result<std::optional<WorkLease>> DynamicFileQueue::claim(const WorkerCon
                                 owner.workerId, static_cast<unsigned long long>(ring_[head_]->item.file.rangeId),
                                 static_cast<unsigned long long>(ring_[slot]->item.file.rangeId));
                         selected = slot;
+                        if (forecast_) service_[owner.workerId].swapped = true;
                         break;
                     }
                 }
@@ -739,7 +759,10 @@ common::Status DynamicFileQueue::commit(const WorkLease& lease, WorkClock::time_
         if (observed.isOk()) observed = schedulerFeedback();
         if (!observed.isOk()) { status_ = observed; changed_.notify_all(); return observed; }
     }
-    if (!service_.empty() && !current.file.attempt && current.file.rangeId <= 8) {
+    // Short ranges have disproportionate fixed costs. Only refresh a
+    // forecast with a completed long or medium service sample.
+    if (!service_.empty() && !current.file.attempt &&
+        current.file.rangeId <= (forecast_ ? 16U : 8U)) {
         auto& s = service_[current.owner.workerId];
         if (s.lease == current.leaseId && now > s.started && current.file.rangeLength)
             s.secondsPerByte = std::chrono::duration<double>(now - s.started).count() /

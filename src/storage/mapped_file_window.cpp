@@ -219,6 +219,101 @@ void MappedFileWindow::accountCollapse(const PageBatch& result) {
     }
 }
 
+void MappedFileWindow::enableTransition(std::shared_ptr<PageWorkers> pool,
+                                         std::shared_ptr<PageFile> ordinary, bool overlapFolio) {
+    if (!pageFile_ || !pageFile_->largeFolio() || workers_ || !populateFrame_ ||
+        (ordinary && ordinary->largeFolio()) || (overlapFolio && !pool)) return;
+    extentPool_ = std::move(pool);
+    ordinary_ = std::move(ordinary);
+    overlapFolio_ = overlapFolio;
+}
+
+void MappedFileWindow::consumeExtent(const PageBatch& batch, double waited,
+                                     bool folio, bool ahead) {
+    auto& p = stats_.pages;
+    p.aheadBatches += ahead;
+    p.queuePeak = std::max(p.queuePeak, batch.queueDepth);
+    if (folio) {
+        accountCollapse(batch);
+        ++p.batches;
+        p.inlineBatches += !ahead;
+        p.waitSeconds += waited;
+        p.waits += waited >= 0.00005;
+        p.prepareSeconds += batch.seconds;
+        p.cpuSeconds += batch.cpuSeconds;
+        p.minorFaults += batch.minorFaults;
+        p.majorFaults += batch.majorFaults;
+        p.peak = std::max(p.peak, batch.peak);
+        p.node0 += batch.node == 0;
+        p.node1 += batch.node == 1;
+    } else {
+        ++p.frameAttempts;
+        p.ordinaryCpu += batch.cpuSeconds;
+        p.ordinaryWall += batch.seconds;
+        p.ordinaryWait += waited;
+        if (!batch.error) p.frameBytes += batch.length;
+        else ++p.frameFailures;
+    }
+}
+
+void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
+    const auto end = std::min(rangeEnd_, base_ + stats_.activeMappedBytes);
+    auto address = [&](std::uint64_t pos) {
+        return static_cast<std::uint8_t*>(mapping_) + (pos - base_);
+    };
+    // A rejected extent is counted once by accountCollapse. Keep readyEnd_
+    // for that accounting, independently of ordinary-page readiness.
+    const auto eligible = [&](std::uint64_t pos) {
+        return !bypassed_ && !pageFile_->bypass() && pos % kFolioBytes == 0 &&
+               end - pos >= kFolioBytes && count <= kFolioBytes;
+    };
+    constexpr std::uint64_t ordinaryBytes = 1U << 20;
+    if (extent_.valid() && offset != extentEnd_) {
+        (void)extent_.get();
+        extentEnd_ = 0;
+    }
+    for (;;) {
+        const bool ahead = extent_.valid();
+        const bool folio = ahead ? extentFolio_ : eligible(offset);
+        if (!folio) {
+            bypassed_ = true;
+            if (!ordinary_) return;
+        }
+        const auto length = folio ? kFolioBytes :
+            std::min(end - offset, std::max<std::uint64_t>(ordinaryBytes, count));
+        double wait = 0;
+        PageBatch batch;
+        if (ahead) {
+            const auto t = std::chrono::steady_clock::now();
+            batch = extent_.get();
+            wait = std::chrono::duration<double>(std::chrono::steady_clock::now()-t).count();
+        } else {
+            batch = (folio ? pageFile_ : ordinary_)->populateHere(address(offset), length, wait, offset);
+        }
+        consumeExtent(batch, wait, folio, ahead);
+        if (folio) readyEnd_ = offset + batch.length;
+        if (batch.error) {
+            if (!folio) {
+                // A failed hint cannot certify a DATA byte. Restore demand faults.
+                populateFrame_ = false;
+                return;
+            }
+            bypassed_ = true;
+            continue;
+        }
+        extentEnd_ = offset + batch.length;
+        break;
+    }
+    // One outstanding hint can overlap this batch's TCP and CRC work.
+    // Never cross the 64 MiB mapping or the current V3 lease.
+    if (!extentPool_ || extentEnd_ >= end) return;
+    extentFolio_ = eligible(extentEnd_);
+    if (extentFolio_ ? !overlapFolio_ : !ordinary_) return;
+    const auto bytes = extentFolio_ ? kFolioBytes : std::min(ordinaryBytes, end - extentEnd_);
+    extent_ = extentPool_->scheduleExtent(extentFolio_ ? pageFile_ : ordinary_,
+                                         address(extentEnd_), bytes, extentEnd_);
+}
+
 int MappedFileWindow::drainPageJob(bool consume) {
     if (!job_.valid()) return 0;
     using namespace std::chrono;
@@ -377,6 +472,8 @@ common::Status MappedFileWindow::close() {
     if (mapped_) {
         // The worker borrows this mapping. Even a failed/abandoned frame must
         // drain its job before unmap, lease replacement or descriptor release.
+        if (extent_.valid()) (void)extent_.get();
+        extentEnd_ = 0;
         (void)drainPageJob(false);
         readyEnd_ = submittedEnd_ = 0;
         if (diagnoseWindows_) {
@@ -495,12 +592,25 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
     if (pageFile_ || bypassed_) directOffset_ = offset;
     if (rangeEnd_ && (offset >= rangeEnd_ || count > rangeEnd_ - offset))
         return common::Status::invalidArgument("tmpfs span outside range");
-    if (pageFile_ && count == requested && offset + count > readyEnd_) {
+    // The experiment assumes canonical frames. Drain before a short,
+    // misaligned or noncanonical DATA frame and resume per-frame hints.
+    if ((ordinary_ || overlapFolio_) && (count != (256U << 10) || offset % (256U << 10))) {
+        if (extent_.valid()) (void)extent_.get();
+        ordinary_.reset();
+        overlapFolio_ = false;
+        bypassed_ = true;
+        pageFile_.reset();
+    }
+    const bool transitionEnabled = (ordinary_ || overlapFolio_) && count == requested;
+    if (transitionEnabled && populateFrame_ && offset + count > extentEnd_) {
+        transition(offset, count);
+    } else if (!transitionEnabled && pageFile_ && count == requested && offset + count > readyEnd_) {
         const auto prepared = prepare(offset, count);
         if (!prepared.isOk()) return prepared;
     }
     auto* begin = static_cast<std::uint8_t*>(mapping_) + (offset - base_);
-    if (populateFrame_ && count == requested && (bypassed_ || !pageFile_ || offset >= readyEnd_)) {
+    if (populateFrame_ && count == requested && (!transitionEnabled || offset >= extentEnd_) &&
+        (bypassed_ || !pageFile_ || offset >= readyEnd_)) {
         // A failed hint must never imply a successful DATA read. The plain
         // scatter read below remains responsible for every payload byte.
         auto& pages = stats_.pages;

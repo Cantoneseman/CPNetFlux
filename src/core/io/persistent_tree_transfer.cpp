@@ -1107,6 +1107,7 @@ class RangeFileCoordinator {
         bool statsReported = false;
         bool tmpfsDirect = false;
         std::shared_ptr<storage::PageFile> pageFile;
+        std::shared_ptr<storage::PageFile> ordinary;
         int preferredNode = -1;
         std::uint32_t checkpointBatch = 1;
         std::uint64_t checkpointEpoch = 0;
@@ -1249,7 +1250,13 @@ class RangeFileCoordinator {
                         "range-scoped page guard requires adaptive tmpfs page preparation");
                 if (entry->tmpfsDirect && pageLimit) {
                     try {
-                        if (!inlinePages && !context.pageWorkers)
+                        const char* rx = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL");
+                        const std::string_view plan = rx ? rx : "";
+                        const bool pipeline = plan == "bridge" || plan == "overlap" ||
+                                              plan == "bridgeflow" || plan == "overlapflow";
+                        if (plan == "bridge" || plan == "bridgeflow" || plan == "batch")
+                            entry->ordinary = std::make_shared<storage::PageFile>(4);
+                        if ((!inlinePages || pipeline) && !context.pageWorkers)
                             context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
                         entry->pageFile = std::make_shared<storage::PageFile>(
                             *pageLimit, trialPages, rangeScopedGuard, folio ? storage::collapseTmpfsPage : nullptr,
@@ -1345,6 +1352,10 @@ class RangeFileCoordinator {
                 else if (context.pageWorkers)
                     slot.mapped->prepareAhead(context.pageWorkers, entry->pageFile, end, plainTcpSocket);
                 if (const auto* trial = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL")) {
+                    const std::string_view value(trial);
+                    const bool overlap = value == "overlap" || value == "overlapflow";
+                    if (entry->ordinary || overlap)
+                        slot.mapped->enableTransition(context.pageWorkers, entry->ordinary, overlap);
                     if (std::string_view(trial) == "retry") slot.mapped->enableBoundedRetry();
                     if (std::string_view(trial) == "pressure") slot.mapped->enablePressureSampling(plainTcpSocket);
                 }
@@ -2916,10 +2927,12 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     const bool matchRange = trial == "match";
     const bool preferRange = trial == "range" || matchRange;
     const bool waitFrame = trial == "wait";
-    if (experiment && ((!waitFrame && !preferRange && trial != "retry" && trial != "pressure") ||
+    const bool feedback = trial == "flow" || trial == "bridgeflow" || trial == "overlapflow";
+    const bool transition = feedback || trial == "batch" || trial == "bridge" || trial == "overlap";
+    if (experiment && ((!waitFrame && !preferRange && !transition && trial != "retry" && trial != "pressure") ||
                        !automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes ||
                        !frameHint || !large || (std::string_view(large) != "inline2m" &&
-                                                !(waitFrame && std::string_view(large) == "stripe2m"))))
+                                                !((waitFrame || transition) && std::string_view(large) == "stripe2m"))))
         return Status::invalidArgument("RX trial requires compatible automatic inline folios with frame population");
     const bool splitPages = large && std::string_view(large) == "split2m";
     const bool stripePages = large && std::string_view(large) == "stripe2m";
@@ -3452,6 +3465,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             context->policy.receiveHandoffReprobeIntervalBytes);
         // One target per leased range. The scoped per-thread preference is
         // restored whenever the job yields, exits or falls back to base pages.
+        storage::ReadFeedback feedbackController;
+        storage::PagePreparationStats feedbackStats;
         const int rangeTarget = preferRange && timing.tmpfsMode == TmpfsMode::HandoffReadv &&
             rangeEntry && rangeEntry->pageFile && !rangeEntry->pageFile->bypass()
             ? storage::PagePreference::stripeNode(storage::PagePreference::allowedNodes(),
@@ -3520,7 +3535,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                                 OptionalThreadCpuTimer directSocketCpu(
                                     receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
                                 status = PersistentDataSession::readDataPayloadInto(socket, receivedHeader,
-                                    destination.data(), destination.size(), &expectedChecksum, waitFrame);
+                                    destination.data(), destination.size(), &expectedChecksum,
+                                    waitFrame || (feedback && feedbackController.coalesce(
+                                        socket->fd(), destination.size(), feedbackStats)));
                             }
                             directReadSeconds += secondsSince(readStarted);
                             if (!status.isOk()) return status;
@@ -3910,6 +3927,14 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         tracePersistentProtocol("receiver", "commit_begin", channelIndex, &id);
         if (rangeEntry) {
             const auto checkpoint = RangeFileCoordinator::flush(rangeEntry, id, observation, &timing.mappedWrite);
+            if (feedback) {
+                auto& p = timing.mappedWrite.pages;
+                p.feedbackFrames = feedbackStats.feedbackFrames;
+                p.feedbackSamples = feedbackStats.feedbackSamples;
+                p.feedbackReordered = feedbackStats.feedbackReordered;
+                p.feedbackBacklog = feedbackStats.feedbackBacklog;
+                p.feedbackChanges = feedbackStats.feedbackChanges;
+            }
             if (preferred || timing.mappedWrite.pages.preferredBatches)
                 timing.mappedWrite.pages.preferredNode = rangeEntry->preferredNode;
             if (!checkpoint.isOk()) fileStatus = checkpoint;
@@ -4180,6 +4205,15 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"frame_attempts\":" << t.mappedWrite.pages.frameAttempts
             << ",\"frame_failures\":" << t.mappedWrite.pages.frameFailures
             << ",\"frame_bytes\":" << t.mappedWrite.pages.frameBytes
+            << ",\"ahead_batches\":" << t.mappedWrite.pages.aheadBatches
+            << ",\"ordinary_cpu\":" << t.mappedWrite.pages.ordinaryCpu
+            << ",\"ordinary_wall\":" << t.mappedWrite.pages.ordinaryWall
+            << ",\"ordinary_wait\":" << t.mappedWrite.pages.ordinaryWait
+            << ",\"feedback_frames\":" << t.mappedWrite.pages.feedbackFrames
+            << ",\"feedback_samples\":" << t.mappedWrite.pages.feedbackSamples
+            << ",\"feedback_reordered\":" << t.mappedWrite.pages.feedbackReordered
+            << ",\"feedback_backlog\":" << t.mappedWrite.pages.feedbackBacklog
+            << ",\"feedback_changes\":" << t.mappedWrite.pages.feedbackChanges
             << ",\"failures\":" << t.mappedWrite.pages.failures
             << ",\"peak\":" << t.mappedWrite.pages.peak
             << ",\"inline_batches\":" << t.mappedWrite.pages.inlineBatches

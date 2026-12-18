@@ -53,6 +53,9 @@ class MappedFileWindow {
     void enableBoundedRetry() noexcept { retry_ = true; }
     void enablePressureSampling(int socket) noexcept { pressureSocket_ = socket; }
     void enableFramePopulation() noexcept { populateFrame_ = true; }
+    // Only for fresh, sequential inline folios with frame population.
+    void enableTransition(std::shared_ptr<PageWorkers> pool,
+                          std::shared_ptr<PageFile> ordinary, bool overlapFolio);
     void recordDirectReceive(std::size_t bytes) {
         if (bypassed_ && directOffset_ >= readyEnd_) stats_.pages.bypassBytes += bytes;
         if (baseline_) stats_.pages.baselineBytes += bytes;
@@ -78,6 +81,13 @@ class MappedFileWindow {
     int pressureSocket_ = -1;
     std::uint64_t retryAt_ = 0;
     void accountCollapse(const PageBatch& result);
+    void transition(std::uint64_t offset, std::size_t count);
+    void consumeExtent(const PageBatch& batch, double waited, bool folio, bool ahead);
+    std::shared_ptr<PageWorkers> extentPool_;
+    std::shared_ptr<PageFile> ordinary_;
+    std::future<PageBatch> extent_;
+    std::uint64_t extentEnd_ = 0;
+    bool extentFolio_ = false, overlapFolio_ = false;
     double batchCpu_ = 0;
     std::uint64_t directOffset_ = 0;
     int socket_ = -1;

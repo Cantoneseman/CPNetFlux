@@ -10,7 +10,7 @@ M=1<<20
 def digest(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f,'sha256').hexdigest()
-def run(build,dispatch=False):
+def run(build,dispatch=False,trial=None):
     assert __debug__ and len(os.sched_getaffinity(0))>=16 and shutil.disk_usage('/dev/shm').free>20*G
     with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='cpnetflux-capacity-resume-') as tmp:
         root=Path(tmp)
@@ -27,7 +27,7 @@ def run(build,dispatch=False):
         control=str(free_port())
         server=sp.Popen([build/'cpnetflux-gridftp-server','--root',folder.parent,'--host','127.0.0.1',
             '--port',control,'--data-port-base',str(clamp_passive_data_port_base(free_port())),
-            '--access-policy','read-only'],env=env|{'CPNETFLUX_EXPERIMENTAL_TCP_TAIL':'service' if dispatch else 'taper'},
+            '--access-policy','read-only'],env=env|{'CPNETFLUX_EXPERIMENTAL_TCP_TAIL':'forecast' if trial else 'service' if dispatch else 'taper'},
             stdout=sp.DEVNULL,stderr=sp.DEVNULL,stdin=sp.DEVNULL)
         try:
             wait_for_control(int(control))
@@ -38,8 +38,10 @@ def run(build,dispatch=False):
             command=[build/'cpnetflux','download','--host','127.0.0.1','--local-bind-address','127.0.0.1',
                 '--port',control,'--source-dir','src','--dest-dir',dst,'--phase-timing','on','--json-summary',summary]
             trace=(root/'fresh.log').open('w')
-            trial={'CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT':'1'} if dispatch else {}
-            client=sp.Popen(command,env=env|trial|{'CPNETFLUX_V3_PROTOCOL_TRACE':'1','CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO':'inline2m',
+            options={'CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT':'1'} if dispatch else {}
+            if trial:
+                options['CPNETFLUX_EXPERIMENTAL_RX_TRIAL']=trial
+            client=sp.Popen(command,env=env|options|{'CPNETFLUX_V3_PROTOCOL_TRACE':'1','CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO':'inline2m',
                 'CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME':'populate'},stdout=sp.DEVNULL,stderr=trace,stdin=sp.DEVNULL)
             try:
                 deadline=time.monotonic()+30
@@ -74,5 +76,6 @@ def run(build,dispatch=False):
             server.terminate()
             server.wait(timeout=10)
 if __name__=='__main__':
-    assert len(sys.argv)==2 or sys.argv[2:]==['dispatch']
-    run(Path(sys.argv[1]).resolve(),len(sys.argv)==3)
+    assert len(sys.argv)==2 or (len(sys.argv)==3 and sys.argv[2] in ('dispatch','bridgeflow','overlapflow'))
+    run(Path(sys.argv[1]).resolve(),len(sys.argv)==3,
+        sys.argv[2] if len(sys.argv)==3 and sys.argv[2]!='dispatch' else None)

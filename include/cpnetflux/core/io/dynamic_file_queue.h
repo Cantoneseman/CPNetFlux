@@ -37,7 +37,7 @@ class DynamicFileQueue {
     // Prevent future claims while existing leases remain valid for teardown/finalization.
     [[nodiscard]] common::Status stopClaims();
     // Only a validated, fresh tapered download can enable this before first claim.
-    [[nodiscard]] common::Status enableServiceAwareTail();
+    [[nodiscard]] common::Status enableServiceAwareTail(bool forecast = false);
     // Compatibility entry points are restricted to the original epoch. New executors retain handles.
     [[nodiscard]] common::Result<std::optional<DynamicFileLease>> claim(std::uint32_t channel);
     [[nodiscard]] common::Status markInFlight(std::uint32_t channel, const PersistentFileIdentity& file);
@@ -113,8 +113,10 @@ class DynamicFileQueue {
         WorkClock::time_point started{};
         std::uint64_t lease = 0;
         double secondsPerByte = 0;
+        bool swapped = false;
     };
     std::vector<ServiceSample> service_;
+    bool forecast_ = false;
     bool slowForTail(std::size_t worker) const;
     std::vector<WorkItem> files_;
     std::vector<std::optional<Ready>> ring_;

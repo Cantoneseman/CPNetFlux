@@ -68,6 +68,9 @@ struct PagePreparationStats {
     int collapseError = 0;
     std::uint64_t frameAttempts = 0, frameBytes = 0, frameFailures = 0;
     std::uint64_t firstRejectNs = 0;
+    std::uint64_t aheadBatches = 0, feedbackFrames = 0, feedbackSamples = 0;
+    std::uint64_t feedbackReordered = 0, feedbackBacklog = 0, feedbackChanges = 0;
+    double ordinaryCpu = 0, ordinaryWall = 0, ordinaryWait = 0;
     unsigned queuePeak = 0;
     std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
     std::uint64_t minorFaults = 0, majorFaults = 0;
@@ -189,6 +192,21 @@ class PageFile {
 
 // Shared by all files in one transfer. Each live receive mapping owns at most
 // one outstanding job. Workers never need a transaction or range lock.
+// Only the payload already described by the validated DATA header may be
+// coalesced. An occupied queue or low window always restores immediate readv.
+class ReadFeedback {
+ public:
+    bool update(bool pressure, bool blocked) noexcept {
+        hold_ = blocked ? 0 : pressure ? 2 : hold_ ? hold_ - 1 : 0;
+        return hold_ != 0;
+    }
+    bool coalesce(int socket, std::size_t bytes, PagePreparationStats& stats);
+ private:
+    std::uint32_t prior_ = UINT32_MAX;
+    unsigned hold_ = 0;
+    std::size_t remaining_ = 0;
+};
+
 class PageWorkers {
  public:
     static constexpr unsigned kMaximum = 8;
@@ -199,6 +217,8 @@ class PageWorkers {
     PageWorkers(const PageWorkers&) = delete;
     PageWorkers& operator=(const PageWorkers&) = delete;
     std::future<PageBatch> schedule(std::shared_ptr<PageFile> file, void* start, std::size_t bytes);
+    std::future<PageBatch> scheduleExtent(std::shared_ptr<PageFile> file, void* start,
+                                          std::size_t bytes, std::uint64_t offset);
     // True means receive the next block without preparation.
     bool directBlock(PageFile& file, std::uint64_t received, double cpu, int socket,
                      std::uint32_t& prior, PagePreparationStats& stats);
@@ -216,7 +236,10 @@ class PageWorkers {
         std::size_t length;
         std::promise<PageBatch> done;
         unsigned queueDepth = 0;
+        std::uint64_t offset = 0;
+        bool extent = false;
     };
+    std::future<PageBatch> enqueue(Job job);
     void run(int preferredNode);
     void stop();
     std::mutex mutex_;

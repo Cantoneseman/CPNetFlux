@@ -312,6 +312,37 @@ bool PageFile::samplePressure(int socket, std::uint32_t& prior, PagePreparationS
     return false;
 }
 
+bool ReadFeedback::coalesce(int socket, std::size_t bytes, PagePreparationStats& stats) {
+    if (remaining_ == 0) {
+        const bool previous = hold_ != 0;
+        bool updated = false;
+#ifdef __linux__
+        tcp_info info{};
+        socklen_t length = sizeof(info);
+        int queued = 0;
+        if (socket >= 0 && ::getsockopt(socket, IPPROTO_TCP, TCP_INFO, &info, &length) == 0 &&
+            ::ioctl(socket, FIONREAD, &queued) == 0) {
+            const auto delta = incomingReordering(info, length, &prior_);
+            const bool backlog = queued >= 256 * 1024;
+            ++stats.feedbackSamples;
+            stats.feedbackReordered += delta;
+            stats.feedbackBacklog += backlog;
+            update(delta >= 8, backlog || lowWindow(info, length));
+            updated = true;
+        }
+#endif
+        if (!updated) {
+            prior_ = UINT32_MAX;
+            hold_ = 0;
+        }
+        stats.feedbackChanges += previous != (hold_ != 0);
+        remaining_ = 4U << 20;
+    }
+    remaining_ -= std::min(remaining_, bytes);
+    stats.feedbackFrames += hold_ != 0;
+    return hold_ != 0;
+}
+
 PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
                                 std::uint64_t offset, bool allowRetry, bool pressured) {
     const auto t = Clock::now();
@@ -369,12 +400,19 @@ void PageWorkers::stop() {
 
 std::future<PageBatch> PageWorkers::schedule(std::shared_ptr<PageFile> file,
                                             void* start, std::size_t bytes) {
-    Job job{std::move(file), start, bytes, {}};
+    return enqueue(Job{std::move(file), start, bytes, {}});
+}
+
+std::future<PageBatch> PageWorkers::scheduleExtent(std::shared_ptr<PageFile> file,
+                                                   void* start, std::size_t bytes,
+                                                   std::uint64_t offset) {
+    return enqueue(Job{std::move(file), start, bytes, {}, 0, offset, true});
+}
+
+std::future<PageBatch> PageWorkers::enqueue(Job job) {
     auto future = job.done.get_future();
     {
         std::lock_guard lock(mutex_);
-        // Pair with observeBatch under the same mutex. Other lanes may
-        // have checked bypass() just before the controller switched off.
         if (job.file->bypass()) return {};
         job.queueDepth = static_cast<unsigned>(queue_.size() + 1);
         queue_.push_back(std::move(job));
@@ -402,7 +440,12 @@ void PageWorkers::run(int preferredNode) {
         queue_.erase(it);
         const auto concurrent = ++job.file->active_;
         lock.unlock();
-        auto batch = populate(job.start, job.length, job.file->collapse_);
+        // Extents use the same absolute-offset placement and per-file
+        // permits as the inline path, including concurrent first batches.
+        double permitWait = 0;
+        auto batch = job.extent
+            ? job.file->populateHere(job.start, job.length, permitWait, job.offset)
+            : populate(job.start, job.length, job.file->collapse_);
         batch.peak = concurrent;
         batch.queueDepth = job.queueDepth;
         batch.preferred = preference.active();

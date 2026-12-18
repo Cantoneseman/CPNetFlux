@@ -64,7 +64,7 @@ def service(v,port,layout='',measure_service=False):
     server_env=env.copy()
     if layout=='fine':server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='8'
     if layout=='flat':server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='4'
-    if layout in ('taper','service'):
+    if layout in ('taper','service','forecast'):
         server_env['CPNETFLUX_EXPERIMENTAL_TCP_TAIL']=layout
         if measure_service:server_env['CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE']='1'
 
@@ -224,8 +224,12 @@ def run(k,label,src,alg,v,port):
     if alg.startswith('packed'):
         opts['CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT']='1'
         alg=alg.removeprefix('packed') or 'both'
-    if alg.startswith('smart'):
-        alg=alg.removeprefix('smart') or 'both'
+    alg=alg.removeprefix('smart').removeprefix('forecast') or 'both'
+    for trial in ('bridgeflow','overlapflow','flow','bridge','batch','overlap'):
+        if alg.startswith(trial):
+            opts['CPNETFLUX_EXPERIMENTAL_RX_TRIAL']=trial
+            alg=alg.removeprefix(trial) or 'both'
+            break
     if alg in ('range','match','wait','retry','pressure','swait'):
         opts['CPNETFLUX_EXPERIMENTAL_RX_TRIAL']='wait' if alg=='swait' else alg
         alg='stripe' if alg=='swait' else 'both'
@@ -401,7 +405,11 @@ def control():
             k,repeats,series=group.split(':')
             algorithms=series.split(',')
             assert k=='double' and len(set(algorithms))==len(algorithms)
-            assert set(algorithms)<=set('auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper packedtaper smarttaper packedsmarttaper packedstripetaper smartstripetaper packedsmartstripetaper'.split())
+            assert set(algorithms)<=set('auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper packedtaper smarttaper packedsmarttaper packedstripetaper smartstripetaper packedsmartstripetaper'.split()) | {
+                'packed'+dispatch+trial+layout+'taper'
+                for dispatch in ('','smart','forecast')
+                for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow')
+                for layout in ('','stripe')}
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
@@ -432,9 +440,9 @@ def control():
                         # Retain identical control and data ports.
                         layout=next((x for x in ('fine','flat','taper') if alg.endswith(x)),'')
                         if any(x.endswith(('fine','flat','taper')) for x in algorithms):
-                            dispatch='service' if 'smart' in alg else layout
+                            dispatch='service' if 'smart' in alg else 'forecast' if 'forecast' in alg else layout
                             call(src,service,v,ports[v],dispatch,
-                                 dispatch=='service' and not out.name.startswith('rx-bare'))
+                                 dispatch in ('service','forecast') and not out.name.startswith('rx-bare'))
                         for attempt in range(1200):
                             if not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established'):
                                 a0=stats()
@@ -455,7 +463,7 @@ def control():
                         time.sleep(.085)
                         b=both(finish)
                         assert not call(2,bacs_active) and not bacs_active()
-                        row={'sync':min(sync),'label':label,'src':src,'k':k,'i':rep,'alg':alg,'layout':layout,'service':('smart' in alg),'bytes':total,'before':a,'after':b,'result':res}
+                        row={'sync':min(sync),'label':label,'src':src,'k':k,'i':rep,'alg':alg,'layout':layout,'service':('smart' in alg),'forecast':('forecast' in alg),'bytes':total,'before':a,'after':b,'result':res}
                         save(label,row)
                         if res['rc']:raise RuntimeError(res.get('failure','client failed'))
                         cp=res['report']
@@ -491,7 +499,13 @@ def control():
                                 assert sum(p['frame_bytes']+p['collapsed_bytes'] for p in pages)==total
                                 assert not any(p['frame_failures'] for p in pages)
                             if huge and alg!='folio':
-                                assert all(p['inline_batches']==p['batches'] for p in pages)
+                                if 'overlap' in alg:
+                                    assert all(p['inline_batches']+p['ahead_batches']==p['batches'] for p in pages)
+                                    assert sum(p['ahead_batches'] for p in pages)>0
+                                else:
+                                    assert all(p['inline_batches']==p['batches'] for p in pages)
+                                if 'flow' in alg:
+                                    assert sum(p['feedback_samples'] for p in pages)>0
                             assert cp['automatic_tmpfs_handoff_enabled']
                             assert sums['collapse_attempts']>0 if huge else sums['collapse_attempts']==0
                             print('coverage',round(sums['collapsed_bytes']/total*100,2),'%',end=' ',flush=True)

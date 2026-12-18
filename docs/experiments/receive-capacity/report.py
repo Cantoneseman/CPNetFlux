@@ -39,8 +39,14 @@ def rows(root):
         assert env.get('CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT')==('1' if packed else None)
         arm=arm.removeprefix('packed')
         assert doc.get('service',False)==arm.startswith('smart')
-        arm=arm.removeprefix('smart') or 'both'
+        assert doc.get('forecast',False)==arm.startswith('forecast')
+        arm=arm.removeprefix('smart').removeprefix('forecast') or 'both'
         expected=('wait' if arm=='swait' else arm) if arm in ('range','match','wait','swait','retry','pressure') else None
+        for trial in ('bridgeflow','overlapflow','flow','bridge','batch','overlap'):
+            if arm.startswith(trial):
+                expected=trial
+                arm=arm.removeprefix(trial) or 'both'
+                break
         assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TRIAL')==expected
         assert env.get('CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO')==(None if arm=='auto' else 'stripe2m' if arm in ('swait','stripe') else 'inline2m')
         assert env.get('CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME')==('populate' if arm!='auto' else None)
@@ -120,6 +126,8 @@ def merge(roots,out):
             g['pct_all']=100*g['rebytes_sum']/(16*len(b)*(1<<30))
             groups.append(g)
             base=['auto','stripe' if d==2 else 'both']
+            if 'transition' in a[0]['campaign']:
+                base=['packedstripetaper' if d==2 else 'packedsmarttaper']
             if 'dispatch' in a[0]['campaign']:
                 tail='stripetaper' if d==2 else 'taper'
                 base=[tail]

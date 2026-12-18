@@ -1470,3 +1470,43 @@ TEST(DynamicFileQueueTest, ServiceTimeCanOnlyReorderUnclaimedTaperedWork) {
     DynamicFileQueue ordinary(tasks(32), 8, 2, 32);
     EXPECT_FALSE(ordinary.enableServiceAwareTail().isOk());
 }
+
+TEST(DynamicFileQueueTest, ForecastReservesShortWorkAndGivesAtMostOneEarlySwap) {
+    for (bool later : {false,true}) {
+        auto f=tasks(1);
+        f[0].totalSize=16ULL<<30;
+        f[0].chunkSize=1U<<20;
+        auto plan=expandPersistentFileRanges(f,8,2,true);
+        ASSERT_TRUE(plan.isOk());
+        DynamicFileQueue q(plan.value(),8,2,32);
+        ASSERT_TRUE(q.enableServiceAwareTail(true).isOk());
+        auto start=WorkClock::now();
+        auto take = [&](unsigned i) {
+            auto next=q.claim(q.worker(i).value(),start);
+            EXPECT_TRUE(next.isOk() && next.value());
+            return *next.value();
+        };
+        auto finish = [&](const WorkLease& job, int ms) {
+            ASSERT_TRUE(q.begin(job,start).isOk());
+            const auto t=start+std::chrono::milliseconds(ms);
+            ASSERT_TRUE(q.awaitResult(job,t).isOk());
+            ASSERT_TRUE(q.commit(job,t).isOk());
+        };
+        for (int i=0;i<8;++i) finish(take(i),i==7 ? 1500 : 1000);
+        if (later) for (int i=0;i<6;++i) finish(take(i),400);
+        const auto offered=take(7);
+        EXPECT_EQ(offered.file.rangeId,later ? 17U : 9U);
+        // A later medium sample can reverse the initial slow classification.
+        finish(offered, later ? 100 : 400);
+        const auto next=take(7);
+        EXPECT_EQ(next.file.rangeId,later ? 16U : 10U);
+        finish(next,400);
+        unsigned count=later ? 16 : 10;
+        while (count<32) {
+            auto job=take(7);
+            if (++count==32) EXPECT_EQ(job.file.rangeId,32U);
+            finish(job,100);
+        }
+        EXPECT_EQ(q.outstanding(),0U);
+    }
+}
