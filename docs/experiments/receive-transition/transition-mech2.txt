@@ -1,0 +1,10 @@
+start
+start
+start
+start
+CPNETFLUX_TAIL lane=3 head=13 selected=17
+CPNETFLUX_TAIL lane=6 head=14 selected=18
+CPNETFLUX_TAIL lane=4 head=15 selected=19
+CPNETFLUX_TAIL lane=7 head=16 selected=20
+start
+start

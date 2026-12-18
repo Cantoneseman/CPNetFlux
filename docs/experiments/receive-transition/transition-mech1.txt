@@ -1,0 +1,32 @@
+start
+start
+CPNETFLUX_TAIL lane=4 head=13 selected=17
+CPNETFLUX_TAIL lane=2 head=14 selected=18
+CPNETFLUX_TAIL lane=6 head=16 selected=19
+CPNETFLUX_TAIL lane=4 head=13 selected=20
+CPNETFLUX_TAIL lane=5 head=14 selected=21
+CPNETFLUX_TAIL lane=2 head=13 selected=22
+CPNETFLUX_TAIL lane=6 head=13 selected=23
+CPNETFLUX_TAIL lane=4 head=13 selected=24
+CPNETFLUX_TAIL lane=5 head=13 selected=25
+CPNETFLUX_TAIL lane=2 head=13 selected=26
+CPNETFLUX_TAIL lane=6 head=13 selected=27
+CPNETFLUX_TAIL lane=5 head=13 selected=28
+CPNETFLUX_TAIL lane=4 head=13 selected=29
+CPNETFLUX_TAIL lane=2 head=13 selected=30
+start
+CPNETFLUX_TAIL lane=1 head=14 selected=17
+CPNETFLUX_TAIL lane=1 head=15 selected=18
+CPNETFLUX_TAIL lane=7 head=14 selected=19
+CPNETFLUX_TAIL lane=1 head=15 selected=20
+start
+CPNETFLUX_TAIL lane=5 head=15 selected=17
+CPNETFLUX_TAIL lane=5 head=16 selected=18
+start
+start
+start
+CPNETFLUX_TAIL lane=5 head=15 selected=17
+start
+CPNETFLUX_TAIL lane=1 head=16 selected=17
+CPNETFLUX_TAIL lane=1 head=16 selected=18
+CPNETFLUX_TAIL lane=1 head=16 selected=19
