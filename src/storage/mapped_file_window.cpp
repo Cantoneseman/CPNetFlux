@@ -616,7 +616,16 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
         auto& pages = stats_.pages;
         ++pages.frameAttempts;
 #if defined(__linux__) && defined(MADV_POPULATE_WRITE)
-        if (::madvise(begin, count, MADV_POPULATE_WRITE) == 0)
+        // Bound concurrent first-touch operations without increasing the
+        // 256 KiB frame size or holding a permit while reading the socket.
+        if (frameGate_) {
+            const auto start = Clock::now();
+            frameGate_->acquire();
+            pages.ordinaryWait += std::chrono::duration<double>(Clock::now() - start).count();
+        }
+        const bool populated = ::madvise(begin, count, MADV_POPULATE_WRITE) == 0;
+        if (frameGate_) frameGate_->release();
+        if (populated)
             pages.frameBytes += count;
         else
 #endif

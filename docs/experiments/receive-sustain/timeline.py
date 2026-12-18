@@ -59,7 +59,7 @@ def join(root,row):
             vm_fail=r1['vm']['thp_collapse_alloc_failed']-r0['vm']['thp_collapse_alloc_failed'],vm_stall=r1['vm']['compact_stall']-r0['vm']['compact_stall'],
             tx_collect_ms=(nearest(sx,tick+50)[1]['end']-nearest(sx,tick+50)[1]['at'])/1e6,
             sync_rtt_ms=rtt/1e6,start_rx_ms=start,end_rx_ms=end,start_tx_ms=ts,end_tx_ms=te,rx_collect_ms=(r1['end']-r1['at'])/1e6))
-    assert abs(sum(z['gbps'] for z in rows)*5e7/8-16*G)<2
+    assert abs(sum(z['gbps'] for z in rows)*5e7/8-raw['bytes'])<2
     return rows
 if __name__=='__main__':
     root=Path(sys.argv[1]); rows=[]

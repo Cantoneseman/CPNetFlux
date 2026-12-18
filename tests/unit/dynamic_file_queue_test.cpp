@@ -1510,3 +1510,27 @@ TEST(DynamicFileQueueTest, ForecastReservesShortWorkAndGivesAtMostOneEarlySwap) 
         EXPECT_EQ(q.outstanding(),0U);
     }
 }
+
+TEST(DynamicFileQueueTest, LargeTaperKeepsAllPartialTailBytesAndAlignedStarts) {
+    for (const auto n : {32000000000ULL, 17ULL << 30, (27ULL << 30) + 1, 32ULL << 30}) {
+        auto f = tasks(1);
+        f[0].totalSize = n;
+        f[0].chunkSize = 1U << 20;
+        auto plan = expandPersistentFileRanges(f, 8, 2, true);
+        ASSERT_TRUE(plan.isOk());
+        ASSERT_EQ(plan.value().size(), 32u);
+        std::uint64_t pos = 0;
+        for (const auto& r : plan.value()) {
+            EXPECT_EQ(r.rangeOffset, pos);
+            EXPECT_EQ(pos % (2U << 20), 0u);
+            EXPECT_GT(r.rangeLength, 0u);
+            pos += r.rangeLength;
+        }
+        EXPECT_EQ(pos, n);
+        DynamicFileQueue q(plan.value(),8,2,32);
+        EXPECT_TRUE(q.enableServiceAwareTail().isOk());
+        auto ordinary = expandPersistentFileRanges(f, 8, 2, false);
+        ASSERT_TRUE(ordinary.isOk());
+        EXPECT_EQ(ordinary.value().size(),16u);
+    }
+}

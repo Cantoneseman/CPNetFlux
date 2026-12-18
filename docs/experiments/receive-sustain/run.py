@@ -15,7 +15,7 @@ assert re.fullmatch('[a-f0-9]{9}', opt)
 M=1<<20
 G=1024*M
 sizes={'tiny':[4096]*1024,'smoke':[16*M+91],'small':[65536]*256,'mid':[64*M]*16,'one':[G],
-       'double':[16*G],'wide':[2*G]*8,'large':[8*G],'multi':[G]*8,'mix':[512*M]+[4*M]*126+[65536]*128}
+       'gb32':[32_000_000_000],'double':[16*G],'wide':[2*G]*8,'large':[8*G],'multi':[G]*8,'mix':[512*M]+[4*M]*126+[65536]*128}
 env={'PATH':'/usr/sbin:/usr/bin:/bin','HOME':os.environ['HOME'],'LC_ALL':'C'}
 ip=lambda h:f'192.168.100.{h}'
 def output(*args):
@@ -100,9 +100,13 @@ def stats():
         for fields in map(str.split,P('/proc/buddyinfo').read_text().splitlines()) if fields[3]=='Normal'}
     s['ns']=time.monotonic_ns()
     return s
+def headroom(k):
+    # 32 decimal GB fits in the 30.8 GiB mount. Keep at least 768 MiB
+    # for the small manifests and unrelated allocations. Never resize it.
+    return 768*M if k=='gb32' else G
 def dataset(k):
     st=stats()
-    assert st['free']>sum(sizes[k])+G and st['avail']>sum(sizes[k])+5*G
+    assert st['free']>sum(sizes[k])+headroom(k) and st['avail']>sum(sizes[k])+5*G
     src=root/'src'/k
     src.mkdir(parents=True)
     def write(it):
@@ -178,7 +182,7 @@ def prep(k,label,src):
     if H!=src:(root/label).mkdir()
     s=stats()
     need=0 if H==src else sum(sizes[k])
-    assert s['avail']>need+4*G and s['free']>need+G
+    assert s['avail']>need+4*G and s['free']>need+headroom(k)
     global obs
     assert obs is None
     obs=SocketDiagObserver()
@@ -225,7 +229,7 @@ def run(k,label,src,alg,v,port):
         opts['CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT']='1'
         alg=alg.removeprefix('packed') or 'both'
     alg=alg.removeprefix('smart').removeprefix('forecast') or 'both'
-    for trial in ('bridgeflow','overlapflow','flow','bridge','batch','overlap'):
+    for trial in ('bridgeflow','overlapflow','overlap4','overlap6','frame4','flow','bridge','batch','overlap'):
         if alg.startswith(trial):
             opts['CPNETFLUX_EXPERIMENTAL_RX_TRIAL']=trial
             alg=alg.removeprefix(trial) or 'both'
@@ -404,12 +408,14 @@ def control():
         for group in groups:
             k,repeats,series=group.split(':')
             algorithms=series.split(',')
-            assert k=='double' and len(set(algorithms))==len(algorithms)
+            assert k in ('double','gb32') and len(set(algorithms))==len(algorithms)
             assert set(algorithms)<=set('auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper packedtaper smarttaper packedsmarttaper packedstripetaper smartstripetaper packedsmartstripetaper'.split()) | {
                 'packed'+dispatch+trial+layout+'taper'
                 for dispatch in ('','smart','forecast')
-                for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow')
+                for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
                 for layout in ('','stripe')}
+            if k=='gb32':
+                assert all(m=='auto' or m.endswith('taper') for m in algorithms)
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
@@ -469,7 +475,15 @@ def control():
                         cp=res['report']
                         if not out.name.startswith('rx-bare'):
                             assert len(cp['file_timings'])=={'fine':64,'flat':32,'taper':32}.get(layout,16)
-                            if layout in ('flat','taper'):
+                            if k=='gb32' and layout=='taper':
+                                plan=sorted(cp['file_timings'],key=lambda t:t['range_id'])
+                                weights=[10]*8+[4]*8+[1]*16
+                                start=0
+                                for i,t in enumerate(plan):
+                                    end=total if i==31 else (total*sum(weights[:i+1])//(256*M))*(2*M)
+                                    assert t['offset']==start and t['length']==end-start
+                                    start=end
+                            elif layout in ('flat','taper'):
                                 expected=[512]*32 if layout=='flat' else [1280]*8+[512]*8+[128]*16
                                 assert [z['length']//M for z in sorted(cp['file_timings'],key=lambda x:x['range_id'])]==expected
                         assert cp['result']=='pass' and cp['data_transport']=='tcp' and cp['actual_transport']=='v3'
@@ -478,13 +492,18 @@ def control():
                         assert all(x['data_local_address']==ip(dst) and x['data_peer_address']==ip(src) for x in cp['lane_endpoints'] if x['data_connections'])
                         assert cp['buffered_tmpfs_bytes']==0
                         assert cp['worker_readv_bytes']==cp['pool_readv_bytes']==0
-                        selected=alg!='off' and dst==2
+                        selected=alg!='off' and dst==2 and not (k=='gb32' and alg=='auto')
                         assert cp['handoff_readv_bytes']==(total if selected else 0)
                         assert cp['receive_handoff_interval_bytes']==(4*M if selected else 0)
                         assert cp['receive_handoff_reprobe_interval_bytes']==0
                         assert all(len(b[h][1])==16 for h in (1,2))
                         row['swap_pages']=[b[h][0]['swapout']-a[h]['swapout'] for h in (1,2)]
                         assert all(b[h][0]['oom_kill']==a[h]['oom_kill'] for h in (1,2))
+                        if k=='gb32':
+                            assert b[dst][0]['free']>256*M and b[dst][0]['avail']>3*G
+                            assert all(not cp[key] for key in ('control_tls_verified','data_tls_verified'))
+                            assert cp['receiver_policy']['manifest_flush_interval_chunks']==16
+                            assert cp['receiver_policy']['range_checkpoint_batch_chunks_effective']==256
                         if alg!='off' and not out.name.startswith('rx-bare'):
                             huge=alg not in ('frame','auto')
                             pages=[t['mapped_write']['page_preparation'] for t in cp['file_timings']]
@@ -502,6 +521,8 @@ def control():
                                 if 'overlap' in alg:
                                     assert all(p['inline_batches']+p['ahead_batches']==p['batches'] for p in pages)
                                     assert sum(p['ahead_batches'] for p in pages)>0
+                                    if 'overlap4' in alg or 'overlap6' in alg:
+                                        assert max(p['peak'] for p in pages)<=int(alg.split('overlap')[1][0])
                                 else:
                                     assert all(p['inline_batches']==p['batches'] for p in pages)
                                 if 'flow' in alg:

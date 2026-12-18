@@ -365,8 +365,9 @@ struct AutomaticHandoff {
     std::shared_ptr<HandoffPool> pool;
 
     template<class Query, class Create>
-    bool select(unsigned lanes, std::uint64_t bytes, Query query, Create create) noexcept {
-        if (lanes != maxLanes || bytes < (8ULL << 30) || bytes > (16ULL << 30))
+    bool select(unsigned lanes, std::uint64_t bytes, Query query, Create create,
+                bool largeFolioTrial = false) noexcept {
+        if (lanes != maxLanes || bytes < (8ULL << 30) || bytes > (largeFolioTrial ? (32ULL << 30) : (16ULL << 30)))
             return false;
         if (!attempted) {
             attempted = true;

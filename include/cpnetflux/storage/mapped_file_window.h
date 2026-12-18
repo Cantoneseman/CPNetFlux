@@ -3,11 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <semaphore>
 
 #include "cpnetflux/common/status.h"
 #include "cpnetflux/storage/tmpfs_receive_pipeline.h"
 
 namespace cpnetflux::storage {
+using FrameGate = std::counting_semaphore<4>;
+
 struct MappedWriteProfile {
     bool enabled = false;
     std::uint64_t copyCalls = 0, copyBytes = 0, errors = 0;
@@ -52,6 +55,7 @@ class MappedFileWindow {
     // Applies only to a frame without a prepared large extent.
     void enableBoundedRetry() noexcept { retry_ = true; }
     void enablePressureSampling(int socket) noexcept { pressureSocket_ = socket; }
+    void limitFramePopulation(std::shared_ptr<FrameGate> gate) { frameGate_ = std::move(gate); }
     void enableFramePopulation() noexcept { populateFrame_ = true; }
     // Only for fresh, sequential inline folios with frame population.
     void enableTransition(std::shared_ptr<PageWorkers> pool,
@@ -85,6 +89,7 @@ class MappedFileWindow {
     void consumeExtent(const PageBatch& batch, double waited, bool folio, bool ahead);
     std::shared_ptr<PageWorkers> extentPool_;
     std::shared_ptr<PageFile> ordinary_;
+    std::shared_ptr<FrameGate> frameGate_;
     std::future<PageBatch> extent_;
     std::uint64_t extentEnd_ = 0;
     bool extentFolio_ = false, overlapFolio_ = false;

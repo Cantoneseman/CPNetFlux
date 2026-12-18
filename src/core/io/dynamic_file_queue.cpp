@@ -1,4 +1,5 @@
 #include "cpnetflux/core/io/dynamic_file_queue.h"
+#include "cpnetflux/core/io/tapered_ranges.h"
 
 #include <algorithm>
 #include <atomic>
@@ -183,9 +184,10 @@ common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast) {
     // The constructor already checked partition identity and coverage.
     for (std::size_t i = 0; i < size_; ++i) {
         const auto& f = ring_[i]->item.file;
-        const auto unit = f.totalSize / 128;
-        if (f.attempt || f.rangeCount != size_ || f.rangeId != i + 1 || !unit ||
-            f.rangeLength != unit * (i < 8 ? 10 : i < 16 ? 4 : 1))
+        if (f.attempt || f.rangeCount != size_ || f.rangeId != i + 1 ||
+            !eligibleTaperSize(f.totalSize) ||
+            f.rangeOffset != taperedBoundary(f.totalSize, i) ||
+            f.rangeLength != taperedBoundary(f.totalSize, i+1) - f.rangeOffset)
             return mismatch();
     }
     service_.resize(workers_.size());

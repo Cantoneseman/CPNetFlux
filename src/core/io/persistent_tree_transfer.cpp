@@ -1,4 +1,5 @@
 #include "cpnetflux/core/io/persistent_tree_transfer.h"
+#include "cpnetflux/core/io/tapered_ranges.h"
 #include "cpnetflux/core/io/receive_handoff.h"
 #include "cpnetflux/core/io/persistent_directory.h"
 #include "cpnetflux/core/io/payload_pipeline.h"
@@ -638,7 +639,7 @@ class FileTransaction {
             (automaticCache || diagnosticCache)) {
             const auto* trial = std::getenv("CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT");
             const bool packed = trial && std::string_view(trial) == "1" && automaticCache &&
-                !resume && id.totalSize >= (8ULL << 30) && id.totalSize <= (16ULL << 30);
+                !resume && id.totalSize >= (8ULL << 30) && id.totalSize <= (32ULL << 30);
             std::get<session::DownloadSession>(session_).enableRecordEncodingCache(packed);
         }
         ScopedManifestObservation observing(session_, observation, wholeObservation());
@@ -1108,6 +1109,7 @@ class RangeFileCoordinator {
         bool tmpfsDirect = false;
         std::shared_ptr<storage::PageFile> pageFile;
         std::shared_ptr<storage::PageFile> ordinary;
+        std::shared_ptr<storage::FrameGate> frameGate;
         int preferredNode = -1;
         std::uint32_t checkpointBatch = 1;
         std::uint64_t checkpointEpoch = 0;
@@ -1252,7 +1254,12 @@ class RangeFileCoordinator {
                     try {
                         const char* rx = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL");
                         const std::string_view plan = rx ? rx : "";
-                        const bool pipeline = plan == "bridge" || plan == "overlap" ||
+                        // Cap page work only. Network and CRC still run on all eight lanes.
+                        if (plan == "overlap4") pageLimit = 4;
+                        if (plan == "overlap6") pageLimit = 6;
+                        if (plan == "frame4") entry->frameGate = std::make_shared<storage::FrameGate>(4);
+                        const bool pipeline = plan == "overlap4" || plan == "overlap6" ||
+                                              plan == "bridge" || plan == "overlap" ||
                                               plan == "bridgeflow" || plan == "overlapflow";
                         if (plan == "bridge" || plan == "bridgeflow" || plan == "batch")
                             entry->ordinary = std::make_shared<storage::PageFile>(4);
@@ -1353,7 +1360,9 @@ class RangeFileCoordinator {
                     slot.mapped->prepareAhead(context.pageWorkers, entry->pageFile, end, plainTcpSocket);
                 if (const auto* trial = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL")) {
                     const std::string_view value(trial);
-                    const bool overlap = value == "overlap" || value == "overlapflow";
+                    const bool overlap = value == "overlap" || value == "overlapflow" ||
+                                         value == "overlap4" || value == "overlap6";
+                    if (entry->frameGate) slot.mapped->limitFramePopulation(entry->frameGate);
                     if (entry->ordinary || overlap)
                         slot.mapped->enableTransition(context.pageWorkers, entry->ordinary, overlap);
                     if (std::string_view(trial) == "retry") slot.mapped->enableBoundedRetry();
@@ -1723,15 +1732,13 @@ common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
         // Faster lanes claim the smaller remaining units from the normal
         // shared V3 queue. Never split or change an outstanding lease.
         if (taperedTail && files.size() == 1 && channelCount == 8 && rangesPerChannel == 2 &&
-            file.totalSize >= (8ULL << 30) && file.totalSize <= (16ULL << 30) &&
-            file.totalSize % (256ULL << 20) == 0 && file.chunkSize == (1U << 20)) {
-            const auto unit = file.totalSize / 128;
+            eligibleTaperSize(file.totalSize) && file.chunkSize == (1U << 20)) {
             std::uint64_t offset = 0;
             for (unsigned j = 0; j < 32; ++j) {
                 auto ranged = file;
                 ranged.rangeId = j + 1;
                 ranged.rangeOffset = offset;
-                ranged.rangeLength = unit * (j < 8 ? 10 : j < 16 ? 4 : 1);
+                ranged.rangeLength = taperedBoundary(file.totalSize, j + 1) - offset;
                 ranged.rangeCount = 32;
                 offset += ranged.rangeLength;
                 expanded.push_back(std::move(ranged));
@@ -2928,7 +2935,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     const bool preferRange = trial == "range" || matchRange;
     const bool waitFrame = trial == "wait";
     const bool feedback = trial == "flow" || trial == "bridgeflow" || trial == "overlapflow";
-    const bool transition = feedback || trial == "batch" || trial == "bridge" || trial == "overlap";
+    const bool transition = feedback || trial == "batch" || trial == "bridge" || trial == "overlap" ||
+                            trial == "overlap4" || trial == "overlap6" || trial == "frame4";
     if (experiment && ((!waitFrame && !preferRange && !transition && trial != "retry" && trial != "pressure") ||
                        !automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes ||
                        !frameHint || !large || (std::string_view(large) != "inline2m" &&
@@ -3153,7 +3161,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     std::lock_guard lock(context->mutex);
                     auto& choice = context->automaticHandoff;
                     if (choice.select(channelCount, id.totalSize, storage::PagePreference::chooseNode,
-                                      [](unsigned n) { return std::make_shared<receive_locality::HandoffPool>(n); })) {
+                                      [](unsigned n) { return std::make_shared<receive_locality::HandoffPool>(n); },
+                                      large && frameHint)) {
                         context->handoffs = choice.pool;
                         timing.tmpfsMode = TmpfsMode::HandoffReadv;
                     }
@@ -3248,7 +3257,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         // launching any worker. Keep 128 time buckets. Byte windows are separately bounded by file size.
         constexpr std::uint64_t progressBytes = 64ULL << 20;
         if (stats->phaseTiming && rangeEntry && rangeEntry->tmpfsDirect && !requestedResume &&
-            id.totalSize <= (16ULL << 30)) {
+            id.totalSize <= (32ULL << 30)) {
             const auto* windows = std::getenv("CPNETFLUX_TMPFS_WINDOWS");
             if (windows && std::string_view(windows) == "1") {
                 timing.tmpfsProgress.reserve((id.rangeLength + progressBytes - 1) / progressBytes);

@@ -41,6 +41,7 @@
 #include "cpnetflux/core/io/file_download_sender.h"
 #include "cpnetflux/core/io/file_transfer_server.h"
 #include "cpnetflux/core/io/persistent_tree_transfer.h"
+#include "cpnetflux/core/io/tapered_ranges.h"
 #include "cpnetflux/core/io/persistent_directory.h"
 #include "cpnetflux/core/tree/tree_scan.h"
 #include "cpnetflux/core/io/detail/diagnostic_output.h"
@@ -1193,8 +1194,7 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
         created->queue = std::make_unique<core::io::DynamicFileQueue>(
             std::move(expanded.value()), channels, window, channels*window*2, interleave);
         if (tapered && serviceAware && files.size() == 1 && channels == 8 && window == 2 &&
-            files.front().chunkSize == (1U << 20) && files.front().totalSize >= (8ULL << 30) &&
-            files.front().totalSize <= (16ULL << 30) && files.front().totalSize % (256ULL << 20) == 0) {
+            files.front().chunkSize == (1U << 20) && core::io::eligibleTaperSize(files.front().totalSize)) {
             auto enabled = created->queue->enableServiceAwareTail(forecast);
             if (!enabled.isOk()) return enabled;
         }

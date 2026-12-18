@@ -712,6 +712,13 @@ TEST(ReceiveLocality, AutomaticHandoffChecksLimitsAndFallsBackBeforeReading) {
         [](unsigned) -> std::shared_ptr<HandoffPool> { throw std::bad_alloc(); }));
     EXPECT_EQ(probes, 2);
     EXPECT_FALSE(allocation.pool);
+    AutomaticHandoff large;
+    EXPECT_FALSE(large.select(8, 32*gib+1, available, fail, true));
+    EXPECT_FALSE(large.select(8, 32000000000ULL, available, fail));
+    EXPECT_FALSE(large.attempted);
+    EXPECT_FALSE(large.select(8, 32000000000ULL, available, fail, true));
+    EXPECT_TRUE(large.attempted);
+    EXPECT_EQ(probes, 3);
 }
 
 TEST(ReceiveLocality, ParsesOnlySupportedExperimentalHandoffIntervals) {
@@ -1164,6 +1171,25 @@ TEST(TmpfsPagePipeline, PreparationPressureNeedsReorderingAndSpareConsumerCapaci
     EXPECT_FALSE(PageFile::conserve(64, true, false));
     EXPECT_FALSE(PageFile::conserve(64, false, true));
     EXPECT_TRUE(PageFile::conserve(64, false, false));
+}
+
+TEST(TmpfsPagePipeline, LimitedFramePopulationReleasesCreditOnPartialLastFrame) {
+    using namespace cpnetflux::storage;
+    constexpr auto tail = 80U << 10;
+    WindowFile file;
+    ASSERT_TRUE(file.file.resize(tail).isOk());
+    MappedFileWindow window(file.file.fd(), tail);
+    auto gate = std::make_shared<FrameGate>(1);
+    window.enableFramePopulation();
+    window.limitFramePopulation(gate);
+    auto span = window.writableSpan(0,tail);
+    ASSERT_TRUE(span.isOk());
+    ASSERT_TRUE(gate->try_acquire());
+    gate->release();
+    EXPECT_EQ(span.value().size(),tail);
+    EXPECT_EQ(window.stats().pages.frameAttempts,1u);
+    EXPECT_EQ(window.stats().directReceivedBytes,0u);
+    ASSERT_TRUE(window.close().isOk());
 }
 
 TEST(TmpfsPagePipeline, TransitionRejectsOnceThenPreparesOnlyTheOwnedTail) {
