@@ -229,6 +229,41 @@ struct HandoffCursor {
     }
 };
 
+// Return the NUMA node of the unique interface owning the local IPv4
+// address. This is a device hint, not a measurement of the RX CPU or DMA.
+int localDeviceNode(int socket) noexcept;
+
+struct WorkerHint {
+    int node = -1;
+    bool used = false;
+    bool exhausted = false;
+};
+
+// Never wait for the hinted node. If it has no idle worker on the
+// initial dispatch, fall back to the unmodified pool policy.
+template<class AvailableNode>
+unsigned chooseIdle(unsigned size, unsigned previous, int preferred, WorkerHint* hint,
+                    AvailableNode available) noexcept {
+    if (hint) hint->used = hint->exhausted = false;
+    unsigned first = size, normal = size;
+    for (unsigned i = 0; i < size; ++i) {
+        if (i == previous) continue;
+        const auto node = available(i);
+        if (!node) continue;
+        if (first == size) first = i;
+        if (hint && hint->node >= 0 && *node == hint->node) {
+            hint->used = true;
+            return i;
+        }
+        if (normal == size && *node == preferred) {
+            if (!hint || hint->node < 0) return i;
+            normal = i;
+        }
+    }
+    if (hint && hint->node >= 0) hint->exhausted = true;
+    return normal != size ? normal : first;
+}
+
 // Each slot is reserved until its operation returns. Prefer the last observed
 // execution node, without waiting for a particular CPU or queueing behind
 // another socket. The caller waits on the stack-owned job before reuse.
@@ -329,7 +364,8 @@ class HandoffPool {
 
     common::Status run(std::function<common::Status()> op, HandoffCursor& cursor,
                        double& wait, std::optional<Clock::time_point> deadline,
-                       bool useAlternate = false, int rangeTarget = -1) {
+                       bool useAlternate = false, int rangeTarget = -1,
+                       WorkerHint* hint = nullptr) {
         Job job;
         job.operation = std::move(op);
         job.deadline = deadline;
@@ -339,12 +375,14 @@ class HandoffPool {
             cursor.yielded = false;
             job.queued = Clock::now();
             std::unique_lock lock(mutex_);
-            unsigned chosen = size();
-            for (unsigned i = 0; i < size(); ++i) {
-                if (slots_[i].job || i == previous) continue;
-                if (chosen == size()) chosen = i;
-                if (slots_[i].node == cursor.preferred) { chosen = i; break; }
-            }
+            auto* initial = previous == size() && !useAlternate && rangeTarget < 0 &&
+                !cursor.reprobeInterval ? hint : nullptr;
+            const unsigned chosen = chooseIdle(size(), previous, cursor.preferred, initial,
+                [&](unsigned i) -> std::optional<int> {
+                    if (slots_[i].job) return std::nullopt;
+                    return slots_[i].node;
+                });
+            if (initial && initial->used) cursor.startOn(initial->node, -1);
             if (chosen == size() || stopping_)
                 return common::Status::runtimeError("receive handoff capacity exhausted");
             previous = chosen;

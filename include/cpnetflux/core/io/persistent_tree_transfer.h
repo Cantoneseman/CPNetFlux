@@ -151,7 +151,8 @@ struct PersistentFileTiming {
     std::vector<receive_locality::HandoffEvent> receiveHandoffLocalityEvents;
     bool receiveHandoffLocalityStopped = false;
     bool receiveHandoffLocalityCoolingDown = false;
-    int receivePreferredNode = -1;
+    int receivePreferredNode = -1, receivePoolNode = -1, receiveDeviceNode = -1;
+    bool receiveDeviceUsed = false, receiveDeviceBusy = false, receiveDeviceStopped = false;
     double receivePoolWaitSeconds = 0;
     bool tmpfsTimeOverflow = false;
     std::uint64_t tmpfsOriginNs = 0;

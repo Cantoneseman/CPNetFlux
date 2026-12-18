@@ -60,6 +60,13 @@ class MappedFileWindow {
     // Only for fresh, sequential inline folios with frame population.
     void enableTransition(std::shared_ptr<PageWorkers> pool,
                           std::shared_ptr<PageFile> ordinary, bool overlapFolio);
+    // Diagnostic cutoff is a file offset, never an allocation failure.
+    // Both arms use the same per-frame PageFile operation.
+    void setOrdinaryTail(std::uint64_t offset, bool ahead) noexcept {
+        if (!ordinary_ || !offset || offset % kFolioBytes || (ahead && !extentPool_)) return;
+        stats_.pages.plannedBaseOffset = offset;
+        ordinaryAhead_ = ahead;
+    }
     void recordDirectReceive(std::size_t bytes) {
         if (bypassed_ && directOffset_ >= readyEnd_) stats_.pages.bypassBytes += bytes;
         if (baseline_) stats_.pages.baselineBytes += bytes;
@@ -92,7 +99,7 @@ class MappedFileWindow {
     std::shared_ptr<FrameGate> frameGate_;
     std::future<PageBatch> extent_;
     std::uint64_t extentEnd_ = 0;
-    bool extentFolio_ = false, overlapFolio_ = false;
+    bool extentFolio_ = false, overlapFolio_ = false, ordinaryAhead_ = true;
     double batchCpu_ = 0;
     std::uint64_t directOffset_ = 0;
     int socket_ = -1;

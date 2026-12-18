@@ -24,6 +24,11 @@
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <netinet/in.h>
+#ifdef __linux__
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <cstring>
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -52,6 +57,41 @@
 #include "cpnetflux/core/protocol/compressed_data.h"
 
 namespace cpnetflux::core::io {
+int receive_locality::localDeviceNode(int socket) noexcept {
+#ifdef __linux__
+    sockaddr_in local{};
+    socklen_t len = sizeof(local);
+    if (::getsockname(socket, reinterpret_cast<sockaddr*>(&local), &len) != 0 ||
+        len != sizeof(local) || local.sin_family != AF_INET || local.sin_addr.s_addr == INADDR_ANY)
+        return -1;
+    ifaddrs* head = nullptr;
+    if (::getifaddrs(&head) != 0) return -1;
+    std::unique_ptr<ifaddrs, decltype(&::freeifaddrs)> owner(head, ::freeifaddrs);
+    const char* name = nullptr;
+    for (auto* a = head; a; a = a->ifa_next) {
+        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || !a->ifa_name ||
+            reinterpret_cast<sockaddr_in*>(a->ifa_addr)->sin_addr.s_addr != local.sin_addr.s_addr)
+            continue;
+        if ((a->ifa_flags & IFF_LOOPBACK) || (name && std::strcmp(name, a->ifa_name))) return -1;
+        name = a->ifa_name;
+    }
+    if (!name || !*name || std::strchr(name, '/') || !std::strcmp(name, ".") || !std::strcmp(name, ".."))
+        return -1;
+    char path[IF_NAMESIZE + 40];
+    const int n = std::snprintf(path, sizeof(path), "/sys/class/net/%s/device/numa_node", name);
+    if (n < 0 || static_cast<std::size_t>(n) >= sizeof(path)) return -1;
+    UniqueFd file(::open(path, O_RDONLY | O_CLOEXEC));
+    if (!file.isValid()) return -1;
+    char buf[32];
+    const auto count = ::read(file.get(), buf, sizeof(buf));
+    if (count <= 1 || buf[count - 1] != '\n') return -1;
+    int node = -1;
+    auto parsed = std::from_chars(buf, buf + count - 1, node);
+    if (parsed.ec == std::errc{} && parsed.ptr == buf + count - 1 && node >= 0) return node;
+#endif
+    return -1;
+}
+
 // One worker per transfer context; never hold the queue lock across a file lock.
 // Callbacks own weak file references, so shutdown joins before files are destroyed.
 class RangeCheckpointQueue {
@@ -1263,7 +1303,10 @@ class RangeFileCoordinator {
                                               plan == "bridgeflow" || plan == "overlapflow";
                         if (plan == "bridge" || plan == "bridgeflow" || plan == "batch")
                             entry->ordinary = std::make_shared<storage::PageFile>(4);
-                        if ((!inlinePages || pipeline) && !context.pageWorkers)
+                        const auto* tailTrial = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TAIL");
+                        if (tailTrial) entry->ordinary = std::make_shared<storage::PageFile>(
+                            storage::PageWorkers::kMaximum);
+                        if ((!inlinePages || pipeline || tailTrial) && !context.pageWorkers)
                             context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
                         entry->pageFile = std::make_shared<storage::PageFile>(
                             *pageLimit, trialPages, rangeScopedGuard, folio ? storage::collapseTmpfsPage : nullptr,
@@ -1367,6 +1410,13 @@ class RangeFileCoordinator {
                         slot.mapped->enableTransition(context.pageWorkers, entry->ordinary, overlap);
                     if (std::string_view(trial) == "retry") slot.mapped->enableBoundedRetry();
                     if (std::string_view(trial) == "pressure") slot.mapped->enablePressureSampling(plainTcpSocket);
+                }
+                if (const auto* tailTrial = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TAIL")) {
+                    // A single, aligned 80% boundary across the entire file.
+                    const auto cutoff = (id.totalSize / 5 * 4 / storage::kFolioBytes) * storage::kFolioBytes;
+                    if (!std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL"))
+                        slot.mapped->enableTransition(context.pageWorkers, entry->ordinary, false);
+                    slot.mapped->setOrdinaryTail(cutoff, std::string_view(tailTrial) == "ahead");
                 }
             }
         }
@@ -2946,6 +2996,20 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     if (lookahead && (std::string_view(lookahead) != "1" || !frameHint || !automaticHandoff ||
                       waitFrame || feedback || socket->tcpExactReadStats().enabled))
         return Status::invalidArgument("header lookahead requires fresh frame population without WAITALL");
+    const auto* deviceHint = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_DEVICE");
+    const auto* tail = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TAIL");
+    if (deviceHint || tail) {
+        const bool inlineTrial = !experiment && large && std::string_view(large) == "inline2m";
+        const bool stripedTrial = trial == "overlap6" && large && std::string_view(large) == "stripe2m";
+        if (!frameHint || !automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes ||
+            lookahead || (!inlineTrial && !stripedTrial) ||
+            (deviceHint && (std::string_view(deviceHint) != "1" || tail)) ||
+            (tail && std::string_view(tail) != "sync" && std::string_view(tail) != "ahead"))
+            return Status::invalidArgument("isolated RX trial requires fresh inline or overlap6 frame population");
+    }
+    // One lookup per data connection, only when an eligible pool actually runs.
+    std::optional<int> deviceNode;
+    bool deviceStopped = false;
     const bool splitPages = large && std::string_view(large) == "split2m";
     const bool stripePages = large && std::string_view(large) == "stripe2m";
     if (stripePages && (!automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes))
@@ -3895,9 +3959,25 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         rangeEntry && rangeEntry->pageFile && !rangeEntry->pageFile->bypass();
                     timing.receivePreferredNode = matchRange && rangeTarget >= 0 ? rangeTarget :
                         (alternate ? pool->alternate() : pool->preferred());
+                    timing.receivePoolNode = pool->preferred();
+                    receive_locality::WorkerHint hint;
+                    if (deviceHint && timing.tmpfsMode == TmpfsMode::HandoffReadv) {
+                        if (!deviceNode) deviceNode = receive_locality::localDeviceNode(socket->fd());
+                        timing.receiveDeviceNode = *deviceNode;
+                        timing.receiveDeviceStopped = deviceStopped;
+                        if (!deviceStopped) hint.node = *deviceNode;
+                    }
                     auto result = pool->run(work, cursor, timing.receivePoolWaitSeconds,
                                             context->policy.limits.taskDeadline, alternate,
-                                            matchRange ? rangeTarget : -1);
+                                            matchRange ? rangeTarget : -1, hint.node >= 0 ? &hint : nullptr);
+                    timing.receiveDeviceUsed = hint.used;
+                    timing.receiveDeviceBusy = hint.exhausted;
+                    if (hint.used) {
+                        timing.receivePreferredNode = hint.node;
+                        // A migrating worker may miss three consecutive checks. For
+                        // this socket, use the original pool policy on later leases.
+                        if (cursor.localityStopped || cursor.preferred < 0) deviceStopped = true;
+                    }
                     timing.receiveHandoffs = cursor.yields;
                     timing.receiveHandoffLocalityMissSamples = cursor.localityMissSamples;
                     timing.receiveHandoffLocalityStopEvents = cursor.localityStopEvents;
@@ -4158,6 +4238,11 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             out << ']';
         }
         out << ",\"receive_preferred_node\":" << t.receivePreferredNode
+            << ",\"receive_pool_node\":" << t.receivePoolNode
+            << ",\"receive_device_node\":" << t.receiveDeviceNode
+            << ",\"receive_device_used\":" << (t.receiveDeviceUsed ? "true" : "false")
+            << ",\"receive_device_busy\":" << (t.receiveDeviceBusy ? "true" : "false")
+            << ",\"receive_device_stopped\":" << (t.receiveDeviceStopped ? "true" : "false")
             << ",\"receive_pool_workers\":" << t.receivePoolWorkers
             << ",\"receive_pool_wait_seconds\":" << t.receivePoolWaitSeconds
             << ",\"receive_worker_tid\":" << t.receiveWorkerTid
@@ -4225,6 +4310,8 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"frame_failures\":" << t.mappedWrite.pages.frameFailures
             << ",\"frame_bytes\":" << t.mappedWrite.pages.frameBytes
             << ",\"ahead_batches\":" << t.mappedWrite.pages.aheadBatches
+            << ",\"ordinary_ahead\":" << t.mappedWrite.pages.ordinaryAhead
+            << ",\"planned_base_offset\":" << t.mappedWrite.pages.plannedBaseOffset
             << ",\"ordinary_cpu\":" << t.mappedWrite.pages.ordinaryCpu
             << ",\"ordinary_wall\":" << t.mappedWrite.pages.ordinaryWall
             << ",\"ordinary_wait\":" << t.mappedWrite.pages.ordinaryWait

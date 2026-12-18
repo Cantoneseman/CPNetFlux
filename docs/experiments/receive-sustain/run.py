@@ -21,8 +21,22 @@ ip=lambda h:f'192.168.100.{h}'
 def output(*args):
     return sp.check_output(args,env=env,text=True).strip()
 def bacs_active():
-    processes=output('ps','-eo','args=').splitlines()
-    return any('receiver.py 33241 33242 33243' in line for line in processes)
+    # The current BACS driver launches relative script names from its
+    # results directory. Ignore unrelated Python services and shell text.
+    processes=output('ps','-eo','pid=,comm=,args=').splitlines()
+    for line in processes:
+        parts=line.split(None,2)
+        if len(parts)<3 or not parts[1].lower().startswith('python'):
+            continue
+        pid,_,args=parts
+        if 'receiver.py 33241 33242 33243' in args or '/BACS/' in args:
+            return True
+        try:
+            if '/BACS/' in os.readlink('/proc/'+pid+'/cwd')+'/':
+                return True
+        except (FileNotFoundError,PermissionError):
+            pass
+    return False
 def init(tag):
     global root,out,obs,servers
     assert re.fullmatch('[a-z0-9-]+',tag)
@@ -219,6 +233,13 @@ def run(k,label,src,alg,v,port):
         opts['CPNETFLUX_RECEIVER_CPU_PROFILE']='1'
         opts['CPNETFLUX_RECEIVER_PAGE_FAULT_PROFILE']='1'
     # Layout is selected only by the sender, independent of receiver trial.
+    if alg.startswith('device'):
+        opts['CPNETFLUX_EXPERIMENTAL_RX_DEVICE']='1'
+        alg=alg.removeprefix('device')
+    elif alg.startswith(('sync','ahead')):
+        prefix='sync' if alg.startswith('sync') else 'ahead'
+        opts['CPNETFLUX_EXPERIMENTAL_RX_TAIL']=prefix
+        alg=alg.removeprefix(prefix)
     if alg.startswith('peek'):
         opts['CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD']='1'
         alg=alg.removeprefix('peek')
@@ -412,7 +433,9 @@ def control():
                 'packed'+dispatch+trial+layout+'taper'
                 for dispatch in ('','smart','forecast')
                 for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
-                for layout in ('','stripe')} | {'peekpackedsmarttaper','peekpackedoverlap6stripetaper'}
+                for layout in ('','stripe')} | {
+                prefix+path for prefix in ('peek','device','sync','ahead')
+                for path in ('packedsmarttaper','packedoverlap6stripetaper')}
             if k=='gb25':
                 assert all(m=='auto' or m.endswith('taper') for m in algorithms)
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
@@ -449,11 +472,11 @@ def control():
                             call(src,service,v,ports[v],dispatch,
                                  dispatch in ('service','forecast') and not out.name.startswith('rx-bare'))
                         for attempt in range(1200):
-                            if not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established'):
+                            if not bacs_active() and not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established'):
                                 a0=stats()
                                 time.sleep(1)
                                 a1=stats()
-                                if sum(a1[i]-a0[i] for i in ('tx_bytes','rx_bytes'))<65536 and not call(2,bacs_active):break
+                                if sum(a1[i]-a0[i] for i in ('tx_bytes','rx_bytes'))<65536 and not bacs_active() and not call(2,bacs_active):break
                             if attempt%30==0:print('waiting for BACS completion before next sample',flush=True)
                             time.sleep(1)
                         else:raise RuntimeError('BACS workload or shared link remains active')
@@ -464,6 +487,7 @@ def control():
                             t2=clock()
                             sync.append((t2-t0,t1-(t2+t0)//2))
                         a=both(prep,k,label,src)
+                        assert not bacs_active() and not call(2,bacs_active)
                         res=call(dst,run,k,label,src,alg,v,ports[v])
                         time.sleep(.085)
                         b=both(finish)
@@ -526,6 +550,14 @@ def control():
                                     assert all(p['inline_batches']==p['batches'] for p in pages)
                                 if 'flow' in alg:
                                     assert sum(p['feedback_samples'] for p in pages)>0
+                            if alg.startswith(('sync','ahead')):
+                                cutoff=total//5*4//(2*M)*(2*M)
+                                assert all(p['planned_base_offset']==cutoff for p in pages)
+                                assert sums['collapsed_bytes']<=cutoff
+                                if not sums['failures']:assert sums['collapsed_bytes']==cutoff
+                                assert bool(sum(p['ordinary_ahead'] for p in pages))==alg.startswith('ahead')
+                            if alg.startswith('device') and selected:
+                                print('device leases',sum(t['receive_device_used'] for t in cp['file_timings']),end=' ')
                             assert cp['automatic_tmpfs_handoff_enabled']
                             assert sums['collapse_attempts']>0 if huge else sums['collapse_attempts']==0
                             print('coverage',round(sums['collapsed_bytes']/total*100,2),'%',end=' ',flush=True)

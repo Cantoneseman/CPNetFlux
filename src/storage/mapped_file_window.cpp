@@ -231,7 +231,8 @@ void MappedFileWindow::enableTransition(std::shared_ptr<PageWorkers> pool,
 void MappedFileWindow::consumeExtent(const PageBatch& batch, double waited,
                                      bool folio, bool ahead) {
     auto& p = stats_.pages;
-    p.aheadBatches += ahead;
+    if (stats_.pages.plannedBaseOffset && !folio) p.ordinaryAhead += ahead;
+    else p.aheadBatches += ahead;
     p.queuePeak = std::max(p.queuePeak, batch.queueDepth);
     if (folio) {
         accountCollapse(batch);
@@ -263,11 +264,12 @@ void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
     };
     // A rejected extent is counted once by accountCollapse. Keep readyEnd_
     // for that accounting, independently of ordinary-page readiness.
+    const auto cutoff = stats_.pages.plannedBaseOffset;
     const auto eligible = [&](std::uint64_t pos) {
-        return !bypassed_ && !pageFile_->bypass() && pos % kFolioBytes == 0 &&
+        return !bypassed_ && (!cutoff || pos < cutoff) && !pageFile_->bypass() && pos % kFolioBytes == 0 &&
                end - pos >= kFolioBytes && count <= kFolioBytes;
     };
-    constexpr std::uint64_t ordinaryBytes = 1U << 20;
+    const std::uint64_t ordinaryBytes = cutoff ? (256U << 10) : (1U << 20);
     if (extent_.valid() && offset != extentEnd_) {
         (void)extent_.get();
         extentEnd_ = 0;
@@ -308,7 +310,10 @@ void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
     // Never cross the 64 MiB mapping or the current V3 lease.
     if (!extentPool_ || extentEnd_ >= end) return;
     extentFolio_ = eligible(extentEnd_);
-    if (extentFolio_ ? !overlapFolio_ : !ordinary_) return;
+    if (extentFolio_ ? !overlapFolio_ : (!ordinary_ || !ordinaryAhead_)) return;
+    // A partial last frame uses the regular synchronous path. Do not
+    // submit an operation the short-frame branch would only drain.
+    if (!extentFolio_ && cutoff && end - extentEnd_ < ordinaryBytes) return;
     const auto bytes = extentFolio_ ? kFolioBytes : std::min(ordinaryBytes, end - extentEnd_);
     extent_ = extentPool_->scheduleExtent(extentFolio_ ? pageFile_ : ordinary_,
                                          address(extentEnd_), bytes, extentEnd_);

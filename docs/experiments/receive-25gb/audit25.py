@@ -28,7 +28,15 @@ def analyze(root, path, links, flows, ticks, phases):
     prof=name.startswith('diag-')
     assert prof or name.startswith('bare-')
     assert x['label']==path.stem
-    assert x['k']=='gb25' and x['bytes']==SIZE and mode in MODES
+    path_mode=mode
+    trial=''
+    for prefix in ('device','sync','ahead'):
+        if mode.startswith(prefix):
+            trial=prefix
+            path_mode=mode.removeprefix(prefix)
+            assert path_mode in ('packedsmarttaper','packedoverlap6stripetaper')
+            break
+    assert x['k']=='gb25' and x['bytes']==SIZE and path_mode in MODES
     result=x['result']
     u=result['client']
     report=result['report']
@@ -56,9 +64,11 @@ def analyze(root, path, links, flows, ticks, phases):
     assert report['handoff_readv_bytes']==(SIZE if dst=='2' and mode!='auto' else 0)
     assert report['receive_handoff_interval_bytes']==(4*M if report['handoff_readv_bytes'] else 0)
     env=result['mode_env']
-    assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TRIAL','')==MODES[mode]
+    assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TRIAL','')==MODES[path_mode]
+    assert env.get('CPNETFLUX_EXPERIMENTAL_RX_DEVICE')==('1' if trial=='device' else None)
+    assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TAIL')==(trial if trial in ('sync','ahead') else None)
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD')==('1' if mode.startswith('peek') else None)
-    assert env.get('CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT')==('1' if mode.removeprefix('peek').startswith('packed') else None)
+    assert env.get('CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT')==('1' if path_mode.removeprefix('peek').startswith('packed') else None)
     assert env.get('CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO')==(
         None if mode=='auto' else 'stripe2m' if 'stripe' in mode else 'inline2m')
     assert env.get('CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME')==(None if mode=='auto' else 'populate')

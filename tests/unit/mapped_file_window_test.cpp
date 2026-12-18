@@ -721,6 +721,114 @@ TEST(ReceiveLocality, AutomaticHandoffChecksLimitsAndFallsBackBeforeReading) {
     EXPECT_EQ(probes, 3);
 }
 
+TEST(ReceiveLocality, DeviceHintRequiresAnIdleCandidateAndKeepsThePreviousWorkerExcluded) {
+    using namespace cpnetflux::core::io::receive_locality;
+    std::array<std::optional<int>,5> nodes{7, 4, std::nullopt, 2, -1};
+    auto idle = [&](unsigned i) { return nodes[i]; };
+    WorkerHint hint{2};
+    EXPECT_EQ(chooseIdle(5,5,4,&hint,idle),3U);
+    EXPECT_TRUE(hint.used);
+    EXPECT_FALSE(hint.exhausted);
+    EXPECT_EQ(chooseIdle(5,3,4,&hint,idle),1U);
+    EXPECT_TRUE(hint.exhausted);
+    EXPECT_FALSE(hint.used);
+    nodes[3].reset();
+    EXPECT_EQ(chooseIdle(5,5,4,&hint,idle),1U);
+    EXPECT_TRUE(hint.exhausted);
+    EXPECT_EQ(chooseIdle(5,5,4,nullptr,idle),1U);
+    hint.node = -1;
+    EXPECT_EQ(chooseIdle(5,5,4,&hint,idle),1U);
+    EXPECT_FALSE(hint.exhausted);
+    EXPECT_FALSE(hint.used);
+    nodes.fill(std::nullopt);
+    EXPECT_EQ(chooseIdle(5,5,4,&hint,idle),5U);
+    EXPECT_EQ(localDeviceNode(-1),-1);
+}
+
+TEST(ReceiveLocality, WorkerHintCannotChangeReprobeOrSplitPolicy) {
+    using namespace cpnetflux::core::io::receive_locality;
+    HandoffPool pool(2);
+    WorkerHint hint{999999};
+    HandoffCursor c;
+    double wait = 0;
+    auto work = [] { return cpnetflux::common::Status::ok(); };
+    ASSERT_TRUE(pool.run(work,c,wait,{},false,-1,&hint).isOk());
+    EXPECT_FALSE(hint.used);
+    EXPECT_TRUE(hint.exhausted);
+    EXPECT_EQ(c.preferred,pool.preferred());
+    WorkerHint ignored{pool.preferred()};
+    HandoffCursor probe(4ULL<<20,64ULL<<20);
+    ASSERT_TRUE(pool.run(work,probe,wait,{},false,-1,&ignored).isOk());
+    EXPECT_FALSE(ignored.used);
+    EXPECT_FALSE(ignored.exhausted);
+    HandoffCursor split;
+    ASSERT_TRUE(pool.run(work,split,wait,{},false,3,&ignored).isOk());
+    EXPECT_FALSE(ignored.used);
+    EXPECT_FALSE(ignored.exhausted);
+}
+
+TEST(TmpfsPagePipeline, ControlledSwitchKeepsTheSameOffsetsAndOnlyPreparesOneFrameAhead) {
+    using namespace cpnetflux::storage;
+    constexpr auto frame = 256U << 10;
+    constexpr auto edge = MappedFileWindow::kWindowBytes;
+    constexpr auto cutoff = edge - kFolioBytes;
+    constexpr auto end = edge + 3*frame + 17;
+    for (bool ahead : {false,true}) for (bool overlap : {false,true}) {
+        WindowFile tmp;
+        ASSERT_TRUE(tmp.file.resize(end+frame).isOk());
+        MappedFileWindow w(tmp.file.fd(),end+frame);
+        auto file = std::make_shared<PageFile>(6,false,false,+[](void*,std::size_t){return 0;});
+        w.prepareInline(file,end);
+        w.enableFramePopulation();
+        w.enableTransition(std::make_shared<PageWorkers>(),std::make_shared<PageFile>(8),overlap);
+        w.setOrdinaryTail(cutoff,ahead);
+        for (auto i = cutoff-kFolioBytes; i < end; i += frame) {
+            const auto bytes = std::min<std::uint64_t>(frame,end-i);
+            auto target = w.writableSpan(i,bytes);
+            ASSERT_TRUE(target.isOk());
+            EXPECT_EQ(w.stats().directReceivedBytes,i-(cutoff-kFolioBytes));
+            EXPECT_EQ(target.value().size(),bytes);
+            w.recordDirectReceive(bytes);
+        }
+        ASSERT_FALSE(w.writableSpan(end,frame).isOk());
+        ASSERT_TRUE(w.close().isOk());
+        const auto& p = w.stats().pages;
+        EXPECT_EQ(p.plannedBaseOffset,cutoff);
+        EXPECT_EQ(p.collapseAttempts,1U);
+        EXPECT_EQ(p.collapsedBytes,kFolioBytes);
+        EXPECT_EQ(p.failures,0U);
+        EXPECT_EQ(p.firstRejectNs,0U);
+        EXPECT_EQ(p.frameAttempts,12U);
+        EXPECT_EQ(p.frameBytes,end-cutoff);
+        EXPECT_EQ(p.bypassBytes,end-cutoff);
+        EXPECT_EQ(p.ordinaryAhead,ahead ? 10U : 0U);
+        EXPECT_FALSE(file->bypass());
+        EXPECT_EQ(w.stats().unmapCalls,2U);
+    }
+}
+
+TEST(TmpfsPagePipeline, PlannedTailDrainsOnAbortAndKeepsActualRejectionSeparate) {
+    using namespace cpnetflux::storage;
+    constexpr auto frame = 256U << 10;
+    constexpr auto end = 3*kFolioBytes;
+    for (bool fail : {false,true}) {
+        WindowFile tmp;
+        ASSERT_TRUE(tmp.file.resize(end).isOk());
+        MappedFileWindow w(tmp.file.fd(),end);
+        auto file = std::make_shared<PageFile>(6,false,false,+[](void*,std::size_t){return ENOMEM;});
+        w.prepareInline(file,end);
+        w.enableFramePopulation();
+        w.enableTransition(std::make_shared<PageWorkers>(),std::make_shared<PageFile>(8),true);
+        w.setOrdinaryTail(kFolioBytes,true);
+        ASSERT_TRUE(w.writableSpan(fail ? 0 : kFolioBytes,frame).isOk());
+        ASSERT_TRUE(w.close().isOk());
+        EXPECT_EQ(w.stats().pages.failures,fail ? 1U : 0U);
+        EXPECT_EQ(file->bypass(),fail);
+        EXPECT_EQ(w.stats().directReceivedBytes,0U);
+        EXPECT_EQ(w.stats().pages.frameBytes,frame);
+    }
+}
+
 TEST(ReceiveLocality, ParsesOnlySupportedExperimentalHandoffIntervals) {
     using cpnetflux::config::parseExperimentalHandoffIntervalMiB;
     EXPECT_EQ(parseExperimentalHandoffIntervalMiB("4"), 4ULL << 20);

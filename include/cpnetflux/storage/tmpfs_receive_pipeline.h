@@ -71,6 +71,7 @@ struct PagePreparationStats {
     std::uint64_t aheadBatches = 0, feedbackFrames = 0, feedbackSamples = 0;
     std::uint64_t feedbackReordered = 0, feedbackBacklog = 0, feedbackChanges = 0;
     double ordinaryCpu = 0, ordinaryWall = 0, ordinaryWait = 0;
+    std::uint64_t ordinaryAhead = 0, plannedBaseOffset = 0;
     unsigned queuePeak = 0;
     std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
     std::uint64_t minorFaults = 0, majorFaults = 0;
