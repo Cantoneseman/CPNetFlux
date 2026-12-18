@@ -7,3 +7,9 @@ Accept after partition and final partial-block checks, focused CMake/CTest on bo
 ## Revised payload before acceptance
 
 R2 offers 33,042,268,160 free tmpfs bytes. The user authorized 25 GB if 32 GB left too little space. Keep the larger partition support and switch the actual campaign to 25,000,000,000 bytes. Use the original 1 GiB minimum spare tmpfs guard. Do not mix sizes in any results. Include default auto and the prior candidates, then compare ordinary-page and folio concurrency. Archive under docs/experiments/receive-25gb. The first revision remains a development checkpoint only.
+
+## Results and handoff
+
+Pushed and read back 04be4f617ce86957c0b6ab4a8afd7b4864abed1c and abb3aacb136ee54186ae303c009c7c692dd706c3 on codex/V3-GRIDFTP-OPTIMIZED-RERUN-01. Only the latter was used for data transfers. R2 fast-forwarded to the committed versions. Both hosts passed 295 targeted CTests. The initial test exposed the 16-range fallback, then the new alignment, final byte, credit and trigger tests passed. The original 32 GB job stopped at its tracked-tree preflight following the user's size change, before dataset creation. No 32 GB throughput was measured.
+
+The [25 GB evidence and exact commands](../experiments/receive-25gb/README.md) cover 47 independently verified dual-host transfers, a separate R1 interrupted resume and a byte-for-byte replay of eight tables. The 6-preparation candidate on R2 reached 69.28 Gbps in screening and 75.41 Gbps in confirmation, winning five of eight comparisons with 8. R1 retains its earlier 78.41 Gbps candidate. No new defaults. Next check R2 performance across naturally different free memory conditions, and R1 ordinary-page first touch without a static cap. Raw evidence stays under the experiment directory, with helper output and logs in scale32 and measured groups in artifacts/rx-*gb25*.
