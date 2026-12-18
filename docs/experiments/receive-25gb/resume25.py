@@ -11,7 +11,7 @@ def digest(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f,'sha256').hexdigest()
 SIZE=25_000_000_000
-def run(build):
+def run(build, *, lookahead=False):
     assert __debug__ and len(os.sched_getaffinity(0))>=16 and shutil.disk_usage('/dev/shm').free>2*SIZE+4*G
     with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='cpnetflux-capacity-resume-') as tmp:
         root=Path(tmp)
@@ -43,6 +43,8 @@ def run(build):
             trace=(root/'fresh.log').open('w')
             options={'CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT':'1',
                      'CPNETFLUX_EXPERIMENTAL_RX_TRIAL':'overlap6'}
+            if lookahead:
+                options['CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD']='1'
             client=sp.Popen(command,env=env|options|{'CPNETFLUX_V3_PROTOCOL_TRACE':'1','CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO':'stripe2m',
                 'CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME':'populate'},stdout=sp.DEVNULL,stderr=trace,stdin=sp.DEVNULL)
             try:
@@ -75,11 +77,14 @@ def run(build):
                 a.seek(SIZE-SIZE%M)
                 b.seek(SIZE-SIZE%M)
                 assert a.read()==b.read()
-            print(json.dumps(dict(binary=digest(build/'cpnetflux'),bytes=SIZE,tail_frame=SIZE%(256<<10),sha256=sha,
+            detail = {'lookahead':True} if lookahead else {}
+            print(json.dumps(dict(**detail,binary=digest(build/'cpnetflux'),bytes=SIZE,tail_frame=SIZE%(256<<10),sha256=sha,
                 fresh_ranges=32,interrupted_chunks=saved,resume_ranges=16,resume_skipped=report['resume_skipped_bytes'],
                 state='committed',result='pass'),indent=2))
         finally:
             server.terminate()
             server.wait(timeout=10)
 if __name__=='__main__':
-    run(Path(sys.argv[1]).resolve())
+    if len(sys.argv) not in (2,3) or (len(sys.argv)==3 and sys.argv[2]!='--lookahead'):
+        raise SystemExit('usage: resume25.py build [--lookahead]')
+    run(Path(sys.argv[1]).resolve(),lookahead=len(sys.argv)==3)
