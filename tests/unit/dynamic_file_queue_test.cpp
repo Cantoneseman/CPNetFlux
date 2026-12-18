@@ -1512,7 +1512,7 @@ TEST(DynamicFileQueueTest, ForecastReservesShortWorkAndGivesAtMostOneEarlySwap) 
 }
 
 TEST(DynamicFileQueueTest, LargeTaperKeepsAllPartialTailBytesAndAlignedStarts) {
-    for (const auto n : {32000000000ULL, 17ULL << 30, (27ULL << 30) + 1, 32ULL << 30}) {
+    for (const auto n : {25000000000ULL, 32000000000ULL, 17ULL << 30, (27ULL << 30) + 1, 32ULL << 30}) {
         auto f = tasks(1);
         f[0].totalSize = n;
         f[0].chunkSize = 1U << 20;

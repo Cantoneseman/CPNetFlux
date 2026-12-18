@@ -1175,7 +1175,7 @@ TEST(TmpfsPagePipeline, PreparationPressureNeedsReorderingAndSpareConsumerCapaci
 
 TEST(TmpfsPagePipeline, LimitedFramePopulationReleasesCreditOnPartialLastFrame) {
     using namespace cpnetflux::storage;
-    constexpr auto tail = 80U << 10;
+    constexpr auto tail = 25000000000ULL % (256U << 10);
     WindowFile file;
     ASSERT_TRUE(file.file.resize(tail).isOk());
     MappedFileWindow window(file.file.fd(), tail);
