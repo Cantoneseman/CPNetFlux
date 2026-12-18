@@ -240,8 +240,11 @@ TEST(DownloadManifestEncodingCacheTest, PackedBoundariesRemainByteIdentical) {
     std::reverse(m.verifiedChunks.begin(), m.verifiedChunks.end());
     check();
     m.verifiedChunks[1].checksum.value ^= 0x11223344;
+    check();
     std::swap(m.verifiedChunks[2].chunkId, m.verifiedChunks[5].chunkId);
+    check();
     m.verifiedChunks[4].chunkId = UINT64_MAX;
+    check();
     m.verifiedChunks[6].length--;
     m.verifiedChunks[8].checksum.algorithm = checksum::ChecksumAlgorithm::None;
     m.verifiedChunks[9].offset++;

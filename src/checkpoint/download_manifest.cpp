@@ -287,12 +287,7 @@ std::string buildManifestBody(const DownloadManifest& manifest,
         if (body.max_size() - body.size() >= 64 &&
             records.size() <= (body.max_size() - body.size() - 64) / 48)
             body.reserve(body.size() + records.size() * 48 + 64);
-        bool first = true;
-        for (const auto& record : records) {
-            if (!first) body.push_back(',');
-            first = false;
-            cache->append(body, record);
-        }
+        cache->appendBlocks(body, records);
         body.push_back('\n');
         return body;
     }
@@ -347,33 +342,52 @@ std::string downloadTempPathForOutput(const std::string& outputPath,
     return outputPath + ".part." + transferId;
 }
 
-void DownloadManifestRecordCache::append(std::string& output, const ChunkChecksumRecord& record) {
-    if (packed_) {
-        constexpr std::size_t capacity = 16384;
-        const auto index = record.offset >> 20;
-        if (index >= capacity) {
-            detail::appendOrderedRecord(output, record);
-            return;
+void DownloadManifestRecordCache::appendBlocks(
+    std::string& body, const std::vector<ChunkChecksumRecord>& ordered) {
+    constexpr std::uint64_t stride = 1ULL << 20;
+    constexpr std::size_t count = 16384 / kBlock;
+    if (blocks_.empty()) blocks_.resize(count);
+    for (std::size_t i = 0; i < ordered.size();) {
+        if (i) body.push_back(',');
+        const auto offset = ordered[i].offset;
+        const auto index = offset / (stride * kBlock);
+        if (index < count && offset % (stride * kBlock) == 0 && ordered.size() - i >= kBlock) {
+            auto& block = blocks_[index];
+            bool eligible = true;
+            bool hit = !block.text.empty();
+            for (std::size_t j = 0; j < kBlock; ++j) {
+                const auto& r = ordered[i + j];
+                if (r.offset != offset + j * stride || r.length != stride ||
+                    r.checksum.algorithm != checksum::ChecksumAlgorithm::Crc32c) {
+                    eligible = false;
+                    break;
+                }
+                hit &= block.ids[j] == r.chunkId && block.crcs[j] == r.checksum.value;
+            }
+            if (eligible) {
+                if (!hit) {
+                    // Install only a complete encoding, even if allocation throws.
+                    Block next;
+                    next.text.reserve(kBlock * 48);
+                    for (std::size_t j = 0; j < kBlock; ++j) {
+                        const auto& r = ordered[i + j];
+                        if (j) next.text.push_back(',');
+                        detail::appendOrderedRecord(next.text, r);
+                        next.ids[j] = r.chunkId;
+                        next.crcs[j] = r.checksum.value;
+                    }
+                    block = std::move(next);
+                }
+                body.append(block.text);
+                i += kBlock;
+                continue;
+            }
         }
-        if (slots_.empty()) slots_.resize(capacity);
-        auto& slot = slots_[index];
-        const auto& prior = slot.record;
-        if (slot.size && prior.chunkId == record.chunkId && prior.offset == record.offset &&
-            prior.length == record.length && prior.checksum.algorithm == record.checksum.algorithm &&
-            prior.checksum.value == record.checksum.value) {
-            output.append(slot.text, slot.size);
-            return;
-        }
-        const auto start = output.size();
-        detail::appendOrderedRecord(output, record);
-        const auto length = output.size() - start;
-        if (length <= sizeof(slot.text)) {
-            slot.record = record;
-            std::memcpy(slot.text, output.data() + start, length);
-            slot.size = static_cast<unsigned char>(length);
-        }
-        return;
+        detail::appendOrderedRecord(body, ordered[i++]);
     }
+}
+
+void DownloadManifestRecordCache::append(std::string& output, const ChunkChecksumRecord& record) {
     if (record.chunkId >= kMaxEntries) {
         detail::appendOrderedRecord(output, record);
         return;

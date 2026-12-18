@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -36,6 +37,7 @@ class DownloadManifestRecordCache {
  public:
     DownloadManifestRecordCache() = default;
     explicit DownloadManifestRecordCache(bool packed) : packed_(packed) {}
+    void appendBlocks(std::string& body, const std::vector<ChunkChecksumRecord>& ordered);
     bool packed() const noexcept { return packed_; }
     void append(std::string& output, const ChunkChecksumRecord& record);
 
@@ -46,15 +48,16 @@ class DownloadManifestRecordCache {
     };
     static constexpr std::size_t kMaxEntries = 8192;
     std::vector<Entry> entries_;
-    // Index by file position so the final offset-ordered scan is sequential.
-    // A slot is valid only when all input fields match, including the chunk ID.
-    struct PackedEntry {
-        ChunkChecksumRecord record{};
-        char text[56];
-        unsigned char size = 0;
+    // Only canonical contiguous 1 MiB CRC32C blocks are eligible. The
+    // position supplies the offset. Check IDs and CRCs even on a cache hit.
+    static constexpr std::size_t kBlock = 32;
+    struct Block {
+        std::array<std::uint64_t, kBlock> ids{};
+        std::array<std::uint32_t, kBlock> crcs{};
+        std::string text;
     };
     bool packed_ = false;
-    std::vector<PackedEntry> slots_;
+    std::vector<Block> blocks_;
 };
 
 [[nodiscard]] std::string downloadManifestPathForOutput(const std::string& outputPath);
