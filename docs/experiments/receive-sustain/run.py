@@ -243,6 +243,12 @@ def run(k,label,src,alg,v,port):
         else:
             command=['sudo','-n','/usr/bin/perf','record','-q','--no-buildid-cache','-F','499',
              '-e','cycles:pp' if out.name.startswith('rx-perfcycles') else 'cpu-clock:k','-g','-o',str(out/(label+'.data')),'--',*target]
+    if out.name.startswith('rx-imc'):
+        events=','.join('uncore_imc/cas_count_'+d+'_sch'+i+'/' for d in ('read','write')for i in '01')+',unc_upi_rxl_flits.all_data'
+        command=['sudo','-n','/usr/bin/perf','stat','-a','--per-socket','-x,','-e',events,
+                 '--','/usr/bin/setpriv','--reuid='+str(os.getuid()),'--regid='+str(os.getgid()),
+                 '--init-groups','--no-new-privs','/usr/bin/env','-i',
+                 *(key+'='+value for key,value in opts.items()),*argv]
     before=resource.getrusage(resource.RUSAGE_CHILDREN)
     start=time.monotonic()
     p=sp.run(command,env=opts,capture_output=True,text=True,errors='replace',timeout=120)
@@ -250,6 +256,7 @@ def run(k,label,src,alg,v,port):
     after=resource.getrusage(resource.RUSAGE_CHILDREN)
     res={'start':start,'profile':profile,'mode_env':{k:v for k,v in opts.items() if k.startswith('CPNETFLUX_')},'seconds':seconds,'rc':p.returncode,'argv':argv,'client':{k:getattr(after,k)-getattr(before,k)
          for k in ['ru_utime','ru_stime','ru_minflt','ru_majflt','ru_nvcsw','ru_nivcsw']}}
+    if out.name.startswith('rx-imc'):res['imc']=p.stderr
     if p.returncode:res['failure']=p.stderr[-900:]
     else:res['report']=json.loads(rep.read_text())
     return res

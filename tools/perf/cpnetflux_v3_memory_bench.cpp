@@ -318,6 +318,9 @@ int run(int argc, char** argv) {
     threads.clear();
     auto seconds = elapsed(start);
     Usage after;
+    if (!sender && std::getenv("CPNETFLUX_BENCH_INTERVALS"))
+        std::cerr << "CPNETFLUX_PHASE " << preparation << " "
+                  << std::chrono::duration<double>(start-prep).count() << " " << seconds << "\n";
     std::uint64_t bytes = 0, ranges = 0, files = 0, retrans = 0, busy = 0, limited = 0;
     std::ostringstream endpoints;
     for (unsigned i = 0; i < lanes; ++i) {
