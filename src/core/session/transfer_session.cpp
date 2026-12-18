@@ -208,6 +208,10 @@ common::Status TransferSession::save() {
 
 common::Status TransferSession::flushManifest() { return save(); }
 
+common::Status TransferSession::flushManifestIfDirty() {
+    return dirtyVerifiedChunks_ ? save() : common::Status::ok();
+}
+
 common::Status TransferSession::recordCompletedRange(std::uint64_t offset, std::uint64_t length) {
     return recordVerifiedChunk(offset, offset, length,
                                checksum::ChecksumValue{checksum::ChecksumAlgorithm::None, 0});

@@ -1018,7 +1018,7 @@ class FileTransaction {
         checkpoint::OptionalManifestTimer checkpointing(observation ? &observation->checkpointSeconds : nullptr);
         if (observation) ++observation->checkpointManifestFlushCalls;
         const auto started = observation ? Clock::now() : Clock::time_point{};
-        auto status = std::visit([](auto& s) { return s.flushManifest(); }, session_);
+        auto status = std::visit([](auto& s) { return s.flushManifestIfDirty(); }, session_);
         if (observation)
             observation->checkpointManifestFlushSeconds += secondsSince(started);
         if (status.isOk()) pendingRangeChunks_ = 0;

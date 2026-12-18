@@ -1012,6 +1012,55 @@ TEST(PersistentTreeRangeTest, LoopbackTransfersTwoRangesAndPublishesAfterFinalRa
 }
 
 
+TEST(PersistentTreeRangeTest, SingleRecordCheckpointDoesNotSaveManifestTwiceAtIntervalOne) {
+    using cpnetflux::checksum::ChecksumAlgorithm;
+    for (const bool download : {false, true}) {
+        SCOPED_TRACE(download ? "download session" : "transfer session");
+        SocketPair pair;
+        TempRoot source, destination;
+        const std::string content = "ABCDEFGH";
+        std::ofstream(source.path / "manifest-batch.bin", std::ios::binary) << content;
+        struct stat sourceStat{};
+        ASSERT_EQ(::stat((source.path / "manifest-batch.bin").c_str(), &sourceStat), 0);
+        PersistentFileIdentity id{1, 1, content.size(), "manifest-batch.bin",
+            download ? "manifest-batch-download" : "manifest-batch-transfer",
+            4, sourceStat.st_mtim.tv_sec, ChecksumAlgorithm::Crc32c, {},
+            1, 0, content.size(), 1, 1};
+
+        PersistentTransferPolicy policy;
+        policy.rangeCheckpointBatchChunks = 1;
+        policy.options.manifestFlushIntervalChunks = 1;
+        policy.options.finalVerifyPolicy =
+            cpnetflux::core::session::FinalVerifyPolicy::VerifiedChunks;
+        auto context = makePersistentTransferContext(policy);
+        PersistentTreeStats received, sent;
+        received.phaseTiming = true;
+        cpnetflux::common::Status receiveStatus;
+        std::jthread receiver([&] {
+            receiveStatus = receivePersistentTree(&pair.receiver, destination.path.string(),
+                download, download ? source.path.string() : "", &received, {},
+                1, 0, 1, 1, false, false, context);
+        });
+        const auto sendStatus = sendPersistentTree(&pair.sender, source.path.string(), {id}, &sent);
+        if (!sendStatus.isOk()) ::shutdown(pair.sender.fd(), SHUT_RDWR);
+        receiver.join();
+
+        ASSERT_TRUE(sendStatus.isOk()) << sendStatus.message();
+        ASSERT_TRUE(receiveStatus.isOk()) << receiveStatus.message();
+        ASSERT_EQ(received.fileTimings.size(), 1U);
+        const auto& observation = received.fileTimings.front().rangeObservation;
+        EXPECT_EQ(observation.recordUpdateCalls, 2U);
+        EXPECT_EQ(observation.checkpointManifestFlushCalls, 2U);
+        // Initial creation, two interval-triggered record saves and the two
+        // existing commit-state saves. The checkpoint boundary must not save
+        // either already-persisted record again.
+        EXPECT_EQ(observation.manifestSave.attempts, 5U);
+        ASSERT_TRUE(verifyCommittedPersistentOutputs(context).isOk());
+        std::ifstream output(destination.path / id.relativePath, std::ios::binary);
+        EXPECT_EQ(std::string((std::istreambuf_iterator<char>(output)), {}), content);
+    }
+}
+
 TEST(PersistentTreeRangeTest, RangeWriteBatchExportsEffectiveBufferAndPreservesData) {
     SocketPair pair;
     TempRoot source, destination;

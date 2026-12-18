@@ -494,3 +494,62 @@ python3 -B "$E/analyze_folio.py" "$A/rx-folio-mixed-6"
 python3 -B "$E/analyze_folio_windows.py" "$A/rx-folio-mixed-6"
 python3 -B "$E/folio_profile.py" "$A/rx-perfcycles-folio"
 ~~~
+
+## 下一修复任务范围（分段检查点重复清单保存）
+
+### 范围
+
+修正 V3 分段文件接收中 recordVerifiedChunk 按清单间隔保存之后，分段检查点层对已保存内容再次执行原子清单替换的问题。分段检查点边界、100 ms 定时保存、EveryNChunks 策略、FinalOnly、提交和失败恢复语义保持明确且可测。新增只在仍有未保存校验块时写清单的显式接口，并由分段检查点拥有者调用。验证清单实际保存尝试数、完整校验记录和中断恢复内容。
+
+### 非目标
+
+- 不减少现有配置所要求的检查点频率，不改变默认值。
+- 不合并不同传输、range、inode 的清单状态。
+- 不改变文件数据刷新、CRC32C、校验记录、原子发布、最终提交或 resume 格式。
+- 不重跑历史性能矩阵，不用源码核对替代实测保存计数。
+
+### 验收标准
+
+- 分段批量 1、清单 every_n_chunks 间隔 1 时，每个 1 MiB range 校验记录只触发一次检查点清单保存。
+- 全局缺少未保存校验记录时分段刷新返回成功且不进行文件写入。
+- 只有仍有 dirty 校验记录时，定时器、批次边界和异常退出路径都继续保存。
+- TransferSession、DownloadSession、分段接收定向测试及相关 CTest 通过。
+- R1 修改、测试、提交推送，然后 R2 快进同一提交并重建、运行相同门禁、核对构建配置与二进制摘要。
+
+### 受影响文件
+
+- include/cpnetflux/core/session/transfer_session.h
+- src/core/session/transfer_session.cpp
+- include/cpnetflux/core/session/download_session.h
+- src/core/session/download_session.cpp
+- src/core/io/persistent_tree_transfer.cpp
+- tests/unit/transfer_session_test.cpp
+- tests/unit/download_session_test.cpp
+- tests/unit/persistent_data_session_test.cpp
+- 本任务记录
+
+## 分段检查点重复清单保存修复结果（2026-12-18）
+
+实现提交前在 R1 完成。新增 TransferSession::flushManifestIfDirty() 和 DownloadSession::flushManifestIfDirty()。FileTransaction::flushRangeCheckpoint() 使用该接口，因此会话层刚因 EveryNChunks 间隔保存过校验记录时，分段检查点只清空待处理计数，不重复执行原子清单替换。仍有 dirty 校验记录时保持原有保存行为。显式 flushManifest()、提交和失败状态保存保持强制语义。
+
+新增 PersistentTreeRangeTest.SingleRecordCheckpointDoesNotSaveManifestTwiceAtIntervalOne，分别覆盖上传会话和下载会话。批量 1、清单间隔 1、两个 4 字节校验块的场景中，检查点保存尝试从修复前的 7 次降为 5 次。5 次由初始清单、两个间隔触发保存和提交阶段的两个状态保存组成。文件内容、提交清单和最终验证均通过。
+
+修改文件为：
+
+- include/cpnetflux/core/session/transfer_session.h
+- src/core/session/transfer_session.cpp
+- include/cpnetflux/core/session/download_session.h
+- src/core/session/download_session.cpp
+- src/core/io/persistent_tree_transfer.cpp
+- tests/unit/persistent_data_session_test.cpp
+- 本任务记录
+
+门禁命令：
+
+~~~sh
+cmake --build build --target cpnetflux_unit_tests cpnetflux cpnetflux-gridftp-server cpnetflux-tree-download-client -j 20
+./build/cpnetflux_unit_tests --gtest_filter='PersistentTreeRangeTest.SingleRecordCheckpointDoesNotSaveManifestTwiceAtIntervalOne:TransferSessionTest.*:DownloadSessionTest.*'
+ctest --test-dir build -R 'TmpfsPagePipeline|ReceiveLocality|MappedFileWindow|MappedCollapse|automatic_download|ReceiveHandoff|TmpfsReceive|PersistentDataSessionTest|PersistentTreeRangeTest|TransferSessionTest|DownloadSessionTest' --output-on-failure
+~~~
+
+R1 结果为定向测试 17/17、相关 CTest 76/76 全部通过。该修复没有重跑 16 GiB 网络性能矩阵，后续基线应同时报告 manifest_flush_interval_chunks、range_checkpoint_batch_chunks_effective 和 manifest_save.attempts。

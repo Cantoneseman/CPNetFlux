@@ -49,6 +49,8 @@ class DownloadSession {
 
     [[nodiscard]] common::Status save();
     [[nodiscard]] common::Status flushManifest();
+    // Persist pending verified records without rewriting an already-current manifest.
+    [[nodiscard]] common::Status flushManifestIfDirty();
     // A batching owner may defer autosave; it must flush before acknowledging completion.
     [[nodiscard]] common::Status recordVerifiedChunk(std::uint64_t chunkId, std::uint64_t offset,
                                                      std::uint64_t length,

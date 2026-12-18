@@ -209,6 +209,10 @@ common::Status DownloadSession::save() {
 
 common::Status DownloadSession::flushManifest() { return save(); }
 
+common::Status DownloadSession::flushManifestIfDirty() {
+    return dirtyVerifiedChunks_ ? save() : common::Status::ok();
+}
+
 common::Status DownloadSession::recordVerifiedChunk(std::uint64_t chunkId, std::uint64_t offset,
                                                     std::uint64_t length,
                                                     checksum::ChecksumValue checksumValue, bool deferManifestFlush) {
