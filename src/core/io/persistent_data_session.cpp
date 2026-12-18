@@ -238,9 +238,15 @@ common::Status PersistentDataSession::fail(const protocol::FrameHeader& header,
 namespace cpnetflux::core::io {
 namespace {
 common::Status readHeader(FramedDataSocket* socket, protocol::FrameHeader* header,
-                          std::uint32_t maxPayloadSize) {
-    protocol::EncodedFrameHeader encoded{};
-    auto status = socket->readAll(encoded.data(), encoded.size());
+                          std::uint32_t maxPayloadSize, HeaderLookahead* cached = nullptr,
+                          TcpReadStats* stats = nullptr) {
+    protocol::EncodedFrameHeader local{};
+    auto& encoded = cached ? cached->bytes : local;
+    const auto have = cached ? cached->used : 0;
+    if (have > encoded.size() || (cached && (socket->tlsEnabled() || socket->transport() != DataTransport::Tcp)))
+        return common::Status::invalidArgument("invalid TCP header lookahead");
+    if (cached) cached->used = 0;
+    auto status = socket->readAll(encoded.data() + have, encoded.size() - have, stats);
     if (!status.isOk()) return status;
     auto decoded = protocol::decodeFrameHeader(encoded);
     if (!decoded.isOk()) return decoded.status();
@@ -550,12 +556,13 @@ common::Status PersistentDataSession::readNext(FramedDataSocket* socket,
 }
 common::Status PersistentDataSession::readNextHeader(FramedDataSocket* socket,
                                                        std::uint32_t maxPayloadSize,
-                                                       protocol::FrameHeader* header) {
+                                                       protocol::FrameHeader* header,
+                                                       HeaderLookahead* cached, TcpReadStats* stats) {
     if (!header) return common::Status::invalidArgument("missing persistent frame header");
     *header = {};
     if (!socket || !socket->valid() || maxPayloadSize > socket->dataPayloadLimit())
         return common::Status::invalidArgument("invalid persistent input");
-    return readHeader(socket, header, maxPayloadSize);
+    return readHeader(socket, header, maxPayloadSize, cached, stats);
 }
 
 common::Status PersistentDataSession::readPayload(FramedDataSocket* socket,
@@ -587,7 +594,8 @@ common::Status PersistentDataSession::readDataPayloadInto(FramedDataSocket* sock
                                                            std::uint8_t* logicalPayload,
                                                            std::size_t logicalLength,
                                                            std::uint32_t* expectedChecksum,
-                                                           bool waitForFrame) {
+                                                           bool waitForFrame,
+                                                           HeaderLookahead* next, TcpReadStats* stats) {
     if (!socket || !socket->valid() || socket->tlsEnabled() ||
         socket->transport() != DataTransport::Tcp)
         return common::Status::invalidArgument("direct DATA receive requires plain TCP");
@@ -598,7 +606,7 @@ common::Status PersistentDataSession::readDataPayloadInto(FramedDataSocket* sock
     const auto valid = validateHeaderForPayload(socket, header, socket->dataPayloadLimit());
     if (!valid.isOk()) return valid;
     std::uint8_t prefix[4]{};
-    auto status = socket->readAllV(prefix, sizeof(prefix), logicalPayload, logicalLength, waitForFrame);
+    auto status = socket->readAllV(prefix, sizeof(prefix), logicalPayload, logicalLength, waitForFrame, next, stats);
     if (!status.isOk()) return status;
     *expectedChecksum = (static_cast<std::uint32_t>(prefix[0]) << 24) |
         (static_cast<std::uint32_t>(prefix[1]) << 16) |

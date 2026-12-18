@@ -15,7 +15,8 @@ M = 1 << 20
 MODES = {'auto':'', 'packedstripetaper':'', 'packedsmarttaper':'',
          'packedoverlapstripetaper':'overlap', 'packedoverlap4stripetaper':'overlap4',
          'packedoverlap6stripetaper':'overlap6', 'packedsmartframe4taper':'frame4',
-         'packedsmartoverlaptaper':'overlap'}
+         'packedsmartoverlaptaper':'overlap', 'peekpackedsmarttaper':'',
+         'peekpackedoverlap6stripetaper':'overlap6'}
 
 
 def analyze(root, path, links, flows, ticks, phases):
@@ -56,7 +57,8 @@ def analyze(root, path, links, flows, ticks, phases):
     assert report['receive_handoff_interval_bytes']==(4*M if report['handoff_readv_bytes'] else 0)
     env=result['mode_env']
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TRIAL','')==MODES[mode]
-    assert env.get('CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT')==('1' if mode.startswith('packed') else None)
+    assert env.get('CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD')==('1' if mode.startswith('peek') else None)
+    assert env.get('CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT')==('1' if mode.removeprefix('peek').startswith('packed') else None)
     assert env.get('CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO')==(
         None if mode=='auto' else 'stripe2m' if 'stripe' in mode else 'inline2m')
     assert env.get('CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME')==(None if mode=='auto' else 'populate')
@@ -174,7 +176,7 @@ def analyze(root, path, links, flows, ticks, phases):
     return row
 
 
-def main(archive,out,tags):
+def main(archive,out,tags,expected='abb3aacb136ee54186ae303c009c7c692dd706c3'):
     assert __debug__ and tags and len(tags)==len(set(tags))
     out.mkdir(exist_ok=True,parents=True)
     trials,links,flows,ticks,phases,groups,pairs=[],[],[],[],[],[],[]
@@ -235,7 +237,7 @@ def main(archive,out,tags):
     assert len(set(x['snapshot'] for x in links))==1
     assert len(flows)==8*len(trials) and len(links)==2*len(trials)
     stamp=versions.pop()
-    assert stamp.startswith('abb3aacb136ee54186ae303c009c7c692dd706c3')
+    assert len(expected)==40 and stamp.splitlines()[0]==expected
     save(out/'build.csv',[dict(revision=stamp.splitlines()[0],config=stamp.splitlines()[1].split()[0],
              stamp=hashlib.sha256(stamp.encode()).hexdigest(),**{k:v for v,k in (s.split() for s in stamp.splitlines()[-4:])})])
     for name,rows in [('trials',trials),('groups',groups),('network',links),('flows',flows),

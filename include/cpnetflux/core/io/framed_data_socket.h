@@ -5,12 +5,26 @@
 #include <string_view>
 
 #include "cpnetflux/common/status.h"
+#include "cpnetflux/core/protocol/frame.h"
 #include "cpnetflux/core/io/data_transport.h"
 #include "cpnetflux/core/io/rdma_data_socket.h"
 #include "cpnetflux/core/io/socket_utils.h"
 #include "cpnetflux/core/io/tls_socket.h"
 
 namespace cpnetflux::core::io {
+
+// Per-range diagnostics for successful plain TCP header and direct DATA reads.
+// A short return means the required bytes (excluding optional lookahead) did not fit.
+struct TcpReadStats {
+    std::uint64_t calls = 0, bytes = 0, shortReturns = 0, interruptions = 0;
+    std::uint64_t fullHeaders = 0, partialHeaders = 0, extraBytes = 0;
+};
+
+// Owned by the current receive lease, including across worker handoffs.
+struct HeaderLookahead {
+    protocol::EncodedFrameHeader bytes{};
+    std::size_t used = 0;
+};
 
 struct TcpExactReadStats {
     bool enabled = false;
@@ -63,12 +77,14 @@ class FramedDataSocket {
                                             const std::uint8_t* payload,
                                             std::size_t payloadLength);
     [[nodiscard]] common::Result<std::size_t> readSome(std::uint8_t* data, std::size_t length);
-    [[nodiscard]] common::Status readAll(std::uint8_t* data, std::size_t length);
+    [[nodiscard]] common::Status readAll(std::uint8_t* data, std::size_t length,
+                                         TcpReadStats* stats = nullptr);
     // Plain TCP only. Both destinations remain caller-owned until completion.
     // Partial reads may mutate either span on failure; callers must not certify it.
     [[nodiscard]] common::Status readAllV(std::uint8_t* prefix, std::size_t prefixLength,
                                          std::uint8_t* payload, std::size_t payloadLength,
-                                         bool waitForFrame = false);
+                                         bool waitForFrame = false,
+                                         HeaderLookahead* next = nullptr, TcpReadStats* stats = nullptr);
 
     [[nodiscard]] common::Status writeFrame(const std::uint8_t* header,
                                             std::size_t headerLength,

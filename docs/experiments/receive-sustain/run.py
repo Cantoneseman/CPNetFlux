@@ -219,6 +219,9 @@ def run(k,label,src,alg,v,port):
         opts['CPNETFLUX_RECEIVER_CPU_PROFILE']='1'
         opts['CPNETFLUX_RECEIVER_PAGE_FAULT_PROFILE']='1'
     # Layout is selected only by the sender, independent of receiver trial.
+    if alg.startswith('peek'):
+        opts['CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD']='1'
+        alg=alg.removeprefix('peek')
     if alg.endswith(('flat','taper')):
         alg=alg.removesuffix('flat').removesuffix('taper') or 'both'
     if alg.startswith('packed'):
@@ -409,7 +412,7 @@ def control():
                 'packed'+dispatch+trial+layout+'taper'
                 for dispatch in ('','smart','forecast')
                 for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
-                for layout in ('','stripe')}
+                for layout in ('','stripe')} | {'peekpackedsmarttaper','peekpackedoverlap6stripetaper'}
             if k=='gb25':
                 assert all(m=='auto' or m.endswith('taper') for m in algorithms)
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)

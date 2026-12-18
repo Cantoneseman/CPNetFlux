@@ -56,6 +56,103 @@ struct LoopbackTcpPair {
         if (!receiver.valid()) throw std::runtime_error("TCP test accept");
     }
 };
+TEST(PersistentSessionTest, LookaheadKeepsZeroPartialAndFullHeadersAcrossHandoff) {
+    for (const std::size_t n : {0U, 1U, 31U, 63U, 64U}) {
+        SCOPED_TRACE(n);
+        SocketPair pair;
+        timeval timeout{1, 0};
+        ASSERT_EQ(::setsockopt(pair.receiver.fd(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
+        FrameHeader data;
+        data.flags = kDataChecksum;
+        data.payloadSize = 7;
+        data.totalSize = 6;
+        auto second = data;
+        second.offset = 3;
+        auto encoded = encodeFrameHeader(second);
+        std::array<std::uint8_t, 7 + kFrameHeaderSize> wire{0, 1, 2, 3, 'a', 'b', 'c'};
+        std::copy(encoded.begin(), encoded.end(), wire.begin() + 7);
+        ASSERT_TRUE(pair.sender.writeAll(wire.data(), 7 + n).isOk());
+        HeaderLookahead cache;
+        TcpReadStats payload, headers;
+        std::uint32_t crc{};
+        std::array<std::uint8_t, 3> dst{};
+        ASSERT_TRUE(PersistentDataSession::readDataPayloadInto(&pair.receiver, data, dst.data(),
+            dst.size(), &crc, false, &cache, &payload).isOk());
+        EXPECT_EQ(crc, 0x010203U);
+        EXPECT_EQ(dst[2], 'c');
+        EXPECT_EQ(cache.used, n);
+        EXPECT_EQ(payload.calls, 1U);
+        EXPECT_EQ(payload.bytes, 7U);
+        EXPECT_EQ(payload.shortReturns, 0U);
+        EXPECT_EQ(payload.extraBytes, n);
+        EXPECT_EQ(payload.fullHeaders, n == encoded.size());
+        EXPECT_EQ(payload.partialHeaders, n > 0 && n < encoded.size());
+        if (n < encoded.size())
+            ASSERT_TRUE(pair.sender.writeAll(encoded.data() + n, encoded.size() - n).isOk());
+        ASSERT_TRUE(pair.sender.writeAll(wire.data(), 7).isOk());
+        FrameHeader header;
+        auto read = std::async(std::launch::async, [&] {
+            return PersistentDataSession::readNextHeader(&pair.receiver, pair.receiver.dataPayloadLimit(),
+                                                         &header, &cache, &headers);
+        });
+        ASSERT_TRUE(read.get().isOk());
+        EXPECT_EQ(header.offset, second.offset);
+        EXPECT_EQ(cache.used, 0U);
+        EXPECT_EQ(headers.calls, n != encoded.size());
+        EXPECT_EQ(headers.bytes, encoded.size() - n);
+        ASSERT_TRUE(PersistentDataSession::readDataPayloadInto(&pair.receiver, header, dst.data(),
+            dst.size(), &crc).isOk());
+        EXPECT_EQ(crc, 0x010203U);
+    }
+}
+
+TEST(PersistentSessionTest, LookaheadUsesNormalValidationAndRejectsTruncation) {
+    for (int kind : {0, 1, 2, 3}) {
+        SCOPED_TRACE(kind);
+        SocketPair pair;
+        FrameHeader next;
+        next.type = kind == 2 ? FrameType::Error : FrameType::Data;
+        next.payloadSize = kind == 2 ? 0 : 2;
+        if (kind == 2) next.statusCode = FrameStatusCode::InvalidFrame;
+        next.totalSize = 2;
+        if (kind == 1) next.magic = 0;
+        if (kind == 3) next.payloadSize = pair.receiver.dataPayloadLimit() + 1;
+        const auto encoded = encodeFrameHeader(next);
+        std::array<std::uint8_t, 2> data{1, 2};
+        ASSERT_TRUE(pair.sender.writeFrame(data.data(), data.size(), encoded.data(),
+                                             kind == 0 ? 11 : encoded.size()).isOk());
+        pair.sender.shutdown();
+        HeaderLookahead cache;
+        ASSERT_TRUE(pair.receiver.readAllV(data.data(), 1, data.data()+1, 1, false, &cache).isOk());
+        ASSERT_EQ(cache.used, kind == 0 ? 11 : encoded.size());
+        FrameHeader header;
+        auto status = PersistentDataSession::readNextHeader(&pair.receiver, pair.receiver.dataPayloadLimit(),
+                                                            &header, &cache);
+        EXPECT_EQ(status.isOk(), kind == 2);
+        if (kind == 2) EXPECT_EQ(header.type, FrameType::Error);
+        EXPECT_EQ(cache.used, 0U);
+    }
+}
+
+TEST(PersistentSessionTest, LookaheadRejectsWaitAllAndPreservesUnreadBytes) {
+    SocketPair pair;
+    std::array<std::uint8_t, 4> wire{1,2,3,4}, out{};
+    ASSERT_TRUE(pair.sender.writeAll(wire.data(), wire.size()).isOk());
+    pair.sender.shutdown();
+    HeaderLookahead cache;
+    EXPECT_FALSE(pair.receiver.readAllV(out.data(), 1, out.data()+1, 1, true, &cache).isOk());
+    cache.used = 1;
+    EXPECT_FALSE(pair.receiver.readAllV(out.data(), 1, out.data()+1, 1, false, &cache).isOk());
+    ASSERT_TRUE(pair.receiver.readAllV(out.data(), 1, out.data()+1, 1).isOk());
+    TcpReadStats stats;
+    cache.used = 0;
+    EXPECT_FALSE(pair.receiver.readAllV(out.data()+2, 2, out.data(), 1, false, &cache, &stats).isOk());
+    EXPECT_EQ(out, wire);
+    EXPECT_EQ(stats.shortReturns, 1U);
+    EXPECT_EQ(stats.calls, 2U);
+    EXPECT_EQ(cache.used, 0U);
+}
+
 TEST(PersistentSessionTest, DirectDataReadValidatesCrcAndUsesLogicalDestination) {
     LoopbackTcpPair pair;
     const std::array<std::uint8_t, 8> source{'d', 'i', 'r', 'e', 'c', 't', '!', '!'};

@@ -120,7 +120,9 @@ struct ReceiverCpuObservation {
     std::uint64_t leaseStartCalls = 0, leaseFinishCalls = 0;
     std::uint64_t writeCalls = 0, writeLogicalBytes = 0, rangeCalls = 0;
     std::uint64_t physicalWriteCalls = 0, physicalWriteBytes = 0, pushCalls = 0, popCalls = 0;
-    double socketReadCpuSeconds = 0, crcCpuSeconds = 0, stateCpuSeconds = 0;
+    TcpReadStats headerIo, directIo;
+    double headerCpuSeconds = 0, directCpuSeconds = 0, bufferedCpuSeconds = 0;
+    double crcCpuSeconds = 0, stateCpuSeconds = 0;
     double leaseCpuSeconds = 0, writeCpuSeconds = 0, rangeCpuSeconds = 0;
     double physicalWriteCpuSeconds = 0, pushCpuSeconds = 0, popCpuSeconds = 0;
 };

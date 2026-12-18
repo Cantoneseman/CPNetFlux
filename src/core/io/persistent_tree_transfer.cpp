@@ -2942,6 +2942,10 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                        !frameHint || !large || (std::string_view(large) != "inline2m" &&
                                                 !((waitFrame || transition) && std::string_view(large) == "stripe2m"))))
         return Status::invalidArgument("RX trial requires compatible automatic inline folios with frame population");
+    const auto* lookahead = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD");
+    if (lookahead && (std::string_view(lookahead) != "1" || !frameHint || !automaticHandoff ||
+                      waitFrame || feedback || socket->tcpExactReadStats().enabled))
+        return Status::invalidArgument("header lookahead requires fresh frame population without WAITALL");
     const bool splitPages = large && std::string_view(large) == "split2m";
     const bool stripePages = large && std::string_view(large) == "stripe2m";
     if (stripePages && (!automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes))
@@ -3480,6 +3484,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             rangeEntry && rangeEntry->pageFile && !rangeEntry->pageFile->bypass()
             ? storage::PagePreference::stripeNode(storage::PagePreference::allowedNodes(),
                   ((id.rangeId - 1) % 2) * storage::kFolioBytes) : -1;
+        HeaderLookahead pendingHeader;
         auto receivePayload = [&]() -> Status {
             std::optional<storage::PagePreference> rangePreference;
             if (rangeTarget >= 0 && !rangeEntry->pageFile->bypass())
@@ -3492,9 +3497,10 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 const auto payloadStarted = Clock::now();
                 const auto previousCapacity = incoming.payload.capacity();
                 protocol::FrameHeader receivedHeader;
-                OptionalThreadCpuTimer socketCpu(receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
+                OptionalThreadCpuTimer socketCpu(receiverCpu.enabled ? &receiverCpu.headerCpuSeconds : nullptr);
                 if (receiverCpu.enabled) ++receiverCpu.socketReadCalls;
-                status = PersistentDataSession::readNextHeader(socket, socket->dataPayloadLimit(), &receivedHeader);
+                status = PersistentDataSession::readNextHeader(socket, socket->dataPayloadLimit(), &receivedHeader,
+                    lookahead ? &pendingHeader : nullptr, receiverCpu.enabled ? &receiverCpu.headerIo : nullptr);
                 socketCpu.stop();
                 if (!status.isOk()) {
                     drainReceiverWriter();
@@ -3542,11 +3548,15 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                             const auto readStarted = Clock::now();
                             {
                                 OptionalThreadCpuTimer directSocketCpu(
-                                    receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
+                                    receiverCpu.enabled ? &receiverCpu.directCpuSeconds : nullptr);
+                                // receiveDirect validated the leased offset and remaining length.
+                                const bool more = lookahead && id.rangeId &&
+                                    destination.size() < id.rangeOffset + id.rangeLength - receivedHeader.offset;
                                 status = PersistentDataSession::readDataPayloadInto(socket, receivedHeader,
                                     destination.data(), destination.size(), &expectedChecksum,
                                     waitFrame || (feedback && feedbackController.coalesce(
-                                        socket->fd(), destination.size(), feedbackStats)));
+                                        socket->fd(), destination.size(), feedbackStats)),
+                                    more ? &pendingHeader : nullptr, receiverCpu.enabled ? &receiverCpu.directIo : nullptr);
                             }
                             directReadSeconds += secondsSince(readStarted);
                             if (!status.isOk()) return status;
@@ -3614,7 +3624,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     incoming.payload.clear();
                 } else {
                     OptionalThreadCpuTimer bufferedSocketCpu(
-                        receiverCpu.enabled ? &receiverCpu.socketReadCpuSeconds : nullptr);
+                        receiverCpu.enabled ? &receiverCpu.bufferedCpuSeconds : nullptr);
                     status = PersistentDataSession::readPayload(socket, receivedHeader,
                         socket->dataPayloadLimit(), &incoming);
                     bufferedSocketCpu.stop();
@@ -4376,7 +4386,17 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
                 << ",\"range_calls\":" << p.rangeCalls << ",\"physical_write_calls\":" << p.physicalWriteCalls
                 << ",\"physical_write_bytes\":" << p.physicalWriteBytes
                 << ",\"push_calls\":" << p.pushCalls << ",\"pop_calls\":" << p.popCalls
-                << ",\"socket_read_cpu_seconds\":" << p.socketReadCpuSeconds << ",\"crc_cpu_seconds\":" << p.crcCpuSeconds
+                << ",\"socket_read_cpu_seconds\":" << (p.headerCpuSeconds + p.directCpuSeconds + p.bufferedCpuSeconds)
+                << ",\"header_cpu_seconds\":" << p.headerCpuSeconds
+                << ",\"direct_cpu_seconds\":" << p.directCpuSeconds
+                << ",\"buffered_cpu_seconds\":" << p.bufferedCpuSeconds
+                << ",\"header_recv_calls\":" << p.headerIo.calls << ",\"header_recv_bytes\":" << p.headerIo.bytes
+                << ",\"header_short\":" << p.headerIo.shortReturns << ",\"header_eintr\":" << p.headerIo.interruptions
+                << ",\"data_scatter_calls\":" << p.directIo.calls << ",\"data_scatter_bytes\":" << p.directIo.bytes
+                << ",\"data_short\":" << p.directIo.shortReturns << ",\"data_eintr\":" << p.directIo.interruptions
+                << ",\"next_full\":" << p.directIo.fullHeaders << ",\"next_partial\":" << p.directIo.partialHeaders
+                << ",\"next_bytes\":" << p.directIo.extraBytes
+                << ",\"crc_cpu_seconds\":" << p.crcCpuSeconds
                 << ",\"state_cpu_seconds\":" << p.stateCpuSeconds << ",\"lease_cpu_seconds\":" << p.leaseCpuSeconds
                 << ",\"write_cpu_seconds\":" << p.writeCpuSeconds << ",\"range_cpu_seconds\":" << p.rangeCpuSeconds
                 << ",\"physical_write_cpu_seconds\":" << p.physicalWriteCpuSeconds

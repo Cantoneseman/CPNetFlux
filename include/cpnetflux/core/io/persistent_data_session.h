@@ -85,7 +85,9 @@ class PersistentDataSession {
     // Header/payload reads are split only for the opt-in direct-to-mmap receiver.
     [[nodiscard]] static common::Status readNextHeader(FramedDataSocket* socket,
                                                         std::uint32_t maxPayloadSize,
-                                                        protocol::FrameHeader* header);
+                                                        protocol::FrameHeader* header,
+                                                        HeaderLookahead* cached = nullptr,
+                                                        TcpReadStats* stats = nullptr);
     [[nodiscard]] static common::Status readPayload(FramedDataSocket* socket,
                                                      const protocol::FrameHeader& header,
                                                      std::uint32_t maxPayloadSize,
@@ -96,7 +98,9 @@ class PersistentDataSession {
                                                              std::uint8_t* logicalPayload,
                                                              std::size_t logicalLength,
                                                              std::uint32_t* expectedChecksum,
-                                                             bool waitForFrame = false);
+                                                             bool waitForFrame = false,
+                                                             HeaderLookahead* next = nullptr,
+                                                             TcpReadStats* stats = nullptr);
     [[nodiscard]] static common::Result<checksum::ChecksumValue> verifyDataPayloadChecksum(
         const std::uint8_t* logicalPayload, std::size_t logicalLength,
         std::uint32_t expectedChecksum);

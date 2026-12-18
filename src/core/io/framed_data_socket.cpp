@@ -318,7 +318,7 @@ common::Result<std::size_t> FramedDataSocket::readSome(std::uint8_t* data, std::
     return systemStatus("recv", errno);
 }
 
-common::Status FramedDataSocket::readAll(std::uint8_t* data, std::size_t length) {
+common::Status FramedDataSocket::readAll(std::uint8_t* data, std::size_t length, TcpReadStats* stats) {
     if (tcpExactRead_.enabled && length > 65536) {
         if (!valid() || tlsMode_ || rdmaMode_ || !data || length > dataPayloadLimit_)
             return common::Status::invalidArgument("invalid TCP exact-read span");
@@ -326,11 +326,16 @@ common::Status FramedDataSocket::readAll(std::uint8_t* data, std::size_t length)
         std::size_t completed = 0;
         while (completed < length) {
             ++tcpExactRead_.recvCalls;
+            if (stats) ++stats->calls;
             const auto requested = length - completed;
             const auto received = ::recv(fd_.get(), data + completed, requested, MSG_WAITALL);
             // WAITALL may return short on signal, timeout or disconnect. Never
             // publish a partial frame, and never reuse bytes before completion.
             if (received > 0) {
+                if (stats) {
+                    stats->bytes += static_cast<std::size_t>(received);
+                    stats->shortReturns += static_cast<std::size_t>(received) < requested;
+                }
                 tcpExactRead_.bytes += static_cast<std::size_t>(received);
                 tcpExactRead_.shortReturns += static_cast<std::size_t>(received) < requested;
                 completed += static_cast<std::size_t>(received);
@@ -338,6 +343,7 @@ common::Status FramedDataSocket::readAll(std::uint8_t* data, std::size_t length)
             }
             if (received < 0 && errno == EINTR) {
                 ++tcpExactRead_.interruptions;
+                if (stats) ++stats->interruptions;
                 continue;
             }
             if (received < 0) return systemStatus("recv(MSG_WAITALL)", errno);
@@ -348,6 +354,14 @@ common::Status FramedDataSocket::readAll(std::uint8_t* data, std::size_t length)
     std::size_t completed = 0;
     while (completed < length) {
         auto received = readSome(data + completed, length - completed);
+        if (stats && !tlsMode_ && !rdmaMode_) {
+            ++stats->calls;
+            if (received.isOk()) {
+                stats->bytes += received.value();
+                if (!received.value()) ++stats->interruptions;
+                else stats->shortReturns += received.value() < length - completed;
+            }
+        }
         if (!received.isOk()) {
             return received.status();
         }
@@ -361,30 +375,59 @@ common::Status FramedDataSocket::readAll(std::uint8_t* data, std::size_t length)
 
 common::Status FramedDataSocket::readAllV(std::uint8_t* prefix, std::size_t prefixLength,
                                          std::uint8_t* payload, std::size_t payloadLength,
-                                         bool waitForFrame) {
+                                         bool waitForFrame, HeaderLookahead* next, TcpReadStats* stats) {
     if (tlsMode_ || rdmaMode_ || !fd_.isValid())
         return common::Status::invalidArgument("scatter receive requires a plain TCP socket");
     if ((prefixLength && !prefix) || (payloadLength && !payload) ||
         prefixLength > static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()) ||
         payloadLength > static_cast<std::size_t>(std::numeric_limits<ssize_t>::max()) - prefixLength)
         return common::Status::invalidArgument("invalid scatter receive spans");
-    std::array<iovec, 2> spans{{{prefix, prefixLength}, {payload, payloadLength}}};
+    if (next && (waitForFrame || next->used ||
+                 next->bytes.size() > static_cast<std::size_t>(std::numeric_limits<ssize_t>::max())
+                                      - prefixLength - payloadLength))
+        return common::Status::invalidArgument("incompatible TCP header lookahead");
+    std::array<iovec, 3> spans{{{prefix, prefixLength}, {payload, payloadLength}, {nullptr, 0}}};
+    if (next) spans[2] = {next->bytes.data(), next->bytes.size()};
     std::size_t first = 0;
-    while (first < spans.size()) {
-        while (first < spans.size() && spans[first].iov_len == 0) ++first;
-        if (first == spans.size()) break;
+    std::size_t required = prefixLength + payloadLength;
+    while (required) {
+        while (!spans[first].iov_len) ++first;
         // Never wait for the next header. A signal, timeout or EOF can
         // still end recvmsg early, so both paths share the short-read loop.
         msghdr message{};
         message.msg_iov = spans.data() + first;
-        message.msg_iovlen = spans.size() - first;
+        message.msg_iovlen = (next ? 3 : 2) - first;
         const auto count = waitForFrame ? ::recvmsg(fd_.get(), &message, MSG_WAITALL)
             : ::readv(fd_.get(), message.msg_iov, static_cast<int>(message.msg_iovlen));
-        if (count < 0 && errno == EINTR) continue;
+        if (stats) ++stats->calls;
+        if (count < 0 && errno == EINTR) {
+            if (stats) ++stats->interruptions;
+            continue;
+        }
         if (count < 0) return common::Status::systemError("TCP scatter receive failed", errno);
         if (count == 0) return common::Status::transportError("TCP scatter receive closed");
         auto remaining = static_cast<std::size_t>(count);
+        if (stats) {
+            stats->bytes += std::min(remaining, required);
+            stats->shortReturns += remaining < required;
+        }
+        if (remaining >= required) {
+            if (next && remaining > required) {
+                next->used = remaining - required;
+                if (stats) {
+                    stats->extraBytes += next->used;
+                    if (next->used == next->bytes.size()) ++stats->fullHeaders;
+                    else ++stats->partialHeaders;
+                }
+            }
+            break;
+        }
+        required -= remaining;
         while (remaining) {
+            if (!spans[first].iov_len) {
+                ++first;
+                continue;
+            }
             const auto consumed = std::min(remaining, spans[first].iov_len);
             spans[first].iov_base = static_cast<std::uint8_t*>(spans[first].iov_base) + consumed;
             spans[first].iov_len -= consumed;
