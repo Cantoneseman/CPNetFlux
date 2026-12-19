@@ -505,7 +505,10 @@ void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading)
         }
     } else if (delta && (!queuedWork || s.limit >= 5)) {
         quiet_ = 0;
-    } else if (++quiet_ >= (independent ? (s.limit >= 5 ? 12U : 4U) : 2U)) {
+    } else if (++quiet_ >= (independent && s.limit >= 5 ? 4U : 2U)) {
+        // With bounded write admission, probe the next worker every two
+        // fresh samples. The last striped worker still needs four samples
+        // with no OOB delta. Cached samples cannot advance the probe.
         quiet_ = 0;
         if (s.limit < maximum_) {
             ++s.limit;

@@ -1286,16 +1286,12 @@ TEST(TmpfsPagePipeline, DownloadSeparatesLeadFromWorkerRecovery) {
     guard.observe(flags, {true, 0, 0});
     guard.acquire();
     guard.release(.001);
-    for (unsigned i=1; i<=19; ++i) {
+    for (unsigned i=1; i<=7; ++i) {
         guard.observe(flags, {true, 0, 0, 123});
-        if (i==2) {
-            EXPECT_EQ(guard.snapshot().limit,3U);
-            EXPECT_EQ(guard.leadFrames(),4U);
-        }
-        if (i==6) {
-            EXPECT_EQ(guard.snapshot().limit,4U);
-            EXPECT_EQ(guard.leadFrames(),8U);
-        }
+        guard.observe(flags, {false, 0, 0, 123});
+        EXPECT_EQ(guard.snapshot().limit, i < 2 ? 3U : i < 4 ? 4U : 5U);
+        if (i==2) EXPECT_EQ(guard.leadFrames(),4U);
+        if (i==6) EXPECT_EQ(guard.leadFrames(),8U);
     }
     EXPECT_EQ(guard.snapshot().limit,5U);
     guard.observe(flags, {true, 0, 0});
@@ -1308,13 +1304,30 @@ TEST(TmpfsPagePipeline, DownloadSeparatesLeadFromWorkerRecovery) {
     const auto state = guard.snapshot();
     EXPECT_EQ(state.windows[1].meanUs,1000U);
     EXPECT_EQ(state.windows[1].queued,123);
-    EXPECT_EQ(state.windows[22].permits,6U);
-    EXPECT_EQ(state.windows[22].frames,6U);
-    EXPECT_EQ(state.windows[22].oob,149U);
+    EXPECT_EQ(state.windows[10].permits,6U);
+    EXPECT_EQ(state.windows[10].frames,6U);
+    EXPECT_EQ(state.windows[10].oob,149U);
     for (int i=0; i<150; ++i) guard.observe(flags, {true, 150, 0});
     EXPECT_EQ(guard.snapshot().recorded,128U);
     guard.observe(flags, {true, 151, 3});
     EXPECT_EQ(guard.snapshot().physical,3U);
+    EXPECT_STREQ(guard.snapshot().stop,"rx-physical-drop");
+}
+
+TEST(TmpfsPagePipeline, DownloadLastWorkerNeedsConsecutiveQuietSamples) {
+    using namespace cpnetflux::storage;
+    constexpr auto flags = ReceivePressure::Monitored;
+    PreparationGuard guard(true, false);
+    for (unsigned i=0; i<=7; ++i) guard.observe(flags,{true,0,0,1<<20});
+    EXPECT_EQ(guard.snapshot().limit,5U);
+    guard.observe(flags,{true,1,0,1<<20});
+    for (int i=0; i<3; ++i) guard.observe(flags,{true,1,0,1<<20});
+    EXPECT_EQ(guard.snapshot().limit,5U);
+    guard.observe(flags,{true,1,0,1<<20});
+    EXPECT_EQ(guard.snapshot().limit,6U);
+    guard.observe(flags,{true,129,0,1<<20});
+    EXPECT_EQ(guard.snapshot().limit,5U);
+    guard.observe(flags,{true,129,1,1<<20});
     EXPECT_STREQ(guard.snapshot().stop,"rx-physical-drop");
 }
 
