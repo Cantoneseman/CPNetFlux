@@ -464,12 +464,12 @@ void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading)
     // Only fresh observations count. A cached burst must not be multiplied
     // by the number of lanes. Two quiet intervals permit one recovery step.
     const bool scarce = flags & ReceivePressure::Scarce;
-    const bool burst = delta >= (striped_ ? 128U : 512U);
+    const bool burst = delta >= (striped_ ? 128U : 256U);
     const bool pressure = scarce || costly_ || (burst && (!performance_ || delta >= 4096));
     costly_ = false;
     if (pressure) {
         quiet_ = 0;
-        const auto floor = striped_ ? 2U : 4U;
+        const auto floor = performance_ ? 4U : 3U;
         if (s.limit > floor) {
             --s.limit;
             ++s.down;
@@ -506,11 +506,15 @@ void PreparationGuard::release(double elapsed) {
     changed_.notify_one();
 }
 
-bool PreparationGuard::allowAhead() {
+unsigned PreparationGuard::leadFrames() {
     std::lock_guard lock(mutex_);
-    if (!state_.stop && state_.limit >= 4) return true;
-    ++state_.suppressed;
-    return false;
+    if (state_.stop) {
+        ++state_.suppressed;
+        return 0;
+    }
+    const auto frames = leadFrames(state_.limit);
+    state_.late += frames < 8;
+    return frames;
 }
 
 PreparationFeedback PreparationGuard::snapshot() const {

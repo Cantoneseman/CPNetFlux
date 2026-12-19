@@ -1,0 +1,2 @@
+tag,version,group,network,start_end_match,clean
+bare-default-b36r1,872550688,"gb25:4:performance,auto,compat",d6d23de03690cb215031a344aa5de333824c494839ad72382ee08ce099251383,True,True

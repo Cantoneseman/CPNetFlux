@@ -1215,11 +1215,11 @@ TEST(TmpfsPagePipeline, DownloadPressureAdaptsOncePerFreshInterval) {
     for (unsigned i=0; i<64; ++i) guard.observe(flags, {false, 5100, 2});
     EXPECT_EQ(guard.snapshot().limit, 7U);
     for (unsigned i=1; i<=8; ++i) guard.observe(flags, {true, 5100+600*i, 2});
-    EXPECT_EQ(guard.snapshot().minimum, 4U);
+    EXPECT_EQ(guard.snapshot().minimum, 3U);
     EXPECT_EQ(guard.snapshot().oob, 9800U);
-    EXPECT_EQ(guard.snapshot().down, 4U);
-    for (unsigned i=0; i<8; ++i) guard.observe(flags, {true, 9900, 2});
-    EXPECT_EQ(guard.snapshot().up, 4U);
+    EXPECT_EQ(guard.snapshot().down, 5U);
+    for (unsigned i=0; i<10; ++i) guard.observe(flags, {true, 9900, 2});
+    EXPECT_EQ(guard.snapshot().up, 5U);
     EXPECT_EQ(guard.snapshot().limit, 8U);
     EXPECT_FALSE(guard.snapshot().stop);
 }
@@ -1228,15 +1228,15 @@ TEST(TmpfsPagePipeline, DownloadGuardOwnsLookaheadAndPhysicalStop) {
     using namespace cpnetflux::storage;
     PreparationGuard guard(true, false);
     constexpr auto flags = ReceivePressure::Monitored;
-    EXPECT_FALSE(guard.allowAhead());
+    EXPECT_EQ(guard.leadFrames(), 2U);
     for (unsigned i=0; i<3; ++i) guard.observe(flags, {true, 10, 50});
-    EXPECT_TRUE(guard.allowAhead());
+    EXPECT_EQ(guard.leadFrames(), 4U);
     guard.observe(flags, {true, 410, 50});
-    EXPECT_FALSE(guard.allowAhead());
+    EXPECT_EQ(guard.leadFrames(), 2U);
     guard.observe(flags, {true, 410, 51});
     for (unsigned i=0; i<6; ++i) guard.observe(flags, {true, 410, 51});
     EXPECT_STREQ(guard.snapshot().stop, "rx-physical-drop");
-    EXPECT_FALSE(guard.allowAhead());
+    EXPECT_EQ(guard.leadFrames(), 0U);
     EXPECT_EQ(guard.snapshot().physical, 1U);
     PageFile file(8);
     file.guardPreparation(-1, false, false);
@@ -1258,4 +1258,20 @@ TEST(TmpfsPagePipeline, DownloadGuardCostsAndCounterReset) {
     EXPECT_EQ(guard.snapshot().limit,5U);
     guard.observe(flags,{true,1,3});
     EXPECT_STREQ(guard.snapshot().stop, "rx-counters-unavailable");
+}
+
+TEST(TmpfsPagePipeline, AdaptiveLeadStaysInsideCurrentExtent) {
+    using namespace cpnetflux::storage;
+    PreparationGuard guard(true, false);
+    constexpr auto flags = ReceivePressure::Monitored;
+    guard.observe(flags,{true,42,0});
+    for (unsigned n=0; n<4; ++n) {
+        EXPECT_EQ(guard.leadFrames(),2U+2*n);
+        guard.observe(flags,{true,42,0});
+        guard.observe(flags,{true,42,0});
+    }
+    EXPECT_EQ(guard.snapshot().late,3U);
+    guard.observe(flags,{true,42,3});
+    EXPECT_EQ(guard.leadFrames(),0U);
+    EXPECT_EQ(guard.snapshot().suppressed,1U);
 }

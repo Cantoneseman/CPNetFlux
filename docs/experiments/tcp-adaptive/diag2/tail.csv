@@ -1,0 +1,3 @@
+tag,mode,rep,dst,first_end_bin,last_end_bin,gap_ms,remaining_after_bin,inner_ms,inner_gbps,inner_active,first_ordinary_ms,first_reject_ms,oob_observed,oob_total,phy_observed,phy_total,rebytes_observed,rebytes_total,oob_ticks,retrans_ticks,rx_batch_ms,worst_rx_batch_ms,sync_rtt_ms,rx_edge_error_ms,tx_edge_error_ms,bulk_gbps
+diag-default-a36r2,auto,0,2,3000,3200,200,707639808,150,35.48381184,4.666666666666667,,,163,163,0,0,329800,330952,2,45,35.241671,49.282188,0.202415,23.73620750000009,9.346434999999929,64.31503099661018
+diag-default-a36r2,performance,0,2,2600,2750,150,910014976,100,66.20708864,5.5,,,5428,5475,0,0,7804232,7957656,46,49,30.909076499999998,58.591189,0.19544,26.783202999999958,10.995301499999982,73.31478909490195

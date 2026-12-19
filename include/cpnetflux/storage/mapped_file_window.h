@@ -120,6 +120,7 @@ class MappedFileWindow {
     std::shared_ptr<FrameGate> frameGate_;
     std::future<PageBatch> extent_;
     std::uint64_t extentEnd_ = 0;
+    std::uint64_t deferredAt_ = 0;
     bool consumer_ = false, blend_ = false;
     ExtentControl control_;
     unsigned measured_ = 0;

@@ -1816,6 +1816,7 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
                << ",\"observed_phy\":" << fb.physical << ",\"decreases\":" << fb.down
                << ",\"recoveries\":" << fb.up << ",\"min_permits\":" << fb.minimum
                << ",\"last_permits\":" << fb.limit << ",\"ahead_suppressed\":" << fb.suppressed
+               << ",\"ahead_deferred\":" << fb.late
                << ",\"ahead_batches\":" << plan.ahead << "},\n";
     }
     output << "  \"tmpfs_write_requested\": \"" << config::tmpfsReceiveName(options.tmpfsMode) << "\",\n";

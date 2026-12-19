@@ -1,0 +1,2 @@
+tag,dst,old,explicit,new,wins,median_gain_pct,cv,cpu_vs_old_pct,cpu_vs_candidate_pct,candidate_pct,oob_mean,re_pct,phy,speed_ok,cpu_ok,net_ok,tracking_95,n,paired,stable_reference,active,batch_ok
+bare-default-b36r1,1,57.938720826881536,87.17312759867075,85.48657325574196,4,47.546531983631894,12.42526378694516,56.011101296091596,100.71150354332383,98.06528182550316,13463,0.077906472,15,False,True,False,True,4,True,False,False,False

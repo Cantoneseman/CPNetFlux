@@ -253,6 +253,7 @@ class PlacementBudget {
 
 struct PreparationFeedback {
     unsigned samples = 0, down = 0, up = 0, minimum = 0, limit = 0, suppressed = 0;
+    unsigned late = 0;
     std::uint64_t oob = 0, physical = 0;
     const char* stop = nullptr;
 };
@@ -265,7 +266,12 @@ class PreparationGuard {
     void observe(unsigned flags, ReceivePressure::Reading reading);
     void acquire();
     void release(double elapsed);
-    bool allowAhead();
+    // Delay submission within the current extent. The next job always owns
+    // exactly one aligned 2 MiB extent, regardless of the lead distance.
+    static constexpr unsigned leadFrames(unsigned limit) {
+        return limit >= 6 ? 8 : limit == 5 ? 6 : limit == 4 ? 4 : 2;
+    }
+    unsigned leadFrames();
     PreparationFeedback snapshot() const;
  private:
     const bool striped_, performance_;
@@ -297,13 +303,16 @@ class PageFile {
         if (!largeFolio() && control_.limit() == 8 && !ordinaryProbe_)
             ordinaryProbe_ = std::make_unique<OrdinaryProbe>();
     }
-    void guardPreparation(int socket, bool striped, bool performance) {
+    void setPreparationGuard(bool striped, bool performance) {
         guard_ = std::make_unique<PreparationGuard>(striped, performance);
+    }
+    void guardPreparation(int socket, bool striped, bool performance) {
+        setPreparationGuard(striped, performance);
         enablePressure();
         checkNetwork(socket);
     }
     void checkNetwork(int socket);
-    bool allowAhead() { return !guard_ || guard_->allowAhead(); }
+    unsigned leadFrames() { return guard_ ? guard_->leadFrames() : 8; }
     PreparationFeedback feedback() const {
         return guard_ ? guard_->snapshot() : PreparationFeedback{};
     }

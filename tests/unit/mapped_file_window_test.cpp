@@ -1660,6 +1660,44 @@ TEST(TmpfsPagePipeline, TransitionRejectsOnceThenPreparesOnlyTheOwnedTail) {
     }
 }
 
+TEST(TmpfsPagePipeline, DelayedFolioRetiresBeforeUnmapAndNeverPreparesPartialTail) {
+    using namespace cpnetflux::storage;
+    constexpr auto frame = 256U << 10;
+    constexpr auto edge = MappedFileWindow::kWindowBytes;
+    constexpr auto start = edge - 2*kFolioBytes;
+    constexpr auto end = edge + 2*kFolioBytes + 113152;
+    for (unsigned frames : {5U, 7U, 33U}) {
+        WindowFile tmp;
+        ASSERT_TRUE(tmp.file.resize(end).isOk());
+        static std::atomic<unsigned> seen;
+        seen = 0;
+        auto file = std::make_shared<PageFile>(6,false,false,+[](void*,std::size_t) {
+            ++seen;
+            return 0;
+        });
+        file->setPreparationGuard(true,false);
+        MappedFileWindow w(tmp.file.fd(), end);
+        w.prepareInline(file, end);
+        w.enableFramePopulation();
+        w.enableTransition(std::make_shared<PageWorkers>(), nullptr, true);
+        for (unsigned n=0; n<frames; ++n) {
+            const auto offset = start + n*frame;
+            const auto len = std::min<std::uint64_t>(frame, end-offset);
+            ASSERT_TRUE(w.writableSpan(offset, len).isOk());
+            ASSERT_EQ(w.stats().directReceivedBytes, n*frame);
+            w.recordDirectReceive(len);
+        }
+        ASSERT_TRUE(w.close().isOk());
+        EXPECT_EQ(seen.load(), frames==5 ? 1U : frames==7 ? 2U : 4U);
+        if (frames==33) {
+            EXPECT_EQ(w.stats().pages.aheadBatches, 2U);
+            EXPECT_EQ(w.stats().pages.collapsedBytes, 4*kFolioBytes);
+            EXPECT_EQ(w.stats().directReceivedBytes, end-start);
+            EXPECT_EQ(w.stats().unmapCalls, 2U);
+        }
+    }
+}
+
 TEST(TmpfsPagePipeline, OneFolioAheadDrainsBeforeCloseAndFallsBackOnLateRejection) {
     using namespace cpnetflux::storage;
     constexpr auto end = 4*kFolioBytes;

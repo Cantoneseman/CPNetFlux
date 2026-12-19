@@ -388,7 +388,14 @@ void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
     // Never cross the 64 MiB mapping or the current V3 lease.
     if (!extentPool_ || extentEnd_ >= end) return;
     extentFolio_ = eligible(extentEnd_);
-    if (extentFolio_ && !pageFile_->allowAhead()) return;
+    if (extentFolio_ && overlapFolio_) {
+        const auto frames = pageFile_->leadFrames();
+        if (!frames) return;
+        if (frames < 8) {
+            deferredAt_ = extentEnd_ - (static_cast<std::uint64_t>(frames) << 18);
+            return;
+        }
+    }
     if (extentFolio_ ? (!overlapFolio_ || (blend_ && !control_.overlap())) : (!ordinary_ || !ordinaryAhead_)) return;
     // A partial last frame uses the regular synchronous path. Do not
     // submit an operation the short-frame branch would only drain.
@@ -559,7 +566,7 @@ common::Status MappedFileWindow::close() {
         // The worker borrows this mapping. Even a failed/abandoned frame must
         // drain its job before unmap, lease replacement or descriptor release.
         if (extent_.valid()) (void)extent_.get();
-        extentEnd_ = 0;
+        extentEnd_ = deferredAt_ = 0;
         (void)drainPageJob(false);
         readyEnd_ = submittedEnd_ = 0;
         if (diagnoseWindows_) {
@@ -689,6 +696,21 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
             populateFrame_ = false;
             bypassed_ = true;
             guardSocket_ = -1;
+        }
+    }
+    // Under pressure submit later in this already prepared extent. Never
+    // leave a deferred pointer across a remap or an abandoned frame.
+    if (deferredAt_) {
+        if (offset >= deferredAt_ || count != (256U << 10) || requested != count ||
+            offset % (256U << 10) || !pageFile_ || pageFile_->bypass()) {
+            const auto end = std::min(rangeEnd_, base_ + stats_.activeMappedBytes);
+            if (offset == deferredAt_ && count == (256U << 10) && count == requested &&
+                extentEnd_ > offset && extentEnd_ <= end && end - extentEnd_ >= kFolioBytes &&
+                pageFile_ && !pageFile_->bypass() && !extent_.valid()) {
+                auto* next = static_cast<std::uint8_t*>(mapping_) + (extentEnd_ - base_);
+                extent_ = extentPool_->scheduleExtent(pageFile_, next, kFolioBytes, extentEnd_, false);
+            }
+            deferredAt_ = 0;
         }
     }
     // The experiment assumes canonical frames. Drain before a short,
