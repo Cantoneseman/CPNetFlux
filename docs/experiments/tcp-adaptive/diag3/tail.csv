@@ -1,0 +1,3 @@
+tag,mode,rep,dst,first_end_bin,last_end_bin,gap_ms,remaining_after_bin,inner_ms,inner_gbps,inner_active,first_ordinary_ms,first_reject_ms,oob_observed,oob_total,phy_observed,phy_total,rebytes_observed,rebytes_total,oob_ticks,retrans_ticks,rx_batch_ms,worst_rx_batch_ms,sync_rtt_ms,rx_edge_error_ms,tx_edge_error_ms,bulk_gbps
+diag-default-d36r2,auto,0,2,2850,2950,100,323336704,50,39.72005888,4,,,19,19,0,0,63988,64724,2,26,28.510566,59.750604,0.18963,32.276841000000104,19.59199149999995,68.79107949714286
+diag-default-d36r2,performance,0,2,3800,4100,300,611170816,250,18.49688064,4.6,,,2973,3231,345,345,5237644,5237644,30,43,29.521758,46.100594,0.192432,25.342192000000068,12.469922499999939,50.905988027733336

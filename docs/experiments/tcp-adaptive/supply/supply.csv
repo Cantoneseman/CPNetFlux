@@ -1,0 +1,3 @@
+tag,allocated,before,after,before_units,after_units
+bare-default-supply-d36r1,25769803776,124680986624,98837798912,{'0': 17696},{'0': 10195}
+bare-default-supply-d36r2,12884901888,60812410880,47894700032,"{'0': 8793, '1': 9485}","{'0': 5182, '1': 9485}"

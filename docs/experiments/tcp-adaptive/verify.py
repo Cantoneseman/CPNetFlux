@@ -56,6 +56,9 @@ def verify(root, path, version, table):
     assert r['persistent_lane_range_completed']==[plan['ranges']]
     explicit = mode not in ('compat','auto','performance')
     fast = plan['selected'] in ('service-inline','taper-overlap6')
+    if 'frame_backpressure_lanes' in plan:
+        # Both test machines provide the default unsent-queue policy.
+        assert plan['frame_backpressure_lanes']==(8 if fast else 0)
     if 'direct_bytes' in plan:assert plan['direct_bytes']==SIZE
     if 'direct_bytes' in plan and not fast:
         assert plan['selected']==('explicit' if explicit else 'compatible')
@@ -106,6 +109,7 @@ def verify(root, path, version, table):
         counts={k:delta(k,h) for k in ('tx_bytes','rx_bytes','rx_out_of_buffer','rx_discards_phy',
                  'rx_crc_errors_phy','tx_errors_phy','tx_discards_phy','pswpin','swapout','oom_kill','softnet')}
         assert min(counts.values())>=0 and not counts['oom_kill']
+        assert not any(counts[k] for k in ('rx_crc_errors_phy','tx_errors_phy','tx_discards_phy'))
         entry=dict(**who,host=h,route=route.split(' uid')[0],**counts)
         for name,obs in [('start',before[h]),('end',after[h][0])]:
             entry[name+'_available']=obs['avail']
@@ -235,12 +239,15 @@ def evaluate(tag, rows, table):
                 tracking_95=metrics['candidate_pct']>=95)
             if exp=='performance':
                 product=[x for x in rows if x['mode']!='compat']
-                metrics.update(n=a['n'],paired=a['n']>=4,stable_reference=candidate['cv']<=12 and
+                metrics.update(n=a['n'],paired=a['n']>=4,stable_reference=not candidate['phy_sum'] and candidate['cv']<=12 and
                     all(x['selected']!='compatible' and not x['fallback'] and x['coverage']>=90
                         for x in product if x['mode']=='performance'),
                     active=all(x['selected']!='compatible' and not x['fallback']
                                for x in product if x['mode']=='auto'))
-                metrics['batch_ok']=all(metrics[k] for k in ('speed_ok','cpu_ok','net_ok','tracking_95',
+                metrics['reference_health']=not candidate['phy_sum'] and (
+                    candidate['retrans_pct']<=(.1 if single else .04) and
+                    candidate['oob_mean']<=(17000 if single else 7000))
+                metrics['batch_ok']=all(metrics[k] for k in ('reference_health','speed_ok','cpu_ok','net_ok','tracking_95',
                                                               'paired','stable_reference','active'))
             table['gates'].append(metrics)
             print(tag,metrics)
@@ -267,7 +274,7 @@ def recovery(root, path, version, table):
          final_manifest=r['committed_sha256'],evidence=hashlib.sha256(path.read_bytes()).hexdigest()))
 
 def main(raw, out, version, tags):
-    assert __debug__ and len(tags)==len(set(tags))
+    assert __debug__ and tags and len(tags)==len(set(tags))
     table=collections.defaultdict(list)
     out.mkdir(parents=True,exist_ok=True)
     for tag in tags:

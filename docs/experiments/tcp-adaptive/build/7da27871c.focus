@@ -1,0 +1,11 @@
+207/363 Test #570: TreeTransferOptionsTest.DownloadPlanPreservesOldAutomaticProfile Passed    0.00 sec
+208/363 Test #571: TreeTransferOptionsTest.DownloadPlanRejectsShortageAndWrongLeases Passed    0.00 sec
+209/363 Test #572: TmpfsPagePipeline.DownloadPressureAdaptsOncePerFreshInterval Passed    0.00 sec
+210/363 Test #573: TmpfsPagePipeline.DownloadGuardOwnsLookaheadAndPhysicalStop Passed    0.01 sec
+211/363 Test #574: TmpfsPagePipeline.DownloadGuardCostsAndCounterReset Passed    0.00 sec
+212/363 Test #575: TmpfsPagePipeline.AdaptiveLeadStaysInsideCurrentExtent Passed    0.00 sec
+220/363 Test #583: TmpfsPagePipeline.CollapseErrorStopsSpeculationAndPreservesDirectReceive Passed    0.00 sec
+235/363 Test #598: TmpfsPagePipeline.MeasuredFallbackPreservesTheFrameTailAndLeaseAfterRejection Passed    0.01 sec
+246/363 Test #609: TmpfsPagePipeline.DelayedFolioRetiresBeforeUnmapAndNeverPreparesPartialTail Passed    0.01 sec
+331/363 Test #783: FramedDataSocketTest.FrameWriteBackpressureOnlyTouchesEligibleSender Passed    0.00 sec
+349/363 Test #852: cpnetflux_automatic_download_smoke Passed   15.01 sec
