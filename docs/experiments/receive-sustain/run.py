@@ -108,7 +108,8 @@ def stats():
     net=P('/sys/class/net/eno17095np0/statistics')
     s={p.name:int(p.read_text()) for p in net.iterdir()}
     eth=output('ethtool','-S','eno17095np0')
-    for name in ('rx_out_of_buffer','rx_discards_phy','tx_discards_phy','rx_crc_errors_phy','tx_errors_phy'):
+    for name in ('rx_out_of_buffer','rx_discards_phy','tx_discards_phy','rx_crc_errors_phy','tx_errors_phy',
+                 'rx_prio0_discards','tx_pause_ctrl_phy','rx_pause_ctrl_phy','tx_global_pause_duration'):
         m=re.search(r'\b'+name+r':\s*(\d+)',eth)
         if m:s[name]=int(m[1])
     assert 'rx_out_of_buffer' in s

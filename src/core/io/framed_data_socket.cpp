@@ -26,6 +26,10 @@ common::Status systemStatus(const char* operation, int errorNumber) {
 }
 
 
+// One submission of unsent payload per lane. The socket threshold controls
+// write wakeups only. ACKed bytes and the V3 frame size are independent.
+constexpr std::uint32_t kWriteSliceBytes = 32U << 10;
+
 }  // namespace
 
 FramedDataSocket::FramedDataSocket() = default;
@@ -77,7 +81,7 @@ std::uint32_t FramedDataSocket::useFrameWriteBackpressure() noexcept {
         !dataLimitConfigured_ || dataPayloadLimit_ != 262148) return 0;
     // Apply backpressure only to bytes that have not left TCP. Bytes in
     // flight, congestion control, receive windows and rates are untouched.
-    const std::uint32_t threshold = dataPayloadLimit_ - 4;
+    constexpr auto threshold = kWriteSliceBytes;
     std::uint32_t prior = 0, effective = 0;
     socklen_t n = sizeof(prior);
     if (::getsockopt(fd(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &prior, &n) != 0 ||
@@ -328,7 +332,7 @@ common::Status FramedDataSocket::writeFrameBuffered(const std::uint8_t* header,
     // Only DATA on dedicated negotiated download channels. Keep one CRC,
     // one V3 lease operation and one byte stream. The first send owns the
     // header and checksum prefix, subsequent sends carry only payload.
-    constexpr std::size_t slice = 32U << 10;
+    constexpr std::size_t slice = kWriteSliceBytes;
     if (!splitPayload_ || !payload || payloadLength <= slice ||
         payloadLength > 262144 || headerLength != protocol::kFrameHeaderSize ||
         prefixLength != 4)
