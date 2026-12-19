@@ -47,7 +47,7 @@ def analyze(root,path,links,flows,ticks,phases):
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TRIAL','')==('overlap6' if 'stripe' in path_mode else '')
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TAIL')==(trial if trial in ('sync','block','interleave','local','gate') else None)
     assert env.get('CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT')==('1' if mode!='auto' else None)
-    for k,arms in [('DRAIN',('joint','drain')),('BLEND',('joint','blend')),('CONSUMER',('joint','place'))]:
+    for k,arms in [('DRAIN',('joint','drain')),('BLEND',('joint','blend')),('CONSUMER',('joint','place','reserve')),('BUDGET',('reserve',))]:
         assert env.get('CPNETFLUX_EXPERIMENTAL_RX_'+k)==('1' if trial in arms else None)
     assert bool(x.get('delivery'))==(trial=='ack')
     assert ('--phase-timing' in result['argv'])==prof and bool(times)==prof
@@ -126,7 +126,7 @@ def analyze(root,path,links,flows,ticks,phases):
         for k in ('ordinary_cpu','ordinary_wait','ordinary_wall','wait_seconds','cpu_seconds','prepare_seconds',
                   'probe_starts','feedback_frames','feedback_samples','adjustments','samples','preferred_batches'):
             row[k]=tot(k)
-        for k in ('host_loss_windows','host_known_windows','scarce_windows','low_window','backlog','incoming_reordered',
+        for k in ('host_loss_windows','host_known_windows','scarce_windows','low_window','backlog','incoming_reordered','redirected_batches','node0_samples','node1_samples',
                   'feedback_backlog','feedback_changes','inline_batches','ahead_batches'):
             row[k]=sum(t['mapped_write']['page_preparation'].get(k,0) for t in times)
         row['prep_gib']=tot('cpu_seconds')*G/SIZE

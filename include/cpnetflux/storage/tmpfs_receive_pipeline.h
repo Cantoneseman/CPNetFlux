@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <semaphore>
 #include <condition_variable>
@@ -62,7 +63,7 @@ struct PagePreparationStats {
     std::uint64_t baselineBytes = 0, probeStarts = 0, probeWindows = 0;
     double baselineGbps = 0, probeGbps = 0;
     int preferredNode = -1;
-    std::uint64_t preferredBatches = 0;
+    std::uint64_t preferredBatches = 0, redirectedBatches = 0;
     std::uint64_t bypassBytes = 0, exits = 0, reordered = 0, inlineBatches = 0;
     std::uint64_t collapseAttempts = 0, collapsedBytes = 0;
     int collapseError = 0;
@@ -137,7 +138,7 @@ struct PageBatch {
     int node = -1;
     unsigned peak = 0, queueDepth = 0;
     std::uint64_t rejectNs = 0;
-    bool preferred = false, limited = false;
+    bool preferred = false, limited = false, redirected = false;
     unsigned probeTransitions = 0, probeExit = 0;
     double seconds = 0, cpuSeconds = 0;
     std::uint64_t minorFaults = 0, majorFaults = 0;
@@ -222,11 +223,33 @@ class ExtentControl {
     bool overlap_ = false, paused_ = false;
 };
 
+// A per-file budget, independent of the order in which leases run.
+// The budget only affects the hint for a future extent. It never requests
+// migration of already allocated pages or a different socket owner.
+class PlacementBudget {
+ public:
+    // Missing either node restores the normal absolute-offset stripe.
+    bool initialize(unsigned long mask, std::uint64_t first, std::uint64_t second) noexcept;
+    void discover(unsigned long mask);
+    int next(int preferred, int stripe) noexcept;
+ private:
+    std::mutex mutex_;
+    std::array<int,2> nodes_{-1,-1};
+    std::array<std::uint64_t,2> left_{};
+    std::array<std::uint64_t,2> hints_{};
+};
+
 class PageFile {
     friend class PageWorkers;
  public:
     explicit PageFile(unsigned fixed, bool trial = false, bool rangeScopedGuard = false,
                       CollapsePage collapse = nullptr, bool stripe = false);
+    void enableBudget() {
+        if (stripeNodes_) {
+            budget_=std::make_unique<PlacementBudget>();
+            budget_->discover(stripeNodes_);
+        }
+    }
     void enablePressure() { hostPressure_ = std::make_unique<ReceivePressure>(); }
     unsigned pressure(int socket) const noexcept { return hostPressure_ ? hostPressure_->poll(socket) : 0; }
     // Construct before sharing the file with any receiver.
@@ -247,6 +270,7 @@ class PageFile {
     PageBatch populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset,
                            bool allowRetry = false, bool pressured = false, int consumer = -1);
  private:
+    std::unique_ptr<PlacementBudget> budget_;
     std::unique_ptr<ReceivePressure> hostPressure_;
     std::unique_ptr<OrdinaryProbe> ordinaryProbe_;
     std::counting_semaphore<8> permits_;

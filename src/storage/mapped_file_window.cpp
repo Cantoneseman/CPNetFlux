@@ -246,6 +246,7 @@ void MappedFileWindow::consumeExtent(const PageBatch& batch, double waited,
         p.majorFaults += batch.majorFaults;
         p.peak = std::max(p.peak, batch.peak);
         p.preferredBatches += batch.preferred;
+        p.redirectedBatches += batch.redirected;
         p.node0 += batch.node == 0;
         p.node1 += batch.node == 1;
     } else {

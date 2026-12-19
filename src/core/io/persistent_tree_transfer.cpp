@@ -1354,6 +1354,7 @@ class RangeFileCoordinator {
                             *pageLimit, trialPages, rangeScopedGuard, folio ? storage::collapseTmpfsPage : nullptr,
                             folio && std::string_view(folio) == "stripe2m");
                         if (blend) entry->pageFile->enablePressure();
+                        if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_BUDGET")) entry->pageFile->enableBudget();
                     } catch (const std::system_error& error) {
                         return Status::systemError("start tmpfs page workers", error.code().value());
                     }
@@ -3062,7 +3063,10 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     const auto* blend = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_BLEND");
     const auto* consumer = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_CONSUMER");
     const auto* drain = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_DRAIN");
-    for (const auto* setting : {blend, consumer, drain}) {
+    const auto* budget=std::getenv("CPNETFLUX_EXPERIMENTAL_RX_BUDGET");
+    if (budget && (!consumer || !large || std::string_view(large)!="stripe2m"))
+        return Status::invalidArgument("placement budget requires consumer stripe preparation");
+    for (const auto* setting : {blend, consumer, drain, budget}) {
         if (setting && (std::string_view(setting)!="1" || deviceHint || tail))
             return Status::invalidArgument("incompatible TCP receive controls");
     }
@@ -4442,6 +4446,7 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"incoming_reordered\":" << t.mappedWrite.pages.reordered
             << ",\"preferred_node\":" << t.mappedWrite.pages.preferredNode
             << ",\"preferred_batches\":" << t.mappedWrite.pages.preferredBatches
+            << ",\"redirected_batches\":" << t.mappedWrite.pages.redirectedBatches
             << ",\"limit\":" << t.mappedWrite.pages.limit
             << ",\"samples\":" << t.mappedWrite.pages.samples
             << ",\"low_window\":" << t.mappedWrite.pages.lowWindow

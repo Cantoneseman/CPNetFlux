@@ -537,6 +537,53 @@ void OrdinaryProbe::observe(Stage entered, PageBatch& batch, double wait, double
     cpu_ = elapsed_ = waits_ = 0;
 }
 
+bool PlacementBudget::initialize(unsigned long mask, std::uint64_t first,
+                                 std::uint64_t second) noexcept {
+    hints_={};
+    nodes_={PagePreference::stripeNode(mask,0),PagePreference::stripeNode(mask,kFolioBytes)};
+    if (nodes_[0]<0 || nodes_[1]<0) return false;
+    // Retain a 256 MiB margin per node for existing allocations and other users.
+    left_={first>128 ? first-128 : 0,second>128 ? second-128 : 0};
+    return true;
+}
+
+void PlacementBudget::discover(unsigned long mask) {
+#ifdef __linux__
+    if (std::popcount(mask)!=2 || ::sysconf(_SC_PAGESIZE)!=4096) return;
+    std::ifstream input("/proc/buddyinfo");
+    std::string line;
+    unsigned long found=0;
+    std::array<std::uint64_t,2> units{};
+    while (std::getline(input,line)) {
+        std::istringstream row(line);
+        unsigned node=0;
+        std::string word;
+        if (!(row>>word>>node>>word>>word>>word) || word!="Normal" ||
+            node>=sizeof(mask)*CHAR_BIT || !(mask & (1UL<<node))) continue;
+        std::uint64_t blocks=0;
+        for (unsigned i=0; i<32 && row>>blocks; ++i) {
+            if (i<9) continue;
+            units[node!=static_cast<unsigned>(std::countr_zero(mask))]+=blocks<<(i-9);
+            found|=1UL<<node;
+        }
+    }
+    if (found==mask) initialize(mask,units[0],units[1]);
+#endif
+}
+
+int PlacementBudget::next(int preferred, int stripe) noexcept {
+    if (nodes_[0]<0 || (preferred!=nodes_[0] && preferred!=nodes_[1])) return stripe;
+    std::lock_guard lock(mutex_);
+    unsigned mine=preferred==nodes_[1], other=1-mine;
+    if (!left_[0] && !left_[1]) return stripe;
+    // Bound skew to 256 extents while both nodes have supply. A fixed
+    // absolute cap prevents a hot socket from emptying a single node early.
+    if (!left_[mine] || (left_[other] && hints_[mine]>=hints_[other]+256)) mine=other;
+    --left_[mine];
+    ++hints_[mine];
+    return nodes_[mine];
+}
+
 PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
                                 std::uint64_t offset, bool allowRetry, bool pressured, int consumer) {
     const auto t = Clock::now();
@@ -554,9 +601,12 @@ PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
         const auto cpu = cpuSeconds();
         PageBatch result;
         {
-            PagePreference preference(consumer >= 0 ? consumer : PagePreference::stripeNode(stripeNodes_, offset));
+            const auto stripe=PagePreference::stripeNode(stripeNodes_,offset);
+            const auto node=budget_ ? budget_->next(consumer,stripe) : consumer>=0 ? consumer : stripe;
+            PagePreference preference(node);
             result = populate(start, length, collapse_);
             result.preferred = consumer >= 0 && preference.active();
+            result.redirected = budget_ && result.preferred && consumer != node;
         }
         result.cpuSeconds = std::max(0., cpuSeconds() - cpu);
         result.seconds = std::chrono::duration<double>(Clock::now() - started).count();

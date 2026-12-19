@@ -1529,6 +1529,29 @@ TEST(TmpfsPagePipeline, OneFolioAheadDrainsBeforeCloseAndFallsBackOnLateRejectio
     }
 }
 
+TEST(TmpfsPagePipeline, PlacementCapsSkewPreservesReserveAndHandlesUnavailableSignals) {
+    using cpnetflux::storage::PlacementBudget;
+    PlacementBudget budget;
+    EXPECT_FALSE(budget.initialize(1,500,500));
+    EXPECT_EQ(budget.next(0,3),3);
+    ASSERT_TRUE(budget.initialize(10,1200,700));
+    unsigned first=0,second=0;
+    for (int i=0;i<1644;++i) {
+        const int node=budget.next(3,-1);
+        ASSERT_TRUE(node==1 || node==3);
+        if (node==1) ++first; else ++second;
+        EXPECT_LE(second,first+256);
+        EXPECT_LE(second,572U);
+    }
+    EXPECT_EQ(first,1072U);
+    EXPECT_EQ(second,572U);
+    EXPECT_EQ(budget.next(3,1),1);
+    PlacementBudget asymmetric;
+    ASSERT_TRUE(asymmetric.initialize(3,120,800));
+    EXPECT_EQ(asymmetric.next(0,0),1);
+    EXPECT_EQ(asymmetric.next(-1,0),0);
+}
+
 TEST(TmpfsPagePipeline, BoundedDrainRestoresReadvOnBacklogAndAfterOneBurst) {
     cpnetflux::storage::FrameDrain drain;
     for (int i=0;i<32;++i) drain.observe(true,false);

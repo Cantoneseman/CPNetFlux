@@ -1,0 +1,11 @@
+dst,signal,lanes,flag,hits,actual
+1,slow_completed,40,15,6,8
+1,slow_ack_gbps,40,14,6,8
+1,slow_gbps,40,14,5,8
+1,both,40,10,5,8
+1,confirm,40,9,4,8
+2,slow_completed,48,6,4,13
+2,slow_ack_gbps,48,11,6,13
+2,slow_gbps,48,10,5,13
+2,both,48,4,3,13
+2,confirm,48,4,3,13

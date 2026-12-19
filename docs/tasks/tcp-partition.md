@@ -15,3 +15,7 @@
 在 8cbab2514dfcef904351e9407ebe7d440e5cff48 双向独立 SHA 验证的基础上，比较仅消费线程位置、仅短读合并、仅准备控制、三者组合、仅发送侧交付信号，以及同版 auto 和原候选。实现涉及 tmpfs_receive_pipeline、mapped_file_window、persistent_tree_transfer、dynamic_file_queue、control_server、两项单元测试及 receive-sustain/run.py、receive-25gb/resume25.py、tcp-partition。默认关闭。不依赖主机名。检测不到计数时保留可用局部信号。发送端观测 ACK、重传和窗口限制，接收端读取积压、乱序、接收窗口、内存及 OOB，双方不增加协议字段。只允许未发出的租约调换位置，不能干预恢复、校验、重试和取消。加入 transient / hard failure、短尾、错误租约、无证据不改序等门禁。关闭跟踪的双向各四对，每对都在本轮同一版本完成，按端到端和网络健康决定是否保留。负结果不提升到默认。
 
 R1 139/139 定向通过。首次编译发现新成员和既有 pressure_ 同名，改名。首次租约测试发现 25 GB 对齐后的第 10 段比第 9 段短 2 MiB，提前触发了按长度选择，试改领取顺序也未解决。保留 8 个真实首租约的测试和旧算法，只为新 delivery 增加范围类别门槛。补采两端 NUMA 提示缺页、迁移及 tools/perf/cpnetflux_v3_memory_bench.cpp 数据段计数。取消时仍排空映射借用。下一步两端同版扩大门禁、断点恢复、诊断及四轮正反序。
+
+### 每节点余量保护
+
+e21bf65e66b008cd9276ed1ad8bec817bc99bb17 已推送并回读，两端 347/347，同一构建指纹。R1 25 GB 中断后按 V3 跳过 12288 块并完整校验。diag-blend 与 bare-blend 双向完成。R2 place 有 3/4 次节点 1 在接收后无剩余 2 MiB 单元，原候选四次都全覆盖。R1 组合每轮 OOB 高，继续关闭。针对 tmpfs_receive_pipeline、mapped_file_window、persistent_tree_transfer、mapped_file_window_test、receive-sustain/run.py、tcp-partition 增加一个默认关闭的双节点分配预算，单机不改变手工配置。只改变未来准备工作的偏好，不迁移页或工作租约。双节点 25 GB 一轮诊断、四轮反序配对，同版原候选与 place、reserve。单节点无可用条带预算，保留上组单节点验收，不重复无效处理。CPU、吞吐与网络健康联合判定。

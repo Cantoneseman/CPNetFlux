@@ -242,7 +242,7 @@ def run(k,label,src,alg,v,port):
     # Layout is selected only by the sender, independent of receiver trial.
     if '-partition' in out.name or '-budget' in out.name or '-blend' in out.name:
         opts['CPNETFLUX_EXPERIMENTAL_RX_COUNTS']='1'
-    for arm,fields in [('joint',('BLEND','DRAIN','CONSUMER')),('blend',('BLEND',)),
+    for arm,fields in [('reserve',('CONSUMER','BUDGET')),('joint',('BLEND','DRAIN','CONSUMER')),('blend',('BLEND',)),
                        ('drain',('DRAIN',)),('place',('CONSUMER',)),('ack',())]:
         if alg.startswith(arm):
             for field in fields:opts['CPNETFLUX_EXPERIMENTAL_RX_'+field]='1'
@@ -459,7 +459,7 @@ def control():
                 for dispatch in ('','smart','forecast')
                 for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
                 for layout in ('','stripe')} | {
-                prefix+path for prefix in ('place','drain','blend','joint','ack','peek','device','sync','ahead','demand','probe','block','interleave','local','gate')
+                prefix+path for prefix in ('reserve','place','drain','blend','joint','ack','peek','device','sync','ahead','demand','probe','block','interleave','local','gate')
                 for path in ('packedsmarttaper','packedoverlap6stripetaper')}
             if k=='gb25':
                 assert all(m=='auto' or m.endswith('taper') for m in algorithms)
