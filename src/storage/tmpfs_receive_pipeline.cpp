@@ -350,6 +350,10 @@ void ReceivePressure::discover(int socket) {
     request.ifr_data = reinterpret_cast<char*>(names);
     if (::ioctl(socket, SIOCETHTOOL, &request) || names->len != info.n_stats) return;
     for (unsigned i=0; i<names->len; ++i) {
+        if (!std::strncmp(reinterpret_cast<char*>(names->data+i*ETH_GSTRING_LEN),
+                          "rx_discards_phy", ETH_GSTRING_LEN)) discards_ = i;
+    }
+    for (unsigned i=0; i<names->len; ++i) {
         if (std::strncmp(reinterpret_cast<char*>(names->data+i*ETH_GSTRING_LEN),
                          "rx_out_of_buffer", ETH_GSTRING_LEN)) continue;
         values_.resize((sizeof(ethtool_stats)+7)/8+16384);
@@ -393,6 +397,14 @@ unsigned ReceivePressure::sample(int socket) {
     if (!::ioctl(socket,SIOCETHTOOL,&request) && stats->n_stats==count_) {
         result |= Known;
         const auto value=stats->data[index_];
+        if (discards_ < count_) {
+            const auto drops = stats->data[discards_];
+            if (!haveCount_) {
+                initial_ = value;
+                initialDrops_ = drops;
+            }
+            result |= classify(initial_, value, initialDrops_, drops);
+        }
         if (haveCount_ && value>previous_) result |= Loss;
         previous_=value;
         haveCount_=true;

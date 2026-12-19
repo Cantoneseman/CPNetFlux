@@ -163,8 +163,7 @@ DownloadChoice localDownloadChoice(const config::TreeTransferOptions& options) {
         return {TcpDownloadPlan::Compatible, "target-filesystem"};
     const auto mask = storage::PagePreference::allowedNodes();
     const unsigned nodes = std::popcount(mask);
-    if (::sysconf(_SC_PAGESIZE) != 4096 || !nodes || nodes > 2 ||
-        (nodes == 2 && storage::PagePreference::chooseNode() < 0))
+    if (::sysconf(_SC_PAGESIZE) != 4096 || !nodes || nodes > 2)
         return {TcpDownloadPlan::Compatible, "topology"};
     std::uint64_t available = 0;
     std::ifstream mem("/proc/meminfo"), buddy("/proc/buddyinfo");
@@ -1788,6 +1787,7 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
     output << "  \"actual_transport\": \"v3\",\n";
     output << "  \"automatic_tcp_download\": " << (options.automaticTcpDownload ? "true" : "false") << ",\n";
     const auto& plan = stats.planStats;
+    const auto actual = stats.transferredBytes.load();
     output << "  \"tcp_download_plan\": {\"selected\":\"" << planName(stats.choice.plan)
            << "\",\"reason\":\"" << stats.choice.reason
            << "\",\"fallback\":\"" << (plan.fallback ? plan.fallback : "")
@@ -1795,6 +1795,7 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
            << ",\"attempts\":" << plan.attempts << ",\"collapsed_bytes\":" << plan.collapsed
            << ",\"failures\":" << plan.failures << ",\"collapse_errno\":" << plan.error
            << ",\"frame_bytes\":" << plan.frames << ",\"frame_failures\":" << plan.frameFailures
+           << ",\"noncollapsed_bytes\":" << (actual - std::min(actual, plan.collapsed))
            << ",\"ahead_batches\":" << plan.ahead << "},\n";
     output << "  \"tmpfs_write_requested\": \"" << config::tmpfsReceiveName(options.tmpfsMode) << "\",\n";
     output << "  \"automatic_tmpfs_handoff_enabled\": " << (options.autoTmpfsHandoff ? "true" : "false") << ",\n";

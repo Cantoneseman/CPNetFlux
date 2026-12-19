@@ -446,6 +446,11 @@ common::Status MappedFileWindow::prepare(std::uint64_t offset, std::size_t count
         // Prepare at most one owned extent. A transient rejection may only
         // be retried on a later untouched extent in the explicit trial.
         if (retryAt_ && offset < retryAt_) return common::Status::ok();
+        if (guardSocket_ >= 0) {
+            if (pages.batches % 8 == 0) pageFile_->checkNetwork(guardSocket_);
+            // After a pressure stop return to the original demand-paged readv.
+            if (pageFile_->networkStop()) populateFrame_ = false;
+        }
         if (folio && (pageFile_->bypass() || offset % kFolioBytes ||
                       end - offset < kFolioBytes || count > kFolioBytes)) {
             bypassed_ = true;

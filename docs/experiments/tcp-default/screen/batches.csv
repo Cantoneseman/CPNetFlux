@@ -1,0 +1,3 @@
+tag,version,group,network,start_end_match,clean
+bare-default-main1,61b3efc06,"gb25:4:compat,packedsmarttaper,auto",d6d23de03690cb215031a344aa5de333824c494839ad72382ee08ce099251383,True,True
+bare-default-main2,61b3efc06,"gb25:4:compat,packedoverlap6stripetaper,auto",d6d23de03690cb215031a344aa5de333824c494839ad72382ee08ce099251383,True,True

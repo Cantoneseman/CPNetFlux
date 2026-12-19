@@ -1263,7 +1263,6 @@ class RangeFileCoordinator {
             !resume && plainTcpSocket >= 0 && !directSetting && id.chunkSize == (1U << 20) &&
             id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
             matchesDownloadLease(id.totalSize, id.rangeId, id.rangeCount, id.rangeOffset, id.rangeLength);
-        const bool striped = planned && planHint == TcpDownloadPlan::Striped;
         const auto* folio = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO");
         if (folio) {
             if (!download || !context.policy.automaticTcpDownload || resume || plainTcpSocket < 0 ||
@@ -1376,7 +1375,7 @@ class RangeFileCoordinator {
                     entry->transaction->packDownloadRecords();
                     entry->packed = true;
                     inlinePages = true;
-                    pageLimit = striped ? 6 : storage::PageWorkers::kMaximum;
+                    pageLimit = storage::PageWorkers::kMaximum;
                 } else if (planHint != TcpDownloadPlan::Compatible) {
                     entry->preparationFallback = "descriptor-or-lease";
                 }
@@ -1388,7 +1387,7 @@ class RangeFileCoordinator {
                         if (plan == "overlap4") pageLimit = 4;
                         if (plan == "overlap6") pageLimit = 6;
                         if (plan == "frame4") entry->frameGate = std::make_shared<storage::FrameGate>(4);
-                        const bool pipeline = striped || plan == "overlap4" || plan == "overlap6" ||
+                        const bool pipeline = plan == "overlap4" || plan == "overlap6" ||
                                               plan == "bridge" || plan == "overlap" ||
                                               plan == "bridgeflow" || plan == "overlapflow";
                         if (plan == "bridge" || plan == "bridgeflow" || plan == "batch")
@@ -1405,8 +1404,8 @@ class RangeFileCoordinator {
                         entry->pageFile = std::make_shared<storage::PageFile>(
                             *pageLimit, trialPages, rangeScopedGuard,
                             (planned || folio) ? storage::collapseTmpfsPage : nullptr,
-                            striped || (folio && std::string_view(folio) == "stripe2m"));
-                        if (planned) entry->pageFile->guardPreparation();
+                            folio && std::string_view(folio) == "stripe2m");
+                        if (planned) entry->pageFile->guardPreparation(plainTcpSocket);
                         if (blend) entry->pageFile->enablePressure();
                         if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_BUDGET")) entry->pageFile->enableBudget();
                     } catch (const std::system_error& error) {
@@ -1509,8 +1508,7 @@ class RangeFileCoordinator {
                     slot.mapped->prepareInline(entry->pageFile, end);
                 else if (context.pageWorkers)
                     slot.mapped->prepareAhead(context.pageWorkers, entry->pageFile, end, plainTcpSocket);
-                if (automaticPages && striped)
-                    slot.mapped->enableTransition(context.pageWorkers, nullptr, true);
+                if (automaticPages) slot.mapped->guardInline(plainTcpSocket);
                 if (const auto* trial = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL")) {
                     const std::string_view value(trial);
                     const bool overlap = value == "overlap" || value == "overlapflow" ||
@@ -3390,12 +3388,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     auto& choice = context->automaticHandoff;
                     if (choice.select(channelCount, id.totalSize, storage::PagePreference::chooseNode,
                                       [](unsigned n) { return std::make_shared<receive_locality::HandoffPool>(n); },
-                                      (large && frameHint) || (rangeEntry->packed && rangeEntry->pageFile &&
-                                          context->policy.downloadPlan == TcpDownloadPlan::Striped))) {
+                                      large && frameHint)) {
                         context->handoffs = choice.pool;
                         timing.tmpfsMode = TmpfsMode::HandoffReadv;
-                    } else if (context->policy.downloadPlan == TcpDownloadPlan::Striped && rangeEntry->pageFile) {
-                        stats->planStats.fallback = "handoff-unavailable";
                     }
                 } else if (mode != TmpfsMode::Off && timing.receiverTmpfsDirect && !requestedResume &&
                     (config::usesReceiveHandoff(mode) ?
@@ -4286,6 +4281,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             if (rangeEntry->preparationFallback) seen.fallback = rangeEntry->preparationFallback;
             else if (seen.error) seen.fallback = "collapse-failed";
             else if (rangeEntry->pageFile && rangeEntry->pageFile->tooSlow()) seen.fallback = "preparation-cost";
+            else if (rangeEntry->pageFile && rangeEntry->pageFile->networkStop())
+                seen.fallback = rangeEntry->pageFile->networkStop();
             else if (seen.frameFailures) seen.fallback = "frame-hint-failed";
             // Optional lease-close counts, independent of phase tracing.
             if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_COUNTS")) {

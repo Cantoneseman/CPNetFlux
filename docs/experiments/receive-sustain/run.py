@@ -609,17 +609,18 @@ def control():
                             if plan['selected']!='compatible':
                                 assert alg=='auto' and plan['selected']==('service-inline' if dst==1 else 'taper-overlap6')
                                 assert plan['ranges']==plan['packed_ranges']==32
-                                assert plan['collapsed_bytes']+plan['frame_bytes']==total
+                                assert plan['collapsed_bytes']+plan['noncollapsed_bytes']==total
+                                assert plan['frame_bytes']<=plan['noncollapsed_bytes']
                                 layout='taper'
                             else:assert plan['ranges']==16 and not plan['attempts']
                             print(plan['selected'],plan['reason'],plan['fallback'],plan['collapsed_bytes'],end=' ')
                         if not out.name.startswith('rx-bare'):
                             assert len(cp['file_timings'])=={'fine':64,'flat':32,'taper':32}.get(layout,16)
                             if k=='gb25' and layout=='taper':
-                                plan=sorted(cp['file_timings'],key=lambda t:t['range_id'])
+                                leases=sorted(cp['file_timings'],key=lambda t:t['range_id'])
                                 weights=[10]*8+[4]*8+[1]*16
                                 start=0
-                                for i,t in enumerate(plan):
+                                for i,t in enumerate(leases):
                                     end=total if i==31 else (total*sum(weights[:i+1])//(256*M))*(2*M)
                                     assert t['offset']==start and t['length']==end-start
                                     start=end
@@ -681,7 +682,7 @@ def control():
                             if alg.startswith('device') and selected:
                                 print('device leases',sum(t['receive_device_used'] for t in cp['file_timings']),end=' ')
                             assert cp['automatic_tmpfs_handoff_enabled']
-                            assert sums['collapse_attempts']>0 if huge else sums['collapse_attempts']==0
+                            assert (sums['collapse_attempts']>0 or (default_run and plan['fallback'])) if huge else sums['collapse_attempts']==0
                             print('coverage',round(sums['collapsed_bytes']/total*100,2),'%',end=' ',flush=True)
                         if any(row["swap_pages"]): print("flag swap",row["swap_pages"],flush=True)
                         if alg in ('auto','off'):

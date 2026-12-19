@@ -8,17 +8,15 @@
 namespace cpnetflux::core::io {
 
 // Hints only. Never change a checksum, durability mode, lease or resume map.
-enum class TcpDownloadPlan { Compatible, Inline, Striped };
+enum class TcpDownloadPlan { Compatible, Inline };
 
 constexpr std::string_view planName(TcpDownloadPlan plan) {
     if (plan == TcpDownloadPlan::Inline) return "service-inline";
-    if (plan == TcpDownloadPlan::Striped) return "taper-overlap6";
     return "compatible";
 }
 
 constexpr std::string_view batchSuffix(TcpDownloadPlan plan) {
     if (plan == TcpDownloadPlan::Inline) return ":s1";
-    if (plan == TcpDownloadPlan::Striped) return ":d1";
     return "";
 }
 
@@ -43,9 +41,9 @@ constexpr DownloadChoice chooseDownload(unsigned nodes, std::uint64_t freeBytes,
     // The peer has not scanned the source yet. Reserve for the upper bound.
     if (freeBytes < (26ULL << 30) || availableBytes < (29ULL << 30))
         return {TcpDownloadPlan::Compatible, "memory-headroom"};
+    if (nodes == 2) return {TcpDownloadPlan::Compatible, "dual-node-network-risk"};
     if (units < 9216) return {TcpDownloadPlan::Compatible, "folio-supply"};
     if (nodes == 1) return {TcpDownloadPlan::Inline, "single-node"};
-    if (nodes == 2) return {TcpDownloadPlan::Striped, "dual-node"};
     return {TcpDownloadPlan::Compatible, "topology"};
 }
 

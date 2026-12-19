@@ -1205,7 +1205,7 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
             ::statfs((std::filesystem::path(destination) / files.front().relativePath).c_str(), &source) == 0 &&
             source.f_type == 0x01021994) {
             created->selected = plan;
-            tail = plan == TcpDownloadPlan::Inline ? "service" : "taper";
+            tail = "service";
         }
 #endif
         const bool forecast = tail && std::string_view(tail) == "forecast";
@@ -1832,12 +1832,13 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                 // parsing unchanged, and retain the original 32-digit registry key.
                 if (dynamic) request >> batchId;
                 if (dynamic && !upload && planOffered && batchId.size() == 35) {
-                    for (auto hint : {TcpDownloadPlan::Inline, TcpDownloadPlan::Striped}) {
-                        if (batchId.ends_with(core::io::batchSuffix(hint))) {
-                            batchId.resize(32);
-                            plan = hint;
-                            break;
-                        }
+                    if (batchId.ends_with(core::io::batchSuffix(TcpDownloadPlan::Inline))) {
+                        batchId.resize(32);
+                        plan = TcpDownloadPlan::Inline;
+                    } else if (batchId.ends_with(":d1")) {
+                        // Early trial clients may still ask. Never enable striped
+                        // preparation or acknowledge an unapproved plan.
+                        batchId.resize(32);
                     }
                 }
                 if (dynamic && (batchId.size() != 32 ||

@@ -185,7 +185,15 @@ class OrdinaryProbe {
 // receiver uses the last complete sample without waiting for an ioctl.
 class ReceivePressure {
  public:
-    enum : unsigned { Scarce = 1, Loss = 2, Known = 4 };
+    enum : unsigned { Scarce = 1, Loss = 2, Known = 4, Excess = 8, Physical = 16, Monitored = 32 };
+    // Deltas are for the interface, not attributed to an individual socket.
+    static unsigned classify(std::uint64_t initial, std::uint64_t current,
+                             std::uint64_t initialDrops, std::uint64_t drops) {
+        if (current < initial || drops < initialDrops) return 0;
+        if (drops > initialDrops) return Monitored | Physical;
+        if (current - initial >= 4096) return Monitored | Excess;
+        return Monitored;
+    }
     unsigned poll(int socket) noexcept;
  private:
     void discover(int socket);
@@ -194,7 +202,8 @@ class ReceivePressure {
     std::chrono::steady_clock::time_point next_{};
     std::atomic<unsigned> last_{0};
     bool tried_ = false, haveCount_ = false;
-    unsigned index_ = 0, count_ = 0;
+    unsigned index_ = 0, count_ = 0, discards_ = UINT32_MAX;
+    std::uint64_t initial_ = 0, initialDrops_ = 0;
     std::uint64_t previous_ = 0;
     char device_[64]{};
     std::vector<std::uint64_t> values_;
@@ -280,7 +289,23 @@ class PageFile {
         if (!largeFolio() && control_.limit() == 8 && !ordinaryProbe_)
             ordinaryProbe_ = std::make_unique<OrdinaryProbe>();
     }
-    void guardPreparation() { guard_ = std::make_unique<PreparationGuard>(); }
+    void guardPreparation(int socket) {
+        guard_ = std::make_unique<PreparationGuard>();
+        enablePressure();
+        checkNetwork(socket);
+    }
+    void checkNetwork(int socket) noexcept {
+        if (!guard_ || bypass()) return;
+        const auto flags = pressure(socket);
+        const char* reason = !(flags & ReceivePressure::Monitored) ? "rx-counters-unavailable" :
+            flags & ReceivePressure::Physical ? "rx-physical-drop" :
+            flags & ReceivePressure::Excess ? "rx-buffer-pressure" : nullptr;
+        if (reason) {
+            networkStop_.store(reason);
+            bypass_.store(true, std::memory_order_release);
+        }
+    }
+    const char* networkStop() const noexcept { return networkStop_.load(); }
     bool tooSlow() const noexcept { return tooSlow_.load(); }
     bool largeFolio() const noexcept { return collapse_ != nullptr; }
     bool trial() const noexcept { return trial_; }
@@ -297,6 +322,7 @@ class PageFile {
  private:
     std::unique_ptr<PreparationGuard> guard_;
     std::atomic<bool> tooSlow_{false};
+    std::atomic<const char*> networkStop_{nullptr};
     std::unique_ptr<PlacementBudget> budget_;
     std::unique_ptr<ReceivePressure> hostPressure_;
     std::unique_ptr<OrdinaryProbe> ordinaryProbe_;

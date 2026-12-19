@@ -1183,7 +1183,7 @@ TEST(TreeTransferOptionsTest, DownloadPlanRejectsShortageAndWrongLeases) {
     using namespace cpnetflux::core::io;
     constexpr auto GiB = 1ULL << 30;
     EXPECT_EQ(chooseDownload(1, 26*GiB, 29*GiB, 9216).plan, TcpDownloadPlan::Inline);
-    EXPECT_EQ(chooseDownload(2, 26*GiB, 29*GiB, 9216).plan, TcpDownloadPlan::Striped);
+    EXPECT_EQ(chooseDownload(2, 26*GiB, 29*GiB, 9216).plan, TcpDownloadPlan::Compatible);
     for (auto c : {chooseDownload(0, 26*GiB, 29*GiB, 9216), chooseDownload(3, 26*GiB, 29*GiB, 9216),
                    chooseDownload(1, 25*GiB, 29*GiB, 9216), chooseDownload(2, 26*GiB, 28*GiB, 9216),
                    chooseDownload(2, 26*GiB, 29*GiB, 9215)})
@@ -1208,4 +1208,17 @@ TEST(TmpfsPagePipeline, PreparationCostStopIsStickyAndRequiresTwoSlowWindows) {
     for (unsigned i = 0; i < 255; ++i) EXPECT_FALSE(guard.record(.004));
     EXPECT_TRUE(guard.record(.004));
     EXPECT_TRUE(guard.record(0));
+}
+
+TEST(TmpfsPagePipeline, NetworkGuardRequiresBothCountersAndMonotonicDeltas) {
+    using P = cpnetflux::storage::ReceivePressure;
+    EXPECT_EQ(P::classify(10, 4105, 3, 3), P::Monitored);
+    EXPECT_TRUE(P::classify(10, 4106, 3, 3) & P::Excess);
+    EXPECT_TRUE(P::classify(10, 10, 3, 4) & P::Physical);
+    EXPECT_FALSE(P::classify(10, 9, 3, 3));
+    EXPECT_FALSE(P::classify(10, 10, 3, 2));
+    cpnetflux::storage::PageFile file(8);
+    file.guardPreparation(-1);
+    ASSERT_TRUE(file.bypass());
+    EXPECT_STREQ(file.networkStop(), "rx-counters-unavailable");
 }
