@@ -1504,7 +1504,8 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
         extra << std::setprecision(17) << " queue_wait_seconds=" << queueWait
               << " queue_high_watermark=" << (guard.directory->queue ? guard.directory->queue->highWatermark() : 0)
               << " scan_seconds=" << guard.directory->scanSeconds;
-        if (writeThreshold) extra << " notsent_lowat=" << writeThreshold;
+        if (writeThreshold) extra << " notsent_lowat=" << writeThreshold
+                                  << " split_data_frames=" << data.splitDataFrames();
         details = extra.str();
         std::ostringstream observation;
         observation << "CPNETFLUX_PERSISTENT_TIMING {\"batch_id\":\"" << batchId

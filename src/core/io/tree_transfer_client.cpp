@@ -1185,6 +1185,7 @@ struct TreeRunStats {
     DownloadChoice choice;
     DownloadPlanStats planStats;
     unsigned frameBackpressureLanes = 0;
+    std::uint64_t splitDataFrames = 0;
     bool memberWorkProfileEnabled = false;
     std::vector<MemberWorkProfile> memberWorkProfiles;
     bool senderWorkProfileEnabled = false;
@@ -1818,6 +1819,7 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
                << ",\"recoveries\":" << fb.up << ",\"min_permits\":" << fb.minimum
                << ",\"last_permits\":" << fb.limit << ",\"ahead_suppressed\":" << fb.suppressed
                << ",\"frame_backpressure_lanes\":" << stats.frameBackpressureLanes
+               << ",\"split_data_frames\":" << stats.splitDataFrames
                << ",\"ahead_deferred\":" << fb.late
                << ",\"ahead_batches\":" << plan.ahead;
         if (options.phaseTiming && fb.recorded) {
@@ -2627,6 +2629,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         std::string linkId;
         std::size_t remoteQueueHigh = 0;
         bool frameBackpressure = false;
+        std::uint64_t splitDataFrames = 0;
         common::Status status = common::Status::ok();
         bool capable = false;
         std::uint32_t compressionCodecsAccepted = 0;
@@ -3180,6 +3183,12 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
                     const auto value = field.substr(separator+1);
                     if (name == "notsent_lowat") {
                         channel.frameBackpressure = value == "262144";
+                    } else if (name == "split_data_frames") {
+                        std::uint64_t frames = 0;
+                        const auto end = value.data() + value.size();
+                        const auto parsed = std::from_chars(value.data(), end, frames);
+                        if (parsed.ec == std::errc() && parsed.ptr == end && frames <= UINT32_MAX)
+                            channel.splitDataFrames = frames;
                     } else if (name == "queue_high_watermark") {
                         std::size_t parsed = 0;
                         auto result = std::from_chars(value.data(),value.data()+value.size(),parsed);
@@ -3400,6 +3409,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
             stats->scanSeconds = std::max(stats->scanSeconds.value_or(0),channel->remoteScan);
         stats->queueHighWatermark = std::max(stats->queueHighWatermark,channel->remoteQueueHigh);
         stats->frameBackpressureLanes += channel->frameBackpressure;
+        stats->splitDataFrames += channel->splitDataFrames;
         stats->fileTimings.insert(stats->fileTimings.end(),channel->observed.fileTimings.begin(),channel->observed.fileTimings.end());
         if (stats->memberWorkProfileEnabled && !upload)
             stats->memberWorkProfiles.push_back(std::move(channel->observed.memberWorkProfile));

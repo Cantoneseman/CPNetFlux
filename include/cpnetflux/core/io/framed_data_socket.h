@@ -61,7 +61,8 @@ class FramedDataSocket {
     [[nodiscard]] std::uint32_t dataPayloadLimit() const noexcept { return dataPayloadLimit_; }
     // Optional, only on a dedicated, negotiated plain TCP sending socket.
     // Returns the read-back threshold in bytes, or zero for unchanged policy.
-    [[nodiscard]] std::uint32_t useFrameWriteBackpressure() const noexcept;
+    [[nodiscard]] std::uint32_t useFrameWriteBackpressure() noexcept;
+    [[nodiscard]] std::uint64_t splitDataFrames() const noexcept { return splitDataFrames_; }
     [[nodiscard]] common::Status configureTcpReceiveBuffer(std::uint32_t requestedBytes);
     [[nodiscard]] std::uint32_t tcpReceiveBufferBytes() const noexcept { return tcpReceiveBufferBytes_; }
     // Explicit plain TCP/256KiB DATA experiment. Small reads keep readSome semantics.
@@ -102,6 +103,8 @@ class FramedDataSocket {
                                                     const std::uint8_t* payload,
                                                     std::size_t payloadLength);
    private:
+    bool splitPayload_ = false;
+    std::uint64_t splitDataFrames_ = 0;
     std::uint32_t dataPayloadLimit_ = 65536;
     bool dataLimitConfigured_ = false;
     std::uint32_t tcpReceiveBufferBytes_ = 0;

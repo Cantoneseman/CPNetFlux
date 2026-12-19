@@ -71,7 +71,7 @@ DataTransport FramedDataSocket::transport() const noexcept {
     return rdmaMode_ ? DataTransport::Rdma : DataTransport::Tcp;
 }
 
-std::uint32_t FramedDataSocket::useFrameWriteBackpressure() const noexcept {
+std::uint32_t FramedDataSocket::useFrameWriteBackpressure() noexcept {
 #if defined(__linux__) && defined(TCP_NOTSENT_LOWAT)
     if (!valid() || tlsEnabled() || transport() != DataTransport::Tcp ||
         !dataLimitConfigured_ || dataPayloadLimit_ != 262148) return 0;
@@ -93,7 +93,10 @@ std::uint32_t FramedDataSocket::useFrameWriteBackpressure() const noexcept {
     if (::setsockopt(fd(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &threshold, sizeof(threshold)) != 0)
         return 0;
     if (::getsockopt(fd(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &effective, &n) == 0 &&
-        n == sizeof(effective) && effective == threshold) return effective;
+        n == sizeof(effective) && effective == threshold) {
+        splitPayload_ = true;
+        return effective;
+    }
     (void)::setsockopt(fd(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &prior, sizeof(prior));
 #endif
     return 0;
@@ -322,7 +325,20 @@ common::Status FramedDataSocket::writeFrameBuffered(const std::uint8_t* header,
     if (rdmaMode_)
         return rdma_.writeFrameBuffered(header, headerLength, prefix, prefixLength,
                                         payload, payloadLength);
-    return writeFrame(header, headerLength, prefix, prefixLength, payload, payloadLength);
+    // Only DATA on dedicated negotiated download channels. Keep one CRC,
+    // one V3 lease operation and one byte stream. The first send owns the
+    // header and checksum prefix, subsequent sends carry only payload.
+    constexpr std::size_t slice = 32U << 10;
+    if (!splitPayload_ || !payload || payloadLength <= slice ||
+        payloadLength > 262144 || headerLength != protocol::kFrameHeaderSize ||
+        prefixLength != 4)
+        return writeFrame(header, headerLength, prefix, prefixLength, payload, payloadLength);
+    auto result = writeFrame(header, headerLength, prefix, prefixLength, payload, slice);
+    for (std::size_t pos = slice; result.isOk() && pos < payloadLength; pos += slice)
+        result = writeFrame(nullptr, 0, nullptr, 0, payload + pos,
+                            std::min(slice, payloadLength - pos));
+    if (result.isOk()) ++splitDataFrames_;
+    return result;
 }
 
 common::Result<std::size_t> FramedDataSocket::readSome(std::uint8_t* data, std::size_t length) {

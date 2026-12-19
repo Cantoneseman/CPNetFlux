@@ -1480,6 +1480,47 @@ TEST(FramedDataSocketTest, FrameWriteBackpressureOnlyTouchesEligibleSender) {
     EXPECT_EQ(value,16384U);
 #endif
 }
+TEST(FramedDataSocketTest, NegotiatedBufferedPayloadPreservesPrefixAndShortWrites) {
+#if defined(__linux__) && defined(TCP_NOTSENT_LOWAT)
+    auto server = kernelTestSocket();
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ASSERT_EQ(::bind(server.fd(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)),0);
+    ASSERT_EQ(::listen(server.fd(), 1),0);
+    socklen_t n = sizeof(addr);
+    ASSERT_EQ(::getsockname(server.fd(),reinterpret_cast<sockaddr*>(&addr),&n),0);
+    auto tx = kernelTestSocket();
+    ASSERT_EQ(::connect(tx.fd(),reinterpret_cast<sockaddr*>(&addr),n),0);
+    UniqueFd rx(::accept(server.fd(),nullptr,nullptr));
+    ASSERT_TRUE(rx.isValid());
+    const timeval timeout{3,0};
+    ASSERT_EQ(::setsockopt(rx.get(),SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout)),0);
+    ASSERT_TRUE(tx.configureDataFrameBytes(262144).isOk());
+    ASSERT_EQ(tx.useFrameWriteBackpressure(),262144U);
+    auto bytes = testBytes(cpnetflux::core::protocol::kFrameHeaderSize + 4 + 262113);
+    constexpr auto h = cpnetflux::core::protocol::kFrameHeaderSize;
+    const auto send = [&] {
+        return tx.writeFrameBuffered(bytes.data(),h,bytes.data()+h,4,
+                                     bytes.data()+h+4,bytes.size()-h-4);
+    };
+    auto reader=std::async(std::launch::async,[&] {return readBytes(rx.get(),bytes.size());});
+    SendScript shortWrite{{1,-EINTR,63,7}};
+    {
+        ObserveSends observe(shortWrite);
+        ASSERT_TRUE(send().isOk());
+    }
+    EXPECT_GT(shortWrite.sendmsgCalls,8U);
+    EXPECT_EQ(reader.get(),bytes);
+    EXPECT_EQ(tx.splitDataFrames(),1U);
+    SendScript failed{{65536,-EPIPE}};
+    ObserveSends observe(failed);
+    EXPECT_FALSE(send().isOk());
+    EXPECT_EQ(failed.sendmsgCalls,2U);
+    EXPECT_EQ(tx.splitDataFrames(),1U);
+#endif
+}
+
 TEST(FramedDataSocketTest, KernelPacingTlsOptInRejectsPlainTcpBeforeSending) {
     using namespace cpnetflux::core::io;
     KernelPacingSetting kernel("layered-tls-2000000000");
