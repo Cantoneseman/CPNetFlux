@@ -1503,6 +1503,11 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
         extra << std::setprecision(17) << " queue_wait_seconds=" << queueWait
               << " queue_high_watermark=" << (guard.directory->queue ? guard.directory->queue->highWatermark() : 0)
               << " scan_seconds=" << guard.directory->scanSeconds;
+        if (guard.directory->queue && guard.directory->selected == TcpDownloadPlan::Inline) {
+            const auto tail = guard.directory->queue->tailStats();
+            if (tail.enabled) extra << " tail_enabled=1 tail_changes=" << tail.changes
+                                    << " tail_bytes=" << tail.bytes;
+        }
         if (sendBudget) extra << " send_budget=" << sendBudget;
         if (writeThreshold) extra << " notsent_lowat=" << writeThreshold
                                   << " split_data_frames=" << data.splitDataFrames()

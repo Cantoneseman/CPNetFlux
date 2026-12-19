@@ -191,6 +191,7 @@ common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast, bool deli
             return mismatch();
     }
     service_.resize(workers_.size());
+    tailStats_.enabled = true;
     forecast_ = forecast;
     delivery_ = delivery;
     traceDecisions_ = traceDecisions;
@@ -203,7 +204,7 @@ bool DynamicFileQueue::observeDelivery(const WorkLease& lease, double rate) {
     auto found=find(lease);
     if (!found.isOk()) return false;
     const auto& current=found.value()->lease;
-    if (current.state!=WorkLeaseState::InFlight || current.file.rangeId>8 ||
+    if (current.state!=WorkLeaseState::InFlight || current.file.rangeId > workers_.size() ||
         current.file.attempt || current.deadline<=WorkClock::now()) return false;
     auto& signal=service_[current.owner.workerId];
     if (signal.lease!=current.leaseId || signal.delivery!=0) return false;
@@ -559,6 +560,8 @@ common::Result<std::optional<WorkLease>> DynamicFileQueue::claim(const WorkerCon
                                 owner.workerId, static_cast<unsigned long long>(ring_[head_]->item.file.rangeId),
                                 static_cast<unsigned long long>(ring_[slot]->item.file.rangeId));
                         selected = slot;
+                        ++tailStats_.changes;
+                        tailStats_.bytes += ring_[slot]->item.file.rangeLength;
                         if (forecast_ || delivery_) service_[owner.workerId].swapped = true;
                         break;
                     }

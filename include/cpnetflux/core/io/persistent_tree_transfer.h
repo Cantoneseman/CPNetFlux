@@ -224,7 +224,7 @@ void appendRangeObservationContract(std::ostream& out);
 struct DownloadPlanStats {
     std::uint64_t leases = 0, cached = 0, packed = 0, attempts = 0, collapsed = 0, failures = 0;
     std::uint64_t frames = 0, frameFailures = 0, ahead = 0;
-    std::uint64_t direct = 0;
+    std::uint64_t direct = 0, scheduled = 0;
     storage::PreparationFeedback feedback{};
     int error = 0;
     const char* fallback = nullptr;
@@ -232,6 +232,7 @@ struct DownloadPlanStats {
     void add(const DownloadPlanStats& lane) {
         if (lane.feedback.samples > feedback.samples) feedback = lane.feedback;
         direct += lane.direct;
+        scheduled += lane.scheduled;
         leases += lane.leases;
         cached += lane.cached;
         packed += lane.packed;

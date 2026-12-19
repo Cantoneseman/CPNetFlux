@@ -247,7 +247,7 @@ def run(k,label,src,alg,v,port):
         assert out.name.startswith('rx-bare-default-general-')
         argv+=['--connections','4' if alg=='four' else '8','--data-transport','tcp','--checksum','crc32c']
         if alg=='standalone':
-            argv=[str(base/v/'bin/cpnetflux-tree-download-client'),*argv[2:],'--tcp-download-policy','auto']
+            argv=[str(base/v/'bin/cpnetflux-tree-download-client'),*argv[2:]]
     if alg in ('compat','performance'):
         assert '-default-' in out.name
         argv+=['--tcp-download-policy','compatible' if alg=='compat' else alg]

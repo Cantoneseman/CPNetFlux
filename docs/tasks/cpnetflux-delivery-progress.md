@@ -41,3 +41,7 @@
 |限制采用|25 GB 新文件、8 路 V3 明文 TCP、普通 tmpfs、CRC32C。以接收端计，[同批正式组](../experiments/tcp-partition/blend/paired_summary.csv)原候选 R1 87.95、R2 76.93 Gbps，带低频计数的 auto 57.48、23.80。保留原实验候选作对照。高覆盖条件、R2 波动和 R1 收包压力限制外推。|
 |否决与证据不足|否决拆分后完整合并。固定限并发、短读、混合和交付调序未得到稳定综合收益。[节点余量保护](../experiments/tcp-partition/reserve/paired_summary.csv)缓解偏斜，仍落后原条带。复制、NUMA、普通页及收包因果分别归入 2.1～2.3，独立确认留给 2.4。|
 |备份边界|脚本、精简统计与文档纳入 Git。本轮未将原始 JSON、性能采样、测试日志和复算输出入库，保留于实验机 `/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality`。未证明持续 100 Gbps、默认安装性能或全模式双机断链恢复。|
+
+### 3.7.1 首批实际命令验证
+
+4815c077d07cbfc73fa0bd0b4b9bc1f3b08fb8a8 已推送并回读。同版 378/378 各两端。bare-default-general-p0a 24 次独立 SHA 全部一致，接收物理丢弃为零。8 GiB、16 GiB、25 GB 单次 auto，接收 R1 82.30、81.58、78.83，R2 63.37、71.68、76.81 Gbps。显式同值参数和普通命令均协商并执行，尚不代表多轮稳定性。

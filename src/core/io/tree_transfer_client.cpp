@@ -132,9 +132,11 @@ constexpr auto kPipelineControlResponseTimeout = std::chrono::seconds(30);
 DownloadChoice localDownloadChoice(const config::TreeTransferOptions& options) {
     if (options.tcpDownloadPolicy == config::TcpDownloadPolicy::Compatible) return {TcpDownloadPlan::Compatible, "user-compatible"};
     if (options.resume || options.reconnectAttempt) return {TcpDownloadPlan::Compatible, "resume"};
-    if (!options.automaticTcpDownload || options.siteManaged ||
-        options.linkSetLinks != 1 || options.dataTransport != DataTransport::Tcp ||
-        options.tls.mode != TlsMode::Off || options.dataTlsMode != DataTlsMode::Off ||
+    if (!options.automaticTcpDownload) return {TcpDownloadPlan::Compatible, "manual-profile"};
+    if (options.tls.mode != TlsMode::Off || options.dataTlsMode != DataTlsMode::Off)
+        return {TcpDownloadPlan::Compatible, "tls"};
+    if (options.linkSetLinks != 1) return {TcpDownloadPlan::Compatible, "link-set"};
+    if (options.siteManaged || options.dataTransport != DataTransport::Tcp ||
         options.compressionMode != config::CompressionMode::Off || options.hotPathCompression.enabled ||
         options.checksumAlgorithm != checksum::ChecksumAlgorithm::Crc32c ||
         options.dataFrameBytes != 262144)
@@ -160,7 +162,14 @@ DownloadChoice localDownloadChoice(const config::TreeTransferOptions& options) {
              "CPNETFLUX_EXPERIMENTAL_RX_INGRESS", "CPNETFLUX_EXPERIMENTAL_RX_ORDINARY_GROUP",
              "CPNETFLUX_EXPERIMENTAL_RX_BLEND", "CPNETFLUX_EXPERIMENTAL_RX_BUDGET",
              "CPNETFLUX_EXPERIMENTAL_RX_DRAIN", "CPNETFLUX_EXPERIMENTAL_RX_CONSUMER"})
-        if (std::getenv(name)) return {TcpDownloadPlan::Compatible, "explicit-override"};
+        if (const auto* value = std::getenv(name)) {
+            const std::string_view key(name);
+            if (std::string_view(value) == "off" &&
+                (key == "CPNETFLUX_TMPFS_PREPARE" || key == "CPNETFLUX_RECEIVE_LOCALITY" ||
+                 key == "CPNETFLUX_TCP_EXACT_READ" || key == "CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES"))
+                continue;
+            return {TcpDownloadPlan::Compatible, name};
+        }
     struct statfs fs{};
     if (::statfs(options.destDir.c_str(), &fs) || fs.f_type != 0x01021994)
         return {TcpDownloadPlan::Scheduled, "target-filesystem"};
@@ -1167,7 +1176,7 @@ struct TreeRunStats {
     DownloadPlanStats planStats;
     unsigned frameBackpressureLanes = 0, boundedSendLanes = 0;
     std::uint32_t maxNotSentLowat = 0, maxSendBudget = 0;
-    std::uint64_t splitDataFrames = 0, splitDataBytes = 0;
+    std::uint64_t splitDataFrames = 0, splitDataBytes = 0, tailEnabled = 0, tailChanges = 0, tailBytes = 0;
     bool memberWorkProfileEnabled = false;
     std::vector<MemberWorkProfile> memberWorkProfiles;
     bool senderWorkProfileEnabled = false;
@@ -1789,6 +1798,9 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
         const char* directReason = plan.direct ? "" : !plan.leases ? "no-range-lease" :
             options.dataTlsMode != DataTlsMode::Off ? "data-tls" :
             "target-io-or-space";
+        const char* handoffReason = stats.handoffReadvBytes.load() ? "" : !plan.direct ? directReason :
+            !options.autoTmpfsHandoff ? "disabled-or-resume" : stats.choice.plan == TcpDownloadPlan::Inline ?
+            "single-node" : "file-count-work-or-topology";
         const char* pageReason = plan.fallback ? plan.fallback : plan.attempts ? "" :
             !plan.direct ? directReason : stats.choice.reason;
         const char* sendReason = !fast ? stats.choice.reason : !stats.frameBackpressureLanes ?
@@ -1798,6 +1810,9 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
                << "\",\"policy\":\"" << policy
                << "\",\"negotiated\":\"" << planName(stats.choice.plan)
                << "\",\"direct_skip\":\"" << directReason << "\",\"page_skip\":\"" << pageReason
+               << "\",\"handoff_skip\":\"" << handoffReason
+               << "\",\"cache_skip\":\"" << (plan.cached ? "" : !plan.leases ? "no-range-lease" :
+                   !options.automaticTcpDownload ? "manual-profile" : "chunk-count-or-checksum")
                << "\",\"budget_skip\":\"" << sendReason
                << "\",\"eligibility\":\"" << stats.choice.reason
                << "\",\"reason\":\"" << reason
@@ -1810,7 +1825,10 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
                << ",\"handoff_bytes\":" << stats.handoffReadvBytes.load()
                << ",\"cached_ranges\":" << plan.cached
                << ",\"split_data_bytes\":" << stats.splitDataBytes
-               << ",\"scheduled_bytes\":" << (fast ? actual : 0)
+               << ",\"tail_enabled\":" << (stats.tailEnabled ? "true" : "false")
+               << ",\"tail_reassignments\":" << stats.tailChanges
+               << ",\"tail_bytes\":" << stats.tailBytes
+               << ",\"scheduled_bytes\":" << plan.scheduled
                << ",\"ordinary_direct_bytes\":" << (plan.direct - std::min(plan.direct, plan.collapsed))
                << ",\"noncollapsed_bytes\":" << actual - std::min(actual, plan.collapsed)
                << ",\"pressure_samples\":" << fb.samples << ",\"observed_oob\":" << fb.oob
@@ -2632,7 +2650,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         std::size_t remoteQueueHigh = 0;
         std::uint32_t notSentLowat = 0;
         std::uint32_t sendBudget = 0;
-        std::uint64_t splitDataFrames = 0, splitDataBytes = 0;
+        std::uint64_t splitDataFrames = 0, splitDataBytes = 0, tailEnabled = 0, tailChanges = 0, tailBytes = 0;
         common::Status status = common::Status::ok();
         bool capable = false;
         std::uint32_t compressionCodecsAccepted = 0;
@@ -2768,7 +2786,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         channels[channelIndex]->files.push_back(file);
     }
 
-    DownloadChoice choice;
+    DownloadChoice choice{TcpDownloadPlan::Compatible, "static-scheduling"};
     if (!upload && options.dynamicFileScheduling) {
         choice = localDownloadChoice(options);
         if (choice.plan != TcpDownloadPlan::Compatible &&
@@ -3103,7 +3121,8 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         receiverPolicy.tmpfsMode = options.tmpfsMode;
         receiverPolicy.autoTmpfsHandoff = options.autoTmpfsHandoff && expectedTotalFiles == 1 &&
             options.linkSetLinks <= 1 && !options.reconnectAttempt &&
-            !std::getenv("CPNETFLUX_RECEIVE_LOCALITY");
+            (!std::getenv("CPNETFLUX_RECEIVE_LOCALITY") ||
+             std::string_view(std::getenv("CPNETFLUX_RECEIVE_LOCALITY")) == "off");
         if (choice.plan != TcpDownloadPlan::Compatible) {
             receiverPolicy.downloadChannels = channelCount;
             if (expectedTotalFiles == 1 &&
@@ -3194,13 +3213,17 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
                         const auto parsed = std::from_chars(value.data(), end, lowat);
                         if (parsed.ec == std::errc() && parsed.ptr == end && lowat <= 262144)
                             channel.notSentLowat = lowat;
-                    } else if (name == "split_data_frames" || name == "split_data_bytes") {
+                    } else if (name == "split_data_frames" || name == "split_data_bytes" ||
+                               name == "tail_enabled" || name == "tail_changes" || name == "tail_bytes") {
                         std::uint64_t frames = 0;
                         const auto end = value.data() + value.size();
                         const auto parsed = std::from_chars(value.data(), end, frames);
                         if (parsed.ec == std::errc() && parsed.ptr == end) {
                             if (name == "split_data_frames") channel.splitDataFrames = frames;
-                            else channel.splitDataBytes = frames;
+                            else if (name == "split_data_bytes") channel.splitDataBytes = frames;
+                            else if (name == "tail_enabled") channel.tailEnabled = frames == 1;
+                            else if (name == "tail_changes") channel.tailChanges = frames;
+                            else channel.tailBytes = frames;
                         }
                     } else if (name == "queue_high_watermark") {
                         std::size_t parsed = 0;
@@ -3427,6 +3450,10 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         stats->maxNotSentLowat = std::max(stats->maxNotSentLowat, channel->notSentLowat);
         stats->splitDataFrames += channel->splitDataFrames;
         stats->splitDataBytes += channel->splitDataBytes;
+        // Queue snapshots are cumulative across lanes. Never sum them.
+        stats->tailEnabled |= channel->tailEnabled;
+        stats->tailChanges = std::max(stats->tailChanges, channel->tailChanges);
+        stats->tailBytes = std::max(stats->tailBytes, channel->tailBytes);
         stats->fileTimings.insert(stats->fileTimings.end(),channel->observed.fileTimings.begin(),channel->observed.fileTimings.end());
         if (stats->memberWorkProfileEnabled && !upload)
             stats->memberWorkProfiles.push_back(std::move(channel->observed.memberWorkProfile));

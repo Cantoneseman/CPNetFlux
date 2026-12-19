@@ -1,0 +1,2 @@
+tag,version,snapshot,direction,groups
+bare-default-general-p0a,4815c077d,d6d23de03690cb215031a344aa5de333824c494839ad72382ee08ce099251383,both,"['large:1:auto,explicit,performance,compat', 'double:1:auto,explicit,performance,compat', 'gb25:1:auto,explicit,performance,compat']"

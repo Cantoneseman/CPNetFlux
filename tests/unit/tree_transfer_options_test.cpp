@@ -1210,6 +1210,24 @@ TEST(TreeTransferOptionsTest, EqualFlagsKeepAutomaticAndRespectOverrides) {
     }
 }
 
+TEST(TreeTransferOptionsTest, StandalonePreservesFullAndReceivesAutomaticFrames) {
+    using namespace cpnetflux::config;
+    const char* args[]{"download", "--source-dir", "src", "--dest-dir", "target",
+                       "--connections", "4", "--data-transport", "tcp", "--checksum", "crc32c"};
+    auto parsed = parseTreeTransferOptions(std::size(args), args, TreeTransferRole::Download,
+                                          DownloadDefaults::Standalone);
+    ASSERT_TRUE(parsed.isOk());
+    EXPECT_TRUE(parsed.value().automaticTcpDownload);
+    EXPECT_EQ(parsed.value().fileParallelism, 4U);
+    EXPECT_EQ(parsed.value().finalVerifyPolicy, cpnetflux::core::session::FinalVerifyPolicy::Full);
+    EXPECT_EQ(parsed.value().rangeCheckpointBatchChunks, 0u);
+    EXPECT_EQ(parsed.value().dataFrameBytes, 262144u);
+    for (unsigned lanes : {2, 4, 6}) {
+        cpnetflux::storage::PreparationGuard guard(false, true, lanes);
+        EXPECT_EQ(guard.snapshot().limit, lanes);
+    }
+}
+
 TEST(TreeTransferOptionsTest, DownloadPlanUsesActualSizeAndBoundedSupply) {
     using namespace cpnetflux::core::io;
     constexpr auto GiB = 1ULL << 30;

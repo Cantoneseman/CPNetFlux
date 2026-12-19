@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
     std::cout << "cpnetflux download --host HOST --source-dir REMOTE --dest-dir LOCAL "
                  "[--port PORT] [--local-bind-address IP] [--resume] [--json-summary PATH]\n"
                  "Automatic V3 TCP uses CRC32C verified chunks, up to 8 lanes and no explicit rate cap.\n"
-                 "Explicit transport, I/O or scheduler settings select standard download defaults.\n";
+                 "Compatible explicit flags preserve auto. Inspect tcp_download_plan in --json-summary.\n";
     if (download) std::cout << cpnetflux::config::treeTransferUsage(
         "cpnetflux download", cpnetflux::config::TreeTransferRole::Download) << '\n';
     return std::string_view(argv[1]) == "--help" ||

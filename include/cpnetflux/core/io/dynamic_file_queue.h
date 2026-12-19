@@ -82,6 +82,11 @@ class DynamicFileQueue {
     void cancel(const common::Status& reason);
     detail::SenderPacer::TaskBudget& senderBudget() noexcept { return senderBudget_; }
     [[nodiscard]] std::size_t highWatermark() const;
+    struct TailStats { bool enabled = false; std::uint64_t changes = 0, bytes = 0; };
+    [[nodiscard]] TailStats tailStats() const {
+        std::lock_guard lock(mutex_);
+        return tailStats_;
+    }
     [[nodiscard]] std::size_t outstanding() const;
     // Positive remaining work proves preceding readiness only while monotone.
     struct ReadyObservation { bool monotone = false; std::size_t remaining = 0; };
@@ -119,6 +124,7 @@ class DynamicFileQueue {
         bool swapped = false;
         double delivery = 0;
     };
+    TailStats tailStats_;
     std::vector<ServiceSample> service_;
     bool forecast_ = false, delivery_ = false, traceDecisions_ = false;
     bool slowForTail(std::size_t worker) const;

@@ -741,9 +741,8 @@ class FileTransaction {
             session_ = std::move(created.value());
         }
         const auto* encodingCache = std::getenv("CPNETFLUX_EXPERIMENTAL_RANGE_CHECKPOINT_ENCODING_CACHE");
-        // Cache only large, batched downloads. Each entry is revalidated before reuse.
-        const bool automaticCache = policy_.automaticTcpDownload && policy_.rangeCheckpointBatchChunks > 1 &&
-            id.totalSize >= (512ULL << 20) && id.chunkSize == (1U << 20);
+        // Reuse validated encodings independently of frame size and transport security.
+        const bool automaticCache = policy_.automaticTcpDownload && id.chunkSize && id.totalSize / id.chunkSize >= 512;
         const bool diagnosticCache = policy_.experimentalMappedDownload && id.totalSize == (8ULL << 30) &&
             id.chunkSize == (1U << 20) && encodingCache && std::string_view(encodingCache) == "1";
         if (download && id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
@@ -1443,7 +1442,7 @@ class RangeFileCoordinator {
                     try {
                         const char* rx = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL");
                         const std::string_view plan = rx ? rx : "";
-                        // Cap page work only. Network and CRC still run on all eight lanes.
+                        // Cap page work only. Network and CRC remain active on every lane.
                         if (plan == "overlap4") pageLimit = 4;
                         if (plan == "overlap6") pageLimit = 6;
                         if (plan == "frame4") entry->frameGate = std::make_shared<storage::FrameGate>(4);
@@ -1466,7 +1465,7 @@ class RangeFileCoordinator {
                             (planned || folio) ? storage::collapseTmpfsPage : nullptr,
                             striped || (folio && std::string_view(folio) == "stripe2m"));
                         if (planned) entry->pageFile->guardPreparation(
-                            plainTcpSocket, striped, context.policy.performanceDownload);
+                            plainTcpSocket, striped, context.policy.performanceDownload, context.policy.downloadChannels);
                         if (blend) entry->pageFile->enablePressure();
                         if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_BUDGET")) entry->pageFile->enableBudget();
                     } catch (const std::system_error& error) {
@@ -3169,7 +3168,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     const bool adaptivePageHandoff = pagePreparation &&
         std::string_view(pagePreparation) == "handoff_adaptive";
     const bool automaticHandoff = mode == TmpfsMode::Off && context->policy.autoTmpfsHandoff &&
-        (!pagePreparation || adaptivePageHandoff);
+        (!pagePreparation || std::string_view(pagePreparation) == "off" || adaptivePageHandoff);
     const auto compatible = [&] {
         const auto* prepare = std::getenv("CPNETFLUX_TMPFS_PREPARE");
         return download && context->policy.automaticTcpDownload && !context->policy.experimentalMappedDownload &&
@@ -4337,6 +4336,10 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             if (download) {
                 auto& seen = stats->planStats;
                 ++seen.leases;
+                if (context->policy.downloadPlan != TcpDownloadPlan::Compatible &&
+                    !requestedResume && matchesDownloadLease(id.totalSize, id.rangeId, id.rangeCount,
+                                                             id.rangeOffset, id.rangeLength, channelCount))
+                    seen.scheduled += id.rangeLength;
                 seen.cached += rangeEntry->transaction->cachedRecords();
                 seen.packed += rangeEntry->transaction->packedRecords();
                 seen.direct += timing.mappedWrite.directReceivedBytes;

@@ -357,6 +357,18 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(command[command.index("--local-bind-addresses") + 1],
                              "192.0.2.10,192.0.2.11")
 
+            self.assertNotIn("--tcp-download-policy", command)
+            downloader = bindir / "cpnetflux-tree-download-client"
+            downloader.write_text("#!/bin/sh\nexit 0\n")
+            downloader.chmod(0o700)
+            task["direction"] = "download"
+            task["source"], task["destination"] = task["destination"], task["source"]
+            cmd = agent.build_real_command(task)
+            for key, expected in {"tcp-download-policy":"auto", "final-verify-policy":"full",
+                                  "tls-mode":"required", "data-tls-mode":"required",
+                                  "auth-mode":"token", "checksum":"crc32c", "connections":"2"}.items():
+                self.assertEqual(cmd[cmd.index("--"+key)+1], expected)
+
     def test_real_policy_waits_for_backend_summary(self):
         spec = importlib.util.spec_from_file_location("cpnetflux_agent_under_test", AGENT)
         module = importlib.util.module_from_spec(spec)

@@ -10,6 +10,10 @@
 #include "download_cli.h"
 
 int cpnetflux::apps::download(int argc, char** argv, config::DownloadDefaults defaults) {
+    // Preserve the opt-in experimental backend's own validation contract.
+    if (defaults == config::DownloadDefaults::Standalone &&
+        std::getenv("CPNETFLUX_EXPERIMENTAL_DOWNLOAD_WRITE"))
+        defaults = config::DownloadDefaults::Standard;
     auto options = cpnetflux::config::parseTreeTransferOptions(
         argc, argv, cpnetflux::config::TreeTransferRole::Download, defaults);
     if (!options.isOk()) {
@@ -28,6 +32,7 @@ int cpnetflux::apps::download(int argc, char** argv, config::DownloadDefaults de
     auto& mode = options.value().tmpfsMode;
     const auto* raw = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE");
     options.value().autoTmpfsHandoff = !raw && options.value().automaticTcpDownload &&
+                                       options.value().dataTlsMode == core::io::DataTlsMode::Off &&
                                        !options.value().resume;
     if (raw && options.value().automaticTcpDownload && !options.value().resume) {
         const std::string_view requested(raw);

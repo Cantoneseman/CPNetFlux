@@ -438,10 +438,10 @@ unsigned ReceivePressure::poll(int socket, Reading* reading) noexcept {
     return last_.load(std::memory_order_relaxed);
 }
 
-PreparationGuard::PreparationGuard(bool striped, bool performance)
-    : striped_(striped), performance_(performance), maximum_(striped ? 6U : 8U) {
-    // Start with bounded first-touch work. All eight TCP lanes stay live.
-    state_.minimum = state_.limit = performance ? maximum_ : striped ? 3U : 4U;
+PreparationGuard::PreparationGuard(bool striped, bool performance, unsigned lanes)
+    : striped_(striped), performance_(performance), maximum_(std::clamp(lanes, 1U, striped ? 6U : 8U)) {
+    // Cap preparation by the actual set of receivers, never by file size.
+    state_.minimum = state_.limit = performance ? maximum_ : std::min(maximum_, striped ? 3U : 4U);
 }
 
 void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading) {

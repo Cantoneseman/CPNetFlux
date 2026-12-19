@@ -299,7 +299,10 @@ class Agent:
             args += ["--source-dir", str(path), "--dest-dir", remote["path"]]
         else:
             exe = self.core_binary("cpnetflux-tree-download-client")
-            args += ["--source-dir", remote["path"], "--dest-dir", str(path)]
+            # Keep the standalone receiver's full verification and checkpoint
+            # policy. Auto may negotiate large TLS DATA, never a plaintext path.
+            args += ["--source-dir", remote["path"], "--dest-dir", str(path),
+                     "--tcp-download-policy", "auto", "--final-verify-policy", "full"]
         return [exe] + args
 
     def apply_real_policy(self, t, summary):

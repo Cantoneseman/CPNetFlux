@@ -673,9 +673,14 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
     const bool cli = defaults == DownloadDefaults::Automatic;
     const bool plain = options.tls.mode == core::io::TlsMode::Off &&
         options.dataTlsMode == core::io::DataTlsMode::Off;
+    // Keep legacy specialised profiles (and their fixed framing) intact.
+    const bool standalone = defaults == DownloadDefaults::Standalone && plain &&
+        (!specified.contains("--control-reuse") || options.controlReuseMode == ControlReuseMode::Worker) &&
+        (!specified.contains("--data-frame-bytes") || options.dataFrameBytes == 262144) &&
+        options.linkSetLinks == 1 && options.tcpDataSourcePortPlan.empty();
     const bool automatic = role == TreeTransferRole::Download && !options.authProbe &&
         options.dataTransport == core::io::DataTransport::Tcp && !options.siteManaged &&
-        (cli || specified.contains("--tcp-download-policy"));
+        (cli || standalone || specified.contains("--tcp-download-policy"));
     if (automatic) {
         auto cpus = std::thread::hardware_concurrency();
 #ifdef __linux__
@@ -684,10 +689,10 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
             cpus = static_cast<unsigned>(CPU_COUNT(&available));
 #endif
         options.automaticTcpDownload = true;
-        const bool standardLayout = plain && options.linkSetLinks == 1 &&
-            options.compressionMode == CompressionMode::Off && !options.hotPathCompression.enabled &&
+        const bool largeFrames = options.compressionMode == CompressionMode::Off && !options.hotPathCompression.enabled &&
             options.chunkSize == 1048576 && options.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
             options.reuseDataSession && options.dynamicFileScheduling;
+        const bool standardLayout = largeFrames && plain && options.linkSetLinks == 1;
         if (!specified.contains("--file-parallelism")) {
             if (specified.contains("--connections"))
                 options.fileParallelism = std::min(options.connections, core::io::kPersistentTreeMaxChannels);
@@ -695,10 +700,11 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
                 options.fileParallelism = std::clamp(cpus / 2, 1U, 8U);
         }
         if (!specified.contains("--connections")) options.connections = options.fileParallelism;
-        if (standardLayout && !specified.contains("--control-reuse"))
+        if (largeFrames && !specified.contains("--control-reuse"))
             options.controlReuseMode = ControlReuseMode::Worker;
+        if (largeFrames && options.controlReuseMode == ControlReuseMode::Worker &&
+            !specified.contains("--data-frame-bytes")) options.dataFrameBytes = 262144;
         if (standardLayout && options.controlReuseMode == ControlReuseMode::Worker) {
-            if (!specified.contains("--data-frame-bytes")) options.dataFrameBytes = 262144;
             if (!specified.contains("--posix-write-strategy") && !specified.contains("--file-io-buffer-size")) {
                 options.fileIo.posixWriteStrategy = storage::PosixWriteStrategy::Direct;
                 options.fileIo.bufferSize = 0;
@@ -715,7 +721,7 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
          options.compressionMode != CompressionMode::Off || options.hotPathCompression.enabled ||
          options.chunkSize != 1048576 || options.checksumAlgorithm != checksum::ChecksumAlgorithm::Crc32c ||
          !options.reuseDataSession || options.controlReuseMode != ControlReuseMode::Worker))
-        return common::Status::invalidArgument("large DATA requires V3 worker reuse, TCP, TLS/compression off, CRC32C and 1MiB chunks");
+        return common::Status::invalidArgument("large DATA requires V3 worker reuse, TCP, compression off, CRC32C and 1MiB chunks");
     const auto fileIoStatus = storage::validateFileIoConfig(options.fileIo);
     if (!fileIoStatus.isOk()) return fileIoStatus;
     if (!options.authProbe && !hasSourceDir) {

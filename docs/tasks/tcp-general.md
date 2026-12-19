@@ -10,3 +10,10 @@ P0 先让正常单文件下载按真实大小、分块、通道和目标资源�
 
 同一边界函数用于生成、队列和租约核对，按通道份额生成 2～4 轮，签名偏移上限内先除后乘。TCP 可选能力版本 2，旧端继续 V3。接收端拿到实际目标描述符后检查大小、资源和大页供应，限制大页路径时保留独立机制。普通命令及显式同值选项共用默认值，独立工具可显式请求 auto 并保留 Full 和原检查点设置。日志新增协商、直收、普通页、大页、分片字节和缓存范围。
 初测 201/202，恢复时禁止 mmap 破坏既有回归要求，修正为保留普通页恢复直收、排除大页和 handoff。新增饱和与多通道排空后 204/204。命令见 docs/experiments/tcp-freeze/build.sh，双机验收由 docs/experiments/receive-sustain/run.py 的 bare-default-general-* 分组执行。
+
+## 第二轮入口与观测
+
+基于 4815c077d，修正帮助文本和诊断模式中残余首轮 8 段常量，补充服务端尾段换派计数、handoff/缓存和协商未启用原因。保持八路路径不变，非八路准备反馈限定为实际通道上限。独立客户端无策略命令在适合时自动选择大帧和调度，保留 full 复核及原检查点设置。桌面 agent 下载显式请求 auto，兼容 256 KiB DATA 时采用已有 TLS 帧读取，保持 token、证书校验、数据 TLS、通道和检查点，禁止明文专用机制。安装服务默认 4、上传协议、打包和阶段 4 不变。
+范围为首轮代码加 src/main.cpp、src/apps、storage/tmpfs_receive_pipeline、desktop/agent/cpnetflux_agent.py、desktop/tests/test_agent.py、相关头文件、单测、回环和验收脚本。门禁包含首轮 378 项、手工覆盖及旧独立工具兼容、TLS+token 桌面参数、真实磁盘和尾块、双机 25 GB 复验。
+
+入口本机验证通过 212 项定向 CTest、18 项 agent 测试，调整独立命令显式同值选项后再过 59 项。entrypoints.py 回环七组含桌面命令生成器加 TLS 和 token、独立工具、磁盘、双路、四路、强制 full 及 fsync_file_and_dir 等。磁盘与内存文件系统用独立临时目录，SHA 一致。回环 RX 计数不可用时如实记录 rx-counters-unavailable。下一轮先按同版门禁验证多大小和正式 25 GB。

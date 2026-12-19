@@ -271,7 +271,7 @@ struct PreparationFeedback {
 // checksum or publication. Existing jobs drain even when the limit falls.
 class PreparationGuard {
  public:
-    PreparationGuard(bool striped, bool performance);
+    PreparationGuard(bool striped, bool performance, unsigned lanes = 8);
     void observe(unsigned flags, ReceivePressure::Reading reading);
     void acquire();
     void release(double elapsed);
@@ -321,8 +321,8 @@ class PageFile {
     void setPreparationGuard(bool striped, bool performance) {
         guard_ = std::make_unique<PreparationGuard>(striped, performance);
     }
-    void guardPreparation(int socket, bool striped, bool performance) {
-        setPreparationGuard(striped, performance);
+    void guardPreparation(int socket, bool striped, bool performance, unsigned lanes = 8) {
+        guard_ = std::make_unique<PreparationGuard>(striped, performance, lanes);
         enablePressure();
         checkNetwork(socket);
     }

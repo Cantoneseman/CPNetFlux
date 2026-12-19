@@ -78,7 +78,7 @@ struct TreeTransferOptions {
     storage::FileIoConfig fileIo;
     bool automaticTcpDownload = false;
     TcpDownloadPolicy tcpDownloadPolicy = TcpDownloadPolicy::Auto;
-    bool autoTmpfsHandoff = false; // Only the download CLI opts in by default.
+    bool autoTmpfsHandoff = false; // Set only by download executables.
     std::uint64_t receiveHandoffIntervalBytes = 4ULL << 20;
     std::uint64_t receiveHandoffReprobeIntervalBytes = 0;
     config::TmpfsReceiveMode tmpfsMode = config::TmpfsReceiveMode::Off;
@@ -132,7 +132,7 @@ struct TreeTransferOptions {
     core::io::DataTransport dataTransport = core::io::DataTransport::Tcp;
 };
 
-enum class DownloadDefaults { Standard, Automatic };
+enum class DownloadDefaults { Standard, Automatic, Standalone };
 [[nodiscard]] common::Result<TreeTransferOptions> parseTreeTransferOptions(
     int argc, const char* const* argv, TreeTransferRole role,
     DownloadDefaults defaults = DownloadDefaults::Standard);
