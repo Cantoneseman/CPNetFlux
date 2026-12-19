@@ -59,6 +59,9 @@ class FramedDataSocket {
     // Install the control-negotiated V3 limit once, before handing off to IO.
     [[nodiscard]] common::Status configureDataFrameBytes(std::uint32_t logicalBytes);
     [[nodiscard]] std::uint32_t dataPayloadLimit() const noexcept { return dataPayloadLimit_; }
+    // Optional, only on a dedicated, negotiated plain TCP sending socket.
+    // Returns the read-back threshold in bytes, or zero for unchanged policy.
+    [[nodiscard]] std::uint32_t useFrameWriteBackpressure() const noexcept;
     [[nodiscard]] common::Status configureTcpReceiveBuffer(std::uint32_t requestedBytes);
     [[nodiscard]] std::uint32_t tcpReceiveBufferBytes() const noexcept { return tcpReceiveBufferBytes_; }
     // Explicit plain TCP/256KiB DATA experiment. Small reads keep readSome semantics.

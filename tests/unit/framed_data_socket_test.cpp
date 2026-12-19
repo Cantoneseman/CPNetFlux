@@ -8,6 +8,10 @@
 #include <gtest/gtest.h>
 
 #include <sys/resource.h>
+#ifdef __linux__
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#endif
 #include <sys/timerfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -1452,6 +1456,29 @@ std::uint64_t socketPacingLimit(int fd) {
         throw std::runtime_error("SO_MAX_PACING_RATE readback");
     return value;
 }
+}
+TEST(FramedDataSocketTest, FrameWriteBackpressureOnlyTouchesEligibleSender) {
+#if defined(__linux__) && defined(TCP_NOTSENT_LOWAT)
+    using namespace cpnetflux::core::io;
+    FramedDataSocket invalid;
+    EXPECT_EQ(invalid.useFrameWriteBackpressure(), 0U);
+    SocketPair local;
+    ASSERT_TRUE(local.sender.configureDataFrameBytes(262144).isOk());
+    EXPECT_EQ(local.sender.useFrameWriteBackpressure(), 0U);
+    auto socket = kernelTestSocket();
+    const auto rate = socketPacingLimit(socket.fd());
+    EXPECT_EQ(socket.useFrameWriteBackpressure(), 0U);
+    ASSERT_TRUE(socket.configureDataFrameBytes(262144).isOk());
+    EXPECT_EQ(socket.useFrameWriteBackpressure(), 262144U);
+    EXPECT_EQ(socketPacingLimit(socket.fd()), rate);
+    std::uint32_t value = 16384;
+    ASSERT_EQ(::setsockopt(socket.fd(),IPPROTO_TCP,TCP_NOTSENT_LOWAT,&value,sizeof(value)),0);
+    EXPECT_EQ(socket.useFrameWriteBackpressure(), 0U);
+    value=0;
+    socklen_t n=sizeof(value);
+    ASSERT_EQ(::getsockopt(socket.fd(),IPPROTO_TCP,TCP_NOTSENT_LOWAT,&value,&n),0);
+    EXPECT_EQ(value,16384U);
+#endif
 }
 TEST(FramedDataSocketTest, KernelPacingTlsOptInRejectsPlainTcpBeforeSending) {
     using namespace cpnetflux::core::io;

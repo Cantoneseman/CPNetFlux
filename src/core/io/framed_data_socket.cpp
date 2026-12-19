@@ -1,12 +1,16 @@
 #include "cpnetflux/core/io/framed_data_socket.h"
 
 #include <netdb.h>
+#ifdef __linux__
+#include <netinet/tcp.h>
+#endif
 #include <sys/socket.h>
 #include <sys/uio.h>
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -65,6 +69,34 @@ common::Status FramedDataSocket::configureDataFrameBytes(std::uint32_t logicalBy
 
 DataTransport FramedDataSocket::transport() const noexcept {
     return rdmaMode_ ? DataTransport::Rdma : DataTransport::Tcp;
+}
+
+std::uint32_t FramedDataSocket::useFrameWriteBackpressure() const noexcept {
+#if defined(__linux__) && defined(TCP_NOTSENT_LOWAT)
+    if (!valid() || tlsEnabled() || transport() != DataTransport::Tcp ||
+        !dataLimitConfigured_ || dataPayloadLimit_ != 262148) return 0;
+    // Apply backpressure only to bytes that have not left TCP. Bytes in
+    // flight, congestion control, receive windows and rates are untouched.
+    const std::uint32_t threshold = dataPayloadLimit_ - 4;
+    std::uint32_t prior = 0, effective = 0;
+    socklen_t n = sizeof(prior);
+    if (::getsockopt(fd(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &prior, &n) != 0 ||
+        n != sizeof(prior) || prior != 0) return 0;
+    // A socket value of zero inherits the network namespace setting.
+    // Respect existing system policy, including on hosts without procfs.
+    auto* defaults = std::fopen("/proc/sys/net/ipv4/tcp_notsent_lowat", "re");
+    if (!defaults) return 0;
+    unsigned inherited = 0;
+    const auto parsed = std::fscanf(defaults, "%u", &inherited);
+    std::fclose(defaults);
+    if (parsed != 1 || inherited != std::numeric_limits<unsigned>::max()) return 0;
+    if (::setsockopt(fd(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &threshold, sizeof(threshold)) != 0)
+        return 0;
+    if (::getsockopt(fd(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &effective, &n) == 0 &&
+        n == sizeof(effective) && effective == threshold) return effective;
+    (void)::setsockopt(fd(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &prior, sizeof(prior));
+#endif
+    return 0;
 }
 
 common::Status FramedDataSocket::configureTcpReceiveBuffer(std::uint32_t requestedBytes) {
