@@ -1,0 +1,4 @@
+207/356 Test #570: TreeTransferOptionsTest.DownloadPlanPreservesOldAutomaticProfile Passed    0.00 sec
+230/356 Test #620: TmpfsPagePipeline.CollapseErrorStopsSpeculationAndPreservesDirectReceive Passed    0.00 sec
+245/356 Test #635: TmpfsPagePipeline.MeasuredFallbackPreservesTheFrameTailAndLeaseAfterRejection Passed    0.01 sec
+342/356 Test #845: cpnetflux_automatic_download_smoke Passed   14.98 sec

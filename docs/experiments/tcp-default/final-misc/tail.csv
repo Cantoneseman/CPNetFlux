@@ -1,0 +1,3 @@
+tag,mode,rep,dst,first_end_bin,last_end_bin,gap_ms,remaining_after_bin,inner_ms,inner_gbps,inner_active,first_ordinary_ms,first_reject_ms,oob_observed,oob_total,phy_observed,phy_total,rebytes_observed,rebytes_total,oob_ticks,retrans_ticks,rx_batch_ms,worst_rx_batch_ms,sync_rtt_ms,rx_edge_error_ms,tx_edge_error_ms,bulk_gbps
+diag-default-final1,auto,0,1,3100,3400,300,1432467968,250,43.226497024,4.8,,,0,0,0,0,4712,4712,0,4,32.509005,35.567207,0.193435,4.168003000000226,21.0598329999998,60.037680010491805
+diag-default-final2,auto,0,2,8800,9200,400,1126545920,350,23.476118674285715,6.428571428571429,,,0,0,0,0,3368,3368,0,1,42.553246,50.850669,0.167931,26.402310500000112,13.680658499999936,21.5939547136

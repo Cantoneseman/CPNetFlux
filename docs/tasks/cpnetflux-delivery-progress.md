@@ -1,8 +1,12 @@
 # CPNetFlux 交付进度
 
-## 阶段 3 / 3.5 / 保守默认版本验收中
+## 阶段 3 / 3.5 / 已完成，保留原有条件默认
 
-输入 28d2ab396 与 6551f86fa。[任务边界与预先验收标准](tcp-default.md)。已完成[开关处置](../experiments/tcp-default/switches.md)。已实现按通道协商与一次性回退。新增三项定向单测通过。61b3efc06 每端 358 项和双机 24 次完整性通过。双节点物理丢弃 11894，撤回。7d555311f 两端 359 项和 24 次 SHA 通过，单节点压力退出后净增 6.36%，CPU 超门槛，不采用。下一项只核验保守版与交接。
+- **输入与决策**　阶段 2 交接 `28d2ab396`、研究候选 `6551f86fa`。已完成 3.1～3.5。[开关处置](../experiments/tcp-default/switches.md)与[验收标准及实施记录](tcp-default.md)。`61b3efc06`、`7d555311f` 两版在真实自动入口共完成 48 次同版对照。R2 自动组累计 11,894 次物理丢弃。R1 保护版四次压力回退，仅增 6.36%，CPU 为同批显式组的 171.92%。两组均不推广，显式复现保留。
+- **唯一交付输入**　`9c102b50c9dbf4f63862ce4b3f4f22fee38d723c`。三次代码提交均已推送并回读。双机同提交、[同配置](../experiments/tcp-default/build/9c102b50c.id)、[程序与基准 SHA](../experiments/tcp-default/build/9c102b50c.sha256)，[每端 356 项定向测试通过](../experiments/tcp-default/build/9c102b50c.tests)。交付输入保留旧 V3 选择与检查点，增加接收摘要与兼容入口。归档提交仅补充证据和记录。
+- **验收结果**　[实际标准命令与结果](../experiments/tcp-default/README.md)。新文件 25 GB、8 路、明文 TCP、普通 tmpfs、CRC32C，双端无实验变量。[双向各四轮](../experiments/tcp-default/final/trials.csv)完整通过 SHA-256，中位 R1 收 58.84、R2 收 24.04 Gbps。另见[诊断](../experiments/tcp-default/final-misc/summary.csv)、[双向中断恢复](../experiments/tcp-default/final-misc/recovery.csv)、[注入失败](../experiments/tcp-default/build/final-frame.jsonl)和[复算命令](../experiments/tcp-default/reproduce.md)。共 49 份 CSV 复算一致。
+- **边界**　现场可能有历史调优，接收吞吐仍未达到线速。评估组一次受控低空间触发个人配额失败，另有一次诊断在 SHA 前中断，均单列排除。真实磁盘和 TLS 仅验功能。原始数据与构建保留在两机实验目录，不入库。没有开始打包、干净安装或专网验收。
+- **下轮唯一入口**　阶段 3 无遗留阻塞。仅当用户指定阶段 4 时，从 4.1 固定交付范围开始，核对目标系统、架构、依赖、组件与桌面能力声明同构建清单一致。禁止使用两版研究提交或显式实验环境替代交付输入。
 
 ## 阶段 2 / 2.4 / 历史交接，研究候选已冻结
 

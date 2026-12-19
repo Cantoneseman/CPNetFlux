@@ -1,0 +1,7 @@
+207/359 Test #570: TreeTransferOptionsTest.DownloadPlanPreservesOldAutomaticProfile Passed    0.00 sec
+208/359 Test #571: TreeTransferOptionsTest.DownloadPlanRejectsShortageAndWrongLeases Passed    0.00 sec
+209/359 Test #572: TmpfsPagePipeline.PreparationCostStopIsStickyAndRequiresTwoSlowWindows Passed    0.00 sec
+210/359 Test #573: TmpfsPagePipeline.NetworkGuardRequiresBothCountersAndMonotonicDeltas Passed    0.00 sec
+218/359 Test #581: TmpfsPagePipeline.CollapseErrorStopsSpeculationAndPreservesDirectReceive Passed    0.01 sec
+233/359 Test #596: TmpfsPagePipeline.MeasuredFallbackPreservesTheFrameTailAndLeaseAfterRejection Passed    0.01 sec
+345/359 Test #848: cpnetflux_automatic_download_smoke Passed   15.15 sec
