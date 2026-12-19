@@ -31,6 +31,8 @@
 #include <netinet/in.h>
 #ifdef __linux__
 #include <ifaddrs.h>
+#include <sys/quota.h>
+#include <sys/syscall.h>
 #include <netinet/tcp.h>
 #include <net/if.h>
 #include <cstring>
@@ -701,6 +703,20 @@ class FileTransaction {
                 return Status::invalidArgument("persistent checkpoint is not a safe regular file");
             }
         }
+        // Check the real target mount before creating a new checkpoint or
+        // granting payload credit. A resumed partial file already owns pages.
+        if (download && !resume && policy_.automaticTcpDownload && id.totalSize >= (64ULL << 20)) {
+#ifdef __linux__
+            UniqueFd dir(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            if (dir.isValid()) {
+                const auto space = targetSpace(dir.get());
+                if (space.quota < id.totalSize)
+                    return Status::systemError("tmpfs user quota exceeded before download", EDQUOT);
+                if (space.volume < id.totalSize)
+                    return Status::systemError("insufficient tmpfs volume space before download", ENOSPC);
+            }
+#endif
+        }
         if (resume) {
             if (download) {
                 std::string sessionTransferId = id.transferId;
@@ -1035,13 +1051,30 @@ class FileTransaction {
         }
         return true;
     }
-    std::uint64_t freeTargetBytes() const {
+    struct TargetSpace {
+        bool tmpfs = false;
+        std::uint64_t volume = UINT64_MAX, quota = UINT64_MAX;
+    };
+    static TargetSpace targetSpace(int fd) {
+        TargetSpace space;
 #ifdef __linux__
         struct statfs fs{};
-        if (::fstatfs(file_.fd(), &fs) == 0 && fs.f_type == 0x01021994 && fs.f_bsize > 0)
-            return fs.f_bavail > UINT64_MAX / fs.f_bsize ? UINT64_MAX : fs.f_bavail * fs.f_bsize;
+        if (::fstatfs(fd, &fs) != 0 || fs.f_type != 0x01021994 || fs.f_bsize <= 0) return space;
+        space.tmpfs = true;
+        if (fs.f_bavail <= UINT64_MAX / fs.f_bsize) space.volume = fs.f_bavail * fs.f_bsize;
+#ifdef SYS_quotactl_fd
+        struct dqblk usage{};
+        constexpr auto required = QIF_BLIMITS | QIF_SPACE;
+        if (::syscall(SYS_quotactl_fd, fd, QCMD(Q_GETQUOTA, USRQUOTA), ::geteuid(), &usage) == 0 &&
+            (usage.dqb_valid & required) == required)
+            space.quota = remainingHardQuota(usage.dqb_bhardlimit, usage.dqb_curspace);
 #endif
-        return 0;
+#endif
+        return space;
+    }
+    std::uint64_t freeTargetBytes() const {
+        const auto space = targetSpace(file_.fd());
+        return space.tmpfs ? std::min(space.volume, space.quota) : 0;
     }
     DownloadChoice assessPages(unsigned lanes) const {
 #ifdef __linux__

@@ -1228,6 +1228,19 @@ TEST(TreeTransferOptionsTest, StandalonePreservesFullAndReceivesAutomaticFrames)
     }
 }
 
+TEST(TreeTransferOptionsTest, QuotaIsIndependentOfMountFreeSpace) {
+    using namespace cpnetflux::core::io;
+    EXPECT_EQ(remainingHardQuota(0, 4096), UINT64_MAX);
+    EXPECT_EQ(remainingHardQuota(UINT64_MAX, 1), UINT64_MAX);
+    EXPECT_EQ(remainingHardQuota(5, 5120), 0U);
+    EXPECT_EQ(remainingHardQuota(5, 5121), 0U);
+    const auto free = remainingHardQuota(25815296, 1310720);
+    EXPECT_EQ(free, 26433552384ULL);
+    EXPECT_LT(free, 25ULL << 30);
+    EXPECT_EQ(chooseDownload(2, free, 55ULL<<30, 16000, 25000000000ULL, 8).plan, TcpDownloadPlan::Striped);
+    EXPECT_EQ(chooseDownload(2, free, 55ULL<<30, 16000, 25ULL<<30, 8).plan, TcpDownloadPlan::Compatible);
+}
+
 TEST(TreeTransferOptionsTest, DownloadPlanUsesActualSizeAndBoundedSupply) {
     using namespace cpnetflux::core::io;
     constexpr auto GiB = 1ULL << 30;

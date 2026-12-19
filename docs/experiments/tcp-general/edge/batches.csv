@@ -1,0 +1,3 @@
+tag,version,snapshot,direction,groups
+bare-default-general-edge,ebf4d8ba8,d6d23de03690cb215031a344aa5de333824c494839ad72382ee08ce099251383,both,"['m64:1:auto', 'm256:1:auto,four', 'one:1:auto,explicit,standalone', 'g4:1:auto', 'large:1:auto,explicit', 'double:1:auto,explicit', 'plus:1:auto', 'g25:1:auto', 'odd:1:auto']"
+bare-default-general-repro1,ebf4d8ba8,d6d23de03690cb215031a344aa5de333824c494839ad72382ee08ce099251383,forward,['g25:2:auto']

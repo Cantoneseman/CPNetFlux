@@ -15,7 +15,7 @@ assert re.fullmatch('[a-f0-9]{9}', opt)
 M=1<<20
 G=1024*M
 sizes={'tiny':[4096]*1024,'smoke':[16*M+91],'small':[65536]*256,'mid':[64*M]*16,'one':[G],
-       'm64':[64*M],'m256':[256*M],'g4':[4*G],'plus':[16*G+1],'g25':[25*G],'odd':[28*G+12345],
+       'm64':[64*M],'m256':[256*M],'g4':[4*G],'plus':[16*G+1],'g25':[25*G],'odd':[20*G+12345],
        'gb25':[25_000_000_000],'double':[16*G],'wide':[2*G]*8,'large':[8*G],'multi':[G]*8,'mix':[512*M]+[4*M]*126+[65536]*128}
 env={'PATH':'/usr/sbin:/usr/bin:/bin','HOME':os.environ['HOME'],'LC_ALL':'C'}
 ip=lambda h:f'192.168.100.{h}'
@@ -119,6 +119,10 @@ def stats():
     s['softirq']=cpu[6]/os.sysconf('SC_CLK_TCK')
     s['avail']=int(re.search(r'MemAvailable:\s*(\d+)',P('/proc/meminfo').read_text())[1])*1024
     s['free']=shutil.disk_usage(root).free
+    if globals().get('out') and out.name.startswith(('rx-bare-default-general-', 'rx-recover-default-general-')):
+        sys.path.insert(0,str(P.cwd()/'docs/experiments/tcp-general'))
+        from quota import quota
+        s['quota']=quota(root)
     s['swapout']=int(re.search(r'pswpout (\d+)',P('/proc/vmstat').read_text())[1])
     vm=P('/proc/vmstat').read_text()
     for key in ('oom_kill','compact_stall','compact_success','compact_fail','thp_collapse_alloc','thp_collapse_alloc_failed','pgmajfault','pswpin'):
@@ -211,6 +215,7 @@ def prep(k,label,src):
     s=stats()
     need=0 if H==src else sum(sizes[k])
     assert s['avail']>need+4*G and s['free']>need+G
+    if 'quota' in s:assert s['quota']['remaining']>need+max(64*M,need//32)
     global obs
     assert obs is None
     obs=SocketDiagObserver()
@@ -543,10 +548,11 @@ def control():
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
-                if general:
+                if general or tag.startswith('rx-recover-default-general-'):
                     assert not bacs_active() and not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established')
                     for state in both(stats).values():
                         assert state['free']>sum(sizes[k])+G and state['avail']>sum(sizes[k])+5*G
+                        assert state['quota']['remaining']>sum(sizes[k])+max(64*M,sum(sizes[k])//32)
                 source=save(k+'-source-'+str(src),call(src,dataset,k))
                 total=sum(sizes[k])
                 if tag.startswith('rx-bare-default-supply-'):

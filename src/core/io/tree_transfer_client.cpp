@@ -2970,7 +2970,10 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         }
         if (complete && !fileStatus.isOk() &&
             fileStatus.code() != common::StatusCode::TransportError) {
-            if (!options.dynamicFileScheduling) recordFileFailure(fileStatus);
+            // A quota failure is terminal for this destination. Another
+            // lane may close after its active file identity has been retired.
+            if (!options.dynamicFileScheduling || fileStatus.errorNumber() == EDQUOT ||
+                fileStatus.errorNumber() == ENOSPC) recordFileFailure(fileStatus);
         }
         if (complete && fileStatus.code() == common::StatusCode::TransportError) {
             // Dynamic workers reconcile only their own leases after both IO threads
@@ -3527,7 +3530,9 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         std::lock_guard<std::mutex> lock(failureMutex);
         const bool targetConflict = !firstFileFailure.isOk() &&
             firstFileFailure.message().find("output already exists") != std::string::npos;
-        result = targetConflict || firstFailure.isOk() ? firstFileFailure : firstFailure;
+        const bool spaceFailure = firstFileFailure.errorNumber() == EDQUOT ||
+                                  firstFileFailure.errorNumber() == ENOSPC;
+        result = targetConflict || spaceFailure || firstFailure.isOk() ? firstFileFailure : firstFailure;
     }
     checkpoint::OptionalManifestTimer finalReconcile(
         stats->treeManifestProfileEnabled ? &stats->treeManifestFinalReconcileSeconds : nullptr);

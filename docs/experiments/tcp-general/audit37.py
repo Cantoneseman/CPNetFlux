@@ -71,6 +71,7 @@ def verify_one(raw,root,path,version,tables):
         for name,obs in [('start',a[h]),('end',b[h][0])]:
             entry[name+'_available']=obs['avail']
             entry[name+'_space']=obs['free']
+            for key,v in obs.get('quota',{}).items():entry[name+'_quota_'+key]=v
             for key,units in obs['free_2m_units'].items():entry[f'{name}_node{key}_2m']=units
             for node,mem in obs['nodes'].items():
                 for key,v in mem.items():entry[f'{name}_{node}_{key}_kib']=v
@@ -119,8 +120,20 @@ def main(raw,out,version,tags):
         snap=identity(raw,version,root)
         spec=read(root/'groups.json')
         tables['batches'].append(dict(tag=tag,version=version,snapshot=snap,**spec))
+        if tag in ('bare-default-general-edge','bare-default-general-repro1'):
+            item=root/'g25-1-0-auto.json'
+            d=read(item)
+            assert d['result']['rc'] and 'target' not in d
+            tables['failed'].append(dict(tag=tag,bytes=d['bytes'],error=d['result']['failure'].strip(),
+                before=d['before']['2']['free'],after=d['after']['2'][0]['free'],
+                evidence=hashlib.sha256(item.read_bytes()).hexdigest()))
+            if tag.endswith('repro1'):continue
         for group in spec['groups']:
             k,n,series=group.split(':')
+            if tag=='bare-default-general-edge' and k in ('g25','odd'):
+                # Original edge batch stopped at the 25 GiB quota failure.
+                assert not list(root.glob(f'{k}-2-*-*.json'))
+                continue
             for src in {'forward':'1','reverse':'2','both':'12'}[spec['direction']]:
                 paths=sorted(root.glob(f'{k}-{src}-[0-9]*-*.json'))
                 assert len(paths)==int(n)*len(series.split(','))

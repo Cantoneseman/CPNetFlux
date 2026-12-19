@@ -38,6 +38,14 @@ constexpr bool matchesDownloadLease(std::uint64_t bytes, std::uint64_t index,
            length == taperedBoundary(bytes, index, lanes) - offset;
 }
 
+// Linux quota limits are in 1 KiB blocks, current usage in bytes.
+// Zero hard limit means unlimited. A soft limit is not a hard denial.
+constexpr std::uint64_t remainingHardQuota(std::uint64_t blocks, std::uint64_t used) {
+    if (!blocks || blocks > UINT64_MAX / 1024) return UINT64_MAX;
+    const auto limit = blocks * 1024;
+    return used >= limit ? 0 : limit - used;
+}
+
 struct DownloadChoice {
     TcpDownloadPlan plan = TcpDownloadPlan::Compatible;
     const char* reason = "profile";
@@ -47,7 +55,7 @@ constexpr DownloadChoice chooseDownload(unsigned nodes, std::uint64_t freeBytes,
                                        std::uint64_t availableBytes, std::uint64_t units,
                                        std::uint64_t bytes, unsigned lanes) {
     if (!supportedDownloadSize(bytes, lanes)) return {TcpDownloadPlan::Compatible, "work-window"};
-    if (freeBytes < bytes || freeBytes - bytes < std::max<std::uint64_t>(64ULL << 20, bytes / 16))
+    if (freeBytes < bytes || freeBytes - bytes < std::max<std::uint64_t>(64ULL << 20, bytes / 32))
         return {TcpDownloadPlan::Compatible, "space-headroom"};
     if (availableBytes < bytes || availableBytes - bytes < std::max<std::uint64_t>(256ULL << 20, bytes / 8))
         return {TcpDownloadPlan::Compatible, "memory-headroom"};
