@@ -1,0 +1,5 @@
+tag,mode,method,runs,decisions,changed,true_tail,evaluated,unscored,no_second,own_pending,own_no_ack,all_completed,actual,predicted,hits,precision,recall,f1,disagreement
+diag-freeze-confirm1,packedsmarttaper,service,4,37,8,5,28,4,0,0,0,0,9,6,3,0.5,0.3333333333333333,0.4,0
+diag-freeze-confirm1,packedsmarttaper,delivery,4,37,8,5,28,4,0,0,0,0,9,9,4,0.4444444444444444,0.4444444444444444,0.4444444444444444,5
+diag-freeze-confirm1,packedsmarttaper,corroborate,4,37,8,5,28,4,0,0,0,0,9,5,2,0.4,0.2222222222222222,0.2857142857142857,1
+diag-freeze-confirm1,packedsmarttaper,missing_only,4,37,8,5,28,4,0,0,0,0,9,6,3,0.5,0.3333333333333333,0.4,0

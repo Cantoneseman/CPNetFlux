@@ -242,7 +242,7 @@ def run(k,label,src,alg,v,port):
           '--local-bind-address',ip(target),'--source-dir',k,'--dest-dir',str(root/label),
           '--json-summary',str(rep)]
     # Keep existing 50 ms frame counts, with deep profiling only for diagnostics.
-    if not out.name.startswith('rx-bare'):
+    if not out.name.startswith(('rx-bare','rx-recover-freeze-')):
         argv+=['--phase-timing','on']
         opts['CPNETFLUX_TMPFS_WINDOWS']='1'
     if out.name.startswith(('rx-diag','rx-perf')):
@@ -305,6 +305,11 @@ def run(k,label,src,alg,v,port):
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME']='populate'
     if alg=='off':
         opts['CPNETFLUX_EXPERIMENTAL_TMPFS_WRITE']='off'
+    if out.name.startswith('rx-recover-freeze-'):
+        sys.path.insert(0,str(P.cwd()/'docs/experiments/tcp-freeze'))
+        from recovery import interrupt
+        assert k=='gb25' and H==target and alg in ('stripe','both')
+        return interrupt(argv,opts,obs)
     profile=out.name.startswith('rx-perf')
     command=argv
     if profile or out.name.startswith('rx-diagimc'):
@@ -359,6 +364,11 @@ def run(k,label,src,alg,v,port):
             if alg!='auto':
                 assert all(x[2]==x[3]//(2*M)+x[4] and x[1]==x[3]+x[5] and x[6]==x[5] and x[7]==0 for x in pages)
     return res
+def restart_client(fresh):
+    assert out.name.startswith('rx-recover-freeze-')
+    from recovery import resume
+    return resume(fresh,env)
+
 def check(k,label,cp):
     return audit(root/label,k,cp)
 def drop(name):
@@ -380,7 +390,7 @@ def auto_connections():
     cpus=len(os.sched_getaffinity(0))
     return {'allowed_cpus':cpus,'connections':max(1,min(cpus//2,8))}
 def node_worker():
-    api={f.__name__:f for f in [clock,init,makedirs,snapshot,stats,ident,auto_connections,service,decisions,dataset,prep,finish,run,check,drop,cleanup,bacs_active]}
+    api={f.__name__:f for f in [clock,init,makedirs,snapshot,stats,ident,auto_connections,service,decisions,dataset,prep,finish,run,restart_client,check,drop,cleanup,bacs_active]}
     src=sys.stdin
     try:
         for line in src:
@@ -527,7 +537,7 @@ def control():
                         if any(x.endswith(('fine','flat','taper')) for x in algorithms):
                             dispatch='delivery' if alg.startswith('ack') else 'service' if 'smart' in alg else 'forecast' if 'forecast' in alg else layout
                             server=call(src,service,v,ports[v],dispatch,
-                                 dispatch in ('service','forecast','delivery') and not out.name.startswith('rx-bare'))
+                                 dispatch in ('service','forecast','delivery') and not out.name.startswith(('rx-bare','rx-recover-freeze-')))
                         for attempt in range(1200):
                             if not bacs_active() and not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established'):
                                 a0=stats()
@@ -545,6 +555,25 @@ def control():
                             sync.append((t2-t0,t1-(t2+t0)//2))
                         a=both(prep,k,label,src)
                         assert not bacs_active() and not call(2,bacs_active)
+                        if tag.startswith('rx-recover-freeze-'):
+                            assert k=='gb25' and server and alg in ('packedsmarttaper','packedoverlap6stripetaper','ingresspackedoverlap6stripetaper')
+                            fresh=save('interrupted-'+label,call(dst,run,k,label,src,alg,v,ports[v]))
+                            plain=call(src,service,v,ports[v])
+                            assert not plain['env']
+                            time.sleep(1)
+                            assert ip(2) not in output('ss','-Htn','state','established')
+                            assert not call(2,bacs_active) and not bacs_active()
+                            resumed=call(dst,restart_client,fresh)
+                            time.sleep(.085)
+                            b=both(finish)
+                            assert not call(2,bacs_active) and not bacs_active()
+                            target=call(dst,check,k,label,True)
+                            assert source['hashes']==target['hashes']
+                            save(label,dict(label=label,src=src,dst=dst,alg=alg,bytes=total,before=a,after=b,
+                                fresh=fresh,resumed=resumed,sender_env=server['env'],restart_env=plain['env'],target=target))
+                            print('resume ok',resumed['resume_skipped_bytes'],'bytes skipped, SHA-256',target['hashes'][0],flush=True)
+                            call(dst,drop,label)
+                            continue
                         res=call(dst,run,k,label,src,alg,v,ports[v])
                         time.sleep(.085)
                         b=both(finish)

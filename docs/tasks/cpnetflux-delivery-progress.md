@@ -1,10 +1,10 @@
 # CPNetFlux 交付进度
 
-## 阶段 2 / 2.3 / 进行中
+## 阶段 2 / 2.4 / 待复测
 
-- R1 高速收包与通道拖尾。见[阶段 2 任务](tcp-freeze.md)。
-- 2.2 已完成[普通页与同文件竞争验证](../experiments/tcp-freeze/ordinary.md)，输入和实测 `1c3811b7f` 已回读。分组与组合均只胜 2/4，保留负面结果。2.1 [按连接选线程](../experiments/tcp-freeze/consumption.md)待 2.4 独立确认。
-- 唯一下一项为按实际队列可见信息回放 R1 慢通道预测。无实证不改分派。无已知阻塞，双机测前复核 BACS 和链路。
+- 当前问题为双向正式与独立复测、恢复验证、候选冻结，见[阶段 2 任务](tcp-freeze.md)。
+- 2.3 已完成[压力与现场决策核查](../experiments/tcp-freeze/pressure.md)，`ec51ba02d` 远端已回读。保持原 service。2.2 [分组与组合](../experiments/tcp-freeze/ordinary.md)不推入候选。2.1 [按连接选线程](../experiments/tcp-freeze/consumption.md)保留为复测项。
+- 唯一下一项为 2.4 复测和冻结。尚未达到切换阶段的条件。无已知阻塞，复核 BACS、链路与构建后启动。
 
 ## 阶段 1 / 1.4 / 历史交接（已完成）
 

@@ -1,0 +1,9 @@
+tag,mode,method,runs,decisions,changed,true_tail,evaluated,unscored,no_second,own_pending,own_no_ack,all_completed,actual,predicted,hits,precision,recall,f1,disagreement
+diag-freeze-service1,packedsmarttaper,service,4,37,11,5,26,6,1,0,0,0,10,9,6,0.6666666666666666,0.6,0.631578947368421,0
+diag-freeze-service1,packedsmarttaper,delivery,4,37,11,5,26,6,1,0,0,0,10,7,4,0.5714285714285714,0.4,0.47058823529411764,4
+diag-freeze-service1,packedsmarttaper,corroborate,4,37,11,5,26,6,1,0,0,0,10,6,4,0.6666666666666666,0.4,0.5,3
+diag-freeze-service1,packedsmarttaper,missing_only,4,37,11,5,26,6,1,0,0,0,10,9,6,0.6666666666666666,0.6,0.631578947368421,0
+diag-freeze-service1,syncpackedsmarttaper,service,4,36,10,4,29,3,0,0,0,2,9,9,6,0.6666666666666666,0.6666666666666666,0.6666666666666666,0
+diag-freeze-service1,syncpackedsmarttaper,delivery,4,36,10,4,29,3,0,0,0,2,9,7,5,0.7142857142857143,0.5555555555555556,0.625,2
+diag-freeze-service1,syncpackedsmarttaper,corroborate,4,36,10,4,29,3,0,0,0,2,9,7,5,0.7142857142857143,0.5555555555555556,0.625,2
+diag-freeze-service1,syncpackedsmarttaper,missing_only,4,36,10,4,29,3,0,0,0,2,9,9,6,0.6666666666666666,0.6666666666666666,0.6666666666666666,0
