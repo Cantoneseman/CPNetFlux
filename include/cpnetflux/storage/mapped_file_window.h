@@ -63,6 +63,7 @@ class MappedFileWindow {
     void enablePressureSampling(int socket) noexcept { pressureSocket_ = socket; }
     void limitFramePopulation(std::shared_ptr<FrameGate> gate) { frameGate_ = std::move(gate); }
     void enableFramePopulation() noexcept { populateFrame_ = true; }
+    void measureOrdinaryCost() noexcept { measureOrdinary_ = true; }
     // Only for fresh, sequential inline folios with frame population.
     void enableTransition(std::shared_ptr<PageWorkers> pool,
                           std::shared_ptr<PageFile> ordinary, bool overlapFolio);
@@ -107,7 +108,7 @@ class MappedFileWindow {
     std::uint64_t rangeEnd_ = 0, readyEnd_ = 0, submittedEnd_ = 0, received_ = 0;
     std::uint32_t previousOutOfOrder_ = UINT32_MAX;
     bool bypassed_ = false, baseline_ = false, populateFrame_ = false;
-    bool retry_ = false, pressured_ = false;
+    bool retry_ = false, pressured_ = false, measureOrdinary_ = false;
     int pressureSocket_ = -1;
     std::uint64_t retryAt_ = 0;
     void accountCollapse(const PageBatch& result);

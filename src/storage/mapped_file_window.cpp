@@ -709,7 +709,14 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
             frameGate_->acquire();
             pages.ordinaryWait += std::chrono::duration<double>(Clock::now() - start).count();
         }
+        // Controlled ordinary batches are already timed by populateHere.
+        // Time only the synchronous fallback when the experiment needs it.
+        const double before = measureOrdinary_ ? threadCpu(stats_.profile) : -1.;
         const bool populated = ::madvise(begin, count, MADV_POPULATE_WRITE) == 0;
+        if (before >= 0) {
+            const double after = threadCpu(stats_.profile);
+            if (after >= before && populated) pages.ordinaryCpu += after - before;
+        }
         if (frameGate_) frameGate_->release();
         if (populated)
             pages.frameBytes += count;

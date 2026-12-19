@@ -1,0 +1,9 @@
+tag,rep,mode,scope,gbps,read_gib,aligned_pct,unknown_pct,other_than_end,chosen,moves,miss,unavailable
+imc-grid-ingress2,0,ingresspackedoverlap6stripetaper,end,69.16135314160778,0.6873116129760799,98.83083776,0.00524288,,30,2,0,17
+imc-grid-ingress2,0,ingresspackedoverlap6stripetaper,post-read,69.16135314160778,0.6873116129760799,98.83083776,0.00524288,0,30,2,0,17
+imc-grid-ingress2,0,packedoverlap6stripetaper,end,64.98179093320047,0.8004244479392979,52.400488448,0.00524288,,0,0,0,0
+imc-grid-ingress2,0,packedoverlap6stripetaper,post-read,64.98179093320047,0.8004244479392979,52.400488448,0.00524288,0,0,0,0,0
+imc-grid-ingress2,1,ingresspackedoverlap6stripetaper,end,63.20881338095152,0.8372091127308118,99.81125632,0.004194304,,31,5,0,0
+imc-grid-ingress2,1,ingresspackedoverlap6stripetaper,post-read,63.20881338095152,0.8372091127308118,99.81125632,0.004194304,0,31,5,0,0
+imc-grid-ingress2,1,packedoverlap6stripetaper,end,63.28062458293515,0.8337869933847668,72.64265216,0.007340032,,0,0,0,0
+imc-grid-ingress2,1,packedoverlap6stripetaper,post-read,63.28062458293515,0.8337869933847668,72.64265216,0.007340032,0,0,0,0,0

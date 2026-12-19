@@ -23,8 +23,9 @@ def compare(directory):
                 **{'d'+str(i+1):v for i,v in enumerate(delta)},median=st.median(gbps),sd=st.stdev(gbps),
                 wins=sum(x>0 for x in delta) if delta else '',paired=st.median(delta) if delta else '',
                 cpu_delta=st.median(cpu) if cpu else '',oob=total('oob'),phy=total('phy'),rebytes=total('rebytes'),
-                retrans_pct=total('rebytes')*100/(4*SIZE),rejects=total('rejects'),short=sum(v<99 for v in rate(group,'coverage')),
-                **{k:st.median(rate(group,k)) for k in ('rwnd_pct','free_2m','coverage','faults','cpu_gib','seconds','sha_s','with_sha_s','with_sha_gbps')})
+                retrans_pct=total('rebytes')*100/(4*SIZE),rejects=total('rejects') if group[0]['rejects'] else '',
+                short=sum(v<99 for v in rate(group,'coverage')) if group[0]['coverage'] else '',
+                **{k:st.median(rate(group,k)) if group[0][k]!='' else '' for k in ('rwnd_pct','free_2m','coverage','faults','cpu_gib','seconds','sha_s','with_sha_s','with_sha_gbps')})
             records.append(row)
             print(tag[-1],row['arm'],*(round(v,2) for v in gbps),'|',*[round(row[k],4) if row[k]!='' else '-' for k in ('median','sd','wins','paired','cpu_gib','oob','phy','retrans_pct','coverage','rejects','rwnd_pct','sha_s','with_sha_gbps')])
     export(directory,dict(paired_summary=records))

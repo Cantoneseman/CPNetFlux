@@ -1216,6 +1216,7 @@ class RangeFileCoordinator {
         bool tmpfsDirect = false;
         std::shared_ptr<storage::PageFile> pageFile;
         std::shared_ptr<storage::PageFile> ordinary;
+        std::atomic<int> ordinaryNode{-1};
         std::shared_ptr<storage::FrameGate> frameGate;
         int preferredNode = -1;
         std::uint32_t checkpointBatch = 1;
@@ -1470,6 +1471,8 @@ class RangeFileCoordinator {
             if (entry->pageFile && !resume && plainTcpSocket >= 0 && id.chunkSize == (1U << 20) &&
                 id.rangeOffset % id.chunkSize == 0) {
                 const auto end = id.rangeOffset + id.rangeLength;
+                if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_ORDINARY_GROUP"))
+                    slot.mapped->measureOrdinaryCost();
                 if (inlinePages)
                     slot.mapped->prepareInline(entry->pageFile, end);
                 else if (context.pageWorkers)
@@ -1589,11 +1592,15 @@ class RangeFileCoordinator {
         if (!status.isOk()) return status;
         return certifyRange(entry, lease, id, bytes.size(), verifiedChecksum, observation);
     }
+    struct OrdinaryCost {
+        std::uint64_t bytes = 0;
+        double cpu = 0;
+    };
     template <typename Reader>
     static common::Result<bool> receiveDirect(const std::shared_ptr<Entry>& entry,
         const PersistentFileIdentity& id, std::uint64_t offset, std::size_t logicalBytes,
         Reader&& reader, RangeObservation* observation,
-        TmpfsTimeBucket* progress = nullptr) {
+        TmpfsTimeBucket* progress = nullptr, OrdinaryCost* cost = nullptr) {
         if (!entry || !logicalBytes) return false;
         ObservedEntryLock lock(entry->mutex, observation);
         if (!entry->checkpointFailure.isOk()) return entry->checkpointFailure;
@@ -1643,6 +1650,11 @@ class RangeFileCoordinator {
         auto status = certifyRange(entry, lease, id, logicalBytes, received.value(), observation);
         if (!status.isOk()) return status;
         lease.mapped->recordDirectReceive(logicalBytes);
+        if (cost) {
+            const auto& p = lease.mapped->stats().pages;
+            cost->bytes = p.frameBytes;
+            cost->cpu = p.ordinaryCpu;
+        }
         if (progress) {
             const auto& pages = lease.mapped->stats().pages;
             progress->collapsed = pages.collapsedBytes;
@@ -3087,6 +3099,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     if (lookahead && (std::string_view(lookahead) != "1" || !frameHint || !automaticHandoff ||
                       waitFrame || feedback || socket->tcpExactReadStats().enabled))
         return Status::invalidArgument("header lookahead requires fresh frame population without WAITALL");
+    const auto* ordinaryGroup = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_ORDINARY_GROUP");
     const auto* ingress = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_INGRESS");
     const auto* deviceHint = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_DEVICE");
     const auto* tail = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TAIL");
@@ -3100,12 +3113,13 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         if (setting && (std::string_view(setting)!="1" || deviceHint || tail))
             return Status::invalidArgument("incompatible TCP receive controls");
     }
-    if (deviceHint || tail || blend || consumer || drain || ingress) {
+    if (deviceHint || tail || blend || consumer || drain || ingress || ordinaryGroup) {
         const bool inlineTrial = !experiment && large && std::string_view(large) == "inline2m";
         const bool stripedTrial = trial == "overlap6" && large && std::string_view(large) == "stripe2m";
-        if (ingress && (std::string_view(ingress) != "1" || !stripedTrial || deviceHint ||
+        if ((ingress || ordinaryGroup) && ((ingress && std::string_view(ingress) != "1") ||
+                        (ordinaryGroup && std::string_view(ordinaryGroup) != "1") || !stripedTrial || deviceHint ||
                         blend || consumer || drain || (tail && std::string_view(tail) != "sync")))
-            return Status::invalidArgument("socket ingress requires isolated overlap6 stripe preparation");
+            return Status::invalidArgument("locality guidance requires isolated overlap6 stripe preparation");
         if (!frameHint || !automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes ||
             lookahead || (!inlineTrial && !stripedTrial) ||
             (deviceHint && (std::string_view(deviceHint) != "1" || tail)) ||
@@ -3666,6 +3680,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         std::optional<receive_locality::ReadPlacement> ingressCost;
         if (placement && stripePages) ingressCost.emplace();
         receive_locality::IngressGuide guide;
+        receive_locality::OrdinaryGuide ordinaryGuide;
+        RangeFileCoordinator::OrdinaryCost ordinaryCost;
         receive_locality::HandoffPool* ingressPool = nullptr;
         HeaderLookahead pendingHeader;
         int previousFrameNode = -1;
@@ -3787,7 +3803,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                             directCrc = verified.value().value;
                             directChecksumSeconds += secondsSince(checksumStarted);
                             return verified.value();
-                        }, observation, detail ? &progress : nullptr);
+                        }, observation, detail ? &progress : nullptr, ordinaryGroup ? &ordinaryCost : nullptr);
                     if (!haveFaults) beforeSpan.ru_minflt = -1;
                     Status directStatus = direct.isOk() ? Status::ok() : direct.status();
                     if (directLeaseStarted) {
@@ -3897,9 +3913,19 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     // Yield only between certified frames. The next owner resumes
                     // at readNextHeader with the same live V3 lease and mapping.
                     if (timing.tmpfsMode == TmpfsMode::HandoffReadv) {
+                        const bool more = id.rangeId && directLogicalBytes <
+                            id.rangeOffset + id.rangeLength - receivedHeader.offset;
+                        if (ordinaryGroup && ingressPool && ordinaryCost.bytes && !ordinaryGuide.stopped) {
+                            using Action = receive_locality::OrdinaryGuide::Action;
+                            const auto action = ordinaryGuide.after(cursor, rangeEntry->ordinaryNode,
+                                ordinaryCost.bytes, ordinaryCost.cpu, more, receive_locality::currentNode,
+                                [&] { return ingressPool->largestIdleGroup(); },
+                                [&](int node) { return ingressPool->hasIdleNode(node); });
+                            if (action == Action::Move) return Status::ok();
+                            if (action == Action::Keep) continue;
+                            if (ordinaryGuide.stopped) cursor.startOn(ingressPool->preferred(), -1);
+                        }
                         if (guide.active) {
-                            const bool more = directLogicalBytes <
-                                id.rangeOffset + id.rangeLength - receivedHeader.offset;
                             if (guide.after(cursor, directLogicalBytes, more,
                                     [&] { return socketIngress.sample(socket->fd()); },
                                     receive_locality::currentNode,
@@ -4109,8 +4135,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         (alternate ? pool->alternate() : pool->preferred());
                     timing.receivePoolNode = pool->preferred();
                     receive_locality::WorkerHint hint;
-                    if (ingress && id.rangeId && timing.tmpfsMode == TmpfsMode::HandoffReadv) {
+                    if ((ingress || ordinaryGroup) && id.rangeId && timing.tmpfsMode == TmpfsMode::HandoffReadv)
                         ingressPool = pool.get(); // owned through pool->run(), including any yields
+                    if (ingress && ingressPool) {
                         guide.start(socketIngress.sample(socket->fd()), pool->preferred());
                         if (guide.active) hint.node = guide.target;
                     }
@@ -4124,6 +4151,12 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                                             context->policy.limits.taskDeadline, alternate,
                                             matchRange ? rangeTarget : -1, hint.node >= 0 ? &hint : nullptr,
                                             stats->phaseTiming ? &timing.idleNodes : nullptr);
+                    if (ordinaryGroup && std::getenv("CPNETFLUX_EXPERIMENTAL_RX_COUNTS"))
+                        std::fprintf(stderr, "CPNETFLUX_GROUP %llu %u %llu %.9f %d %u %u %u %u %u %u\n",
+                            static_cast<unsigned long long>(id.rangeId), channelIndex,
+                            static_cast<unsigned long long>(ordinaryCost.bytes), ordinaryCost.cpu,
+                            ordinaryGuide.target, ordinaryGuide.checks, ordinaryGuide.costly,
+                            ordinaryGuide.hits, ordinaryGuide.busy, ordinaryGuide.moves, unsigned(ordinaryGuide.stopped));
                     if (ingress && std::getenv("CPNETFLUX_EXPERIMENTAL_RX_COUNTS"))
                         std::fprintf(stderr, "CPNETFLUX_INGRESS %llu %u %d %u %u %u %u %u %u %u %u\n",
                             static_cast<unsigned long long>(id.rangeId), channelIndex, hint.node,

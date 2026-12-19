@@ -1,0 +1,5 @@
+tag,rep,mode,scope,gbps,read_gib,aligned_pct,unknown_pct,other_than_end,chosen,moves,miss,unavailable
+imc-grid2,0,packedoverlap6stripetaper,end,71.48312704493485,0.6577425721403952,81.793574912,0.016777216,,0,0,0,0
+imc-grid2,0,syncpackedoverlap6stripetaper,end,51.79606161282292,0.5996735834204248,70.114535424,0.018874368,,0,0,0,0
+imc-grid2,1,packedoverlap6stripetaper,end,67.32152649072147,0.716652626739525,53.943396352,0.016777216,,0,0,0,0
+imc-grid2,1,syncpackedoverlap6stripetaper,end,56.29153676613299,0.7918512285869198,75.010932736,0.01048576,,0,0,0,0

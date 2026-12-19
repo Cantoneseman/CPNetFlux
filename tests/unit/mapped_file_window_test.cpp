@@ -1254,6 +1254,88 @@ TEST(ReceiveLocality, ReprobeEventTraceHasAFixedCapacity) {
     EXPECT_EQ(cursor.eventsDropped, 1U);
 }
 
+TEST(ReceiveLocality, OrdinaryGroupingNeedsCostAndIdleCapacityAndStopsOnMisses) {
+    using namespace cpnetflux::core::io::receive_locality;
+    using Action = OrdinaryGuide::Action;
+    HandoffCursor cursor;
+    OrdinaryGuide guide;
+    std::atomic<int> shared{-1};
+    int polls = 0;
+    auto step = [&](unsigned i, double cost, bool more, bool ready, int here) {
+        cursor.yielded = false;
+        return guide.after(cursor, shared, i * guide.window, cost, more,
+            [=]{ return here; }, [&]{ ++polls; return 3; },
+            [&](int node){ EXPECT_EQ(node, 3); return ready; });
+    };
+    EXPECT_EQ(step(0, 0., true, true, 2), Action::Unchanged);
+    EXPECT_EQ(step(1, .005, true, true, 2), Action::Unchanged);
+    EXPECT_EQ(step(2, .020, false, true, 2), Action::Unchanged);
+    EXPECT_EQ(polls, 0);
+    EXPECT_EQ(step(2, .020, true, false, 2), Action::Keep);
+    EXPECT_EQ(guide.busy, 1U);
+    EXPECT_EQ(cursor.yields, 0U);
+    EXPECT_EQ(step(3, .035, true, true, 2), Action::Move);
+    EXPECT_EQ(cursor.preferred, 3);
+    EXPECT_TRUE(cursor.yielded);
+    EXPECT_EQ(step(4, .050, true, true, 2), Action::Move);
+    EXPECT_EQ(step(5, .065, true, true, 2), Action::Unchanged);
+    EXPECT_TRUE(guide.stopped);
+    EXPECT_EQ(step(6, .080, true, true, 2), Action::Unchanged);
+    EXPECT_EQ(cursor.yields, OrdinaryGuide::maxMoves);
+    EXPECT_EQ(polls, 1);
+}
+
+TEST(ReceiveLocality, OrdinaryGroupingSharesTheInodeTargetAndStopsWithoutSavings) {
+    using namespace cpnetflux::core::io::receive_locality;
+    using Action = OrdinaryGuide::Action;
+    std::atomic<int> shared{2};
+    HandoffCursor cursor;
+    for (int here : {-1, 3}) {
+        OrdinaryGuide guide;
+        const auto observe = [&](unsigned i, int execution) {
+            return guide.after(cursor, shared, i * guide.window, .015 * i, true,
+                [=]{ return execution; }, []{ ADD_FAILURE(); return 1; }, [](int){ return true; });
+        };
+        if (here < 0) EXPECT_EQ(observe(1, here), Action::Unchanged);
+        else {
+            EXPECT_EQ(observe(1, here), Action::Move);
+            EXPECT_EQ(guide.target, 2);
+            EXPECT_EQ(observe(2, 2), Action::Unchanged);
+        }
+        EXPECT_TRUE(guide.stopped);
+        EXPECT_EQ(shared.load(), 2);
+    }
+}
+
+TEST(TmpfsPagePipeline, MeasuredFallbackPreservesTheFrameTailAndLeaseAfterRejection) {
+    using namespace cpnetflux::storage;
+    constexpr std::size_t frame = 256U << 10;
+    constexpr std::size_t end = 5 * kFolioBytes + 23;
+    WindowFile tmp;
+    ASSERT_TRUE(tmp.file.resize(end + frame).isOk());
+    MappedFileWindow w(tmp.file.fd(), end + frame);
+    auto file = std::make_shared<PageFile>(6, false, false, +[](void*,std::size_t){ return ENOMEM; });
+    w.prepareInline(file, end);
+    w.enableFramePopulation();
+    w.measureOrdinaryCost();
+    w.enableTransition(std::make_shared<PageWorkers>(), nullptr, true);
+    for (std::size_t i = 0; i < end; i += frame) {
+        const auto n = std::min(frame, end - i);
+        ASSERT_TRUE(w.writableSpan(i, n).isOk());
+        EXPECT_EQ(w.stats().directReceivedBytes, i);
+        w.recordDirectReceive(n);
+    }
+    EXPECT_FALSE(w.writableSpan(end, frame).isOk());
+    ASSERT_TRUE(w.close().isOk());
+    const auto& p = w.stats().pages;
+    EXPECT_EQ(p.frameBytes, end);
+    EXPECT_EQ(p.bypassBytes, end);
+    EXPECT_EQ(p.failures, 1U);
+    EXPECT_EQ(p.collapsedBytes, 0U);
+    EXPECT_GT(p.ordinaryCpu, 0.);
+    EXPECT_EQ(w.stats().mapCalls, w.stats().unmapCalls);
+}
+
 TEST(ReceiveLocality, SocketIngressIsOpportunisticAndYieldsAtMostFourTimes) {
     using namespace cpnetflux::core::io::receive_locality;
     SocketIngress socket;

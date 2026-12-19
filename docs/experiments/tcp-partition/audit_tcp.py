@@ -47,6 +47,15 @@ def analyze(root,path,links,flows,ticks,phases):
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TRIAL','')==('overlap6' if 'stripe' in path_mode else '')
     ingress=trial.startswith('ingress')
     trial=trial.removeprefix('ingress')
+    group=trial.startswith('group')
+    trial=trial.removeprefix('group')
+    assert env.get('CPNETFLUX_EXPERIMENTAL_RX_ORDINARY_GROUP')==('1' if group else None)
+    if group:
+        samples=result['group']
+        assert sorted(int(r[0]) for r in samples)==list(range(1,33))
+        assert all(len(r)==11 and 0<=int(r[9])<=2 and 0<=int(r[8])<=2 for r in samples)
+        assert len({r[4] for r in samples if int(r[4])>=0})<=1
+        assert sum(int(r[2]) for r in samples)==sum(r[6] for r in result['counts'])
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_INGRESS')==('1' if ingress else None)
     if ingress:
         assert sorted(r[0] for r in result['ingress'])==list(range(1,33))
@@ -110,13 +119,21 @@ def analyze(root,path,links,flows,ticks,phases):
              host_collapses=delta('thp_collapse_alloc'),free_2m=sum(before[dst]['free_2m_units'].values()),
              swap=sum(delta(k,h) for h in ('1','2') for k in ('pswpin','swapout')),
              payload=source['hashes'][0],file=path.name,sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-    pages=result['counts']
-    assert sum(w[1] for w in pages)==SIZE and sorted(w[0] for w in pages)==list(range(1,17 if mode=='auto' else 33))
+    pure=mode=='auto' and name.startswith('bare-freeze')
+    if pure:
+        assert not env and not x['layout'] and not x['service'] and not x['forecast']
+        assert 'counts' not in result and not times and not x['delivery']
+        assert '--connections' not in result['argv'] and report['automatic_tmpfs_handoff_enabled']
+    pages=result.get('counts',[])
+    assert pure or sum(w[1] for w in pages)==SIZE and sorted(w[0] for w in pages)==list(range(1,17 if mode=='auto' else 33))
     assert mode=='auto' or all(w[2]==w[3]//(2*M)+w[4] and w[1]==w[3]+w[5] and w[6]==w[5] and w[7]==0 for w in pages)
     p=lambda j:sum(w[j] for w in pages)
     row.update(attempts=p(2),coverage=100*p(3)/SIZE,collapsed=p(3),rejects=p(4),ordinary=SIZE-p(3),
                frame_prepare=p(6),compact_stall=delta('compact_stall'),compact_success=delta('compact_success'),
                compact_fail=delta('compact_fail'),host_fail=delta('thp_collapse_alloc_failed'))
+    if pure:
+        for field in ('attempts','coverage','collapsed','rejects','ordinary','frame_prepare'):
+            row[field]=''
     for host in '12':
         for when,hh in [('pre',before[host]),('post',after[host][0])]:
             for key in ('numa_hint_faults','numa_hint_faults_local','numa_pages_migrated','pgmigrate_success','pgmigrate_fail'):

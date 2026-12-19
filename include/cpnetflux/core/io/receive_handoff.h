@@ -3,6 +3,7 @@
 #include "cpnetflux/common/status.h"
 #include "cpnetflux/core/io/receive_locality.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstddef>
@@ -299,6 +300,77 @@ struct IngressGuide {
     }
 };
 
+// Ordinary shmem insertion on several sockets can contend on the same
+// inode. Only intervene if measured work is high, and never migrate pages.
+// Current placement is sampled after a complete, certified DATA frame.
+struct OrdinaryGuide {
+    static constexpr std::uint64_t window = 8ULL << 20;
+    static constexpr double expensive = 1.35; // thread CPU seconds / ordinary GiB
+    static constexpr unsigned maxMoves = 2;
+    enum class Action { Unchanged, Keep, Move };
+    std::uint64_t sampled = 0;
+    double cpu = 0, initialCost = 0;
+    int target = -1;
+    unsigned checks = 0, costly = 0, moves = 0, busy = 0, hits = 0;
+    bool stopped = false;
+
+    template<class Current, class Pick, class Available>
+    Action after(HandoffCursor& cursor, std::atomic<int>& shared,
+                 std::uint64_t prepared, double cumulativeCpu, bool more,
+                 Current current, Pick pick, Available available) {
+        if (!more || stopped || prepared < sampled || cumulativeCpu < cpu)
+            return Action::Unchanged;
+        if (prepared - sampled < window)
+            return target >= 0 ? Action::Keep : Action::Unchanged;
+        ++checks;
+        const auto cost = (cumulativeCpu - cpu) * (1ULL << 30) / (prepared - sampled);
+        sampled = prepared;
+        cpu = cumulativeCpu;
+        if (cost < expensive && target < 0) return Action::Unchanged;
+        if (cost >= expensive) ++costly;
+        const auto here = current();
+        if (here < 0) {
+            stopped = true;
+            return Action::Unchanged;
+        }
+        if (target < 0) {
+            int node = shared.load(std::memory_order_relaxed);
+            if (node < 0) {
+                const auto choice = pick();
+                if (choice < 0) {
+                    stopped = true;
+                    return Action::Unchanged;
+                }
+                if (shared.compare_exchange_strong(node, choice, std::memory_order_relaxed))
+                    node = choice;
+            }
+            target = node;
+            initialCost = cost;
+        } else if (moves && cost >= initialCost && here == target) {
+            // No CPU gain in a complete window after the move. Stop trying.
+            stopped = true;
+            return Action::Unchanged;
+        }
+        if (here == target) {
+            ++hits;
+            return Action::Keep;
+        }
+        if (moves == maxMoves || busy == maxMoves) {
+            stopped = true;
+            return Action::Unchanged;
+        }
+        if (!available(target)) {
+            ++busy;
+            return Action::Keep;
+        }
+        ++moves;
+        cursor.startOn(target, -1);
+        ++cursor.yields;
+        cursor.yielded = true;
+        return Action::Move;
+    }
+};
+
 // Return the NUMA node of the unique interface owning the local IPv4
 // address. This is a device hint, not a measurement of the RX CPU or DMA.
 int localDeviceNode(int socket) noexcept;
@@ -438,6 +510,25 @@ class HandoffPool {
     int preferred() const noexcept { return preferred_; }
 
     int alternate() const noexcept { return alternate_; }
+
+    // Vote once per file from idle workers. Count every observed node,
+    // ignoring unknown locations. No topology IDs or affinities are assumed.
+    int largestIdleGroup() {
+        std::lock_guard lock(mutex_);
+        int best = -1;
+        unsigned largest = 0;
+        for (unsigned i = 0; i < size(); ++i) {
+            if (slots_[i].job || slots_[i].node < 0) continue;
+            unsigned n = 0;
+            for (unsigned j = 0; j < size(); ++j)
+                n += !slots_[j].job && slots_[j].node == slots_[i].node;
+            if (n > largest) {
+                best = slots_[i].node;
+                largest = n;
+            }
+        }
+        return best;
+    }
 
     // Advisory check only. A different lane may take that slot before
     // dispatch. chooseIdle then falls back without waiting for the hint.
