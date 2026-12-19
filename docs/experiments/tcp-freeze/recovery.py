@@ -34,7 +34,7 @@ def arg(argv, key):
     return argv[argv.index(key) + 1]
 
 
-def interrupt(argv, opts, observer):
+def interrupt(argv, opts, observer, clean=False):
     """Stop only our fresh test child after seeing a persisted partial frontier."""
     dest = Path(arg(argv, '--dest-dir'))
     manifest = dest / MANIFEST
@@ -44,7 +44,10 @@ def interrupt(argv, opts, observer):
     assert '--resume' not in argv and '--connections' not in argv
     local, peer = arg(argv, '--local-bind-address'), arg(argv, '--host')
     assert {local, peer} == {'192.168.100.1', '192.168.100.2'}
-    opts = opts | {'CPNETFLUX_V3_PROTOCOL_TRACE': '1'}
+    if clean:
+        assert not any(k.startswith('CPNETFLUX_') for k in opts)
+    else:
+        opts = opts | {'CPNETFLUX_V3_PROTOCOL_TRACE': '1'}
     with trace.open('xb') as log:
         with sp.Popen(argv, env=opts, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=log) as proc:
             try:
@@ -71,8 +74,9 @@ def interrupt(argv, opts, observer):
     count, saved = validate_chunks(meta)
     assert THRESHOLD <= count and saved < SIZE and meta['state'] != 'committed'
     assert not (dest / 'f00000').exists() and not report.exists()
-    assert b'"range_count":32,' in trace.read_bytes()
-    return dict(fresh_ranges=32, fresh_argv=argv, checkpoint_chunks=count,
+    if not clean:
+        assert b'"range_count":32,' in trace.read_bytes()
+    return dict(fresh_ranges=None if clean else 32, fresh_argv=argv, checkpoint_chunks=count,
                 fresh_env={k: v for k, v in opts.items() if k.startswith('CPNETFLUX_')},
                 live_data_ports=data, control_lanes=8, local=local, peer=peer, signal='SIGTERM',
                 saved_bytes=saved, partial_state=meta['state'], published_before_resume=False,

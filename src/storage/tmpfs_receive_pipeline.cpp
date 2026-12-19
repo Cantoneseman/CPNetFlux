@@ -615,6 +615,10 @@ PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
         return populate(start, length, collapse_);
 #endif
     }();
+    if (guard_ && !batch.error && guard_->record(batch.seconds + wait)) {
+        tooSlow_.store(true);
+        bypass_.store(true, std::memory_order_release);
+    }
     if (collapse_ && batch.error && !(allowRetry && (batch.error == ENOMEM || batch.error == EAGAIN)))
         bypass_.store(true, std::memory_order_release);
     batch.peak = active;

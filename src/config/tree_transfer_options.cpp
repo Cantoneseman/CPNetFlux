@@ -216,7 +216,7 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
         const std::string_view option(argv[index]);
         // A manual transport, durability or scheduling profile is authoritative.
         // Inspect option names here, never values that resemble flags.
-        if (option != "--host" && option != "--port" && option != "--source-dir" &&
+        if (option != "--tcp-download-policy" && option != "--host" && option != "--port" && option != "--source-dir" &&
             option != "--dest-dir" && option != "--local-bind-address" && option != "--resume" &&
             option != "--json-summary" && option != "--event-log" && option != "--phase-timing" &&
             option != "--transfer-timeout-ms" && option != "--reconnect-attempts" &&
@@ -240,7 +240,7 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
         }
         const std::string_view value(argv[index + 1]);
 
-        const bool receiverOption = option == "--manifest-flush-policy" ||
+        const bool receiverOption = option == "--tcp-download-policy" || option == "--manifest-flush-policy" ||
             option == "--manifest-flush-interval-chunks" || option == "--final-verify-policy" ||
             option == "--commit-sync-policy" || option == "--preallocate" ||
             option == "--range-checkpoint-batch-chunks" ||
@@ -250,7 +250,11 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
                 " is download-only; configure the upload receiver on the server");
         }
 
-        if (option == "--host") {
+        if (option == "--tcp-download-policy") {
+            if (value != "auto" && value != "compatible")
+                return common::Status::invalidArgument("--tcp-download-policy must be auto or compatible");
+            options.compatibleTcpDownload = value == "compatible";
+        } else if (option == "--host") {
             if (value.empty()) {
                 return common::Status::invalidArgument("--host must not be empty");
             }
@@ -836,7 +840,7 @@ std::string treeTransferUsage(const char* programName, TreeTransferRole role) {
     const char* sourceText = role == TreeTransferRole::Upload ? "<local_dir>" : "<remote_dir>";
     const char* destText = role == TreeTransferRole::Upload ? "<remote_dir>" : "<local_dir>";
     const std::string receiverUsage = role == TreeTransferRole::Download
-        ? " [--tcp-data-source-port-plan <path>] [--final-verify-policy full|verified_chunks] "
+        ? " [--tcp-download-policy auto|compatible] [--tcp-data-source-port-plan <path>] [--final-verify-policy full|verified_chunks] "
           "[--manifest-flush-policy every_n_chunks|final_only] "
           "[--manifest-flush-interval-chunks 1..65536] "
           "[--commit-sync-policy none|fsync_file|fsync_file_and_dir] [--preallocate off|full] "

@@ -1,6 +1,10 @@
 # CPNetFlux 交付进度
 
-## 阶段 2 / 2.4 / 已完成，研究候选已冻结
+## 阶段 3 / 3.3 / 有界回退待双机复测
+
+输入 28d2ab396 与 6551f86fa。[任务边界与预先验收标准](tcp-default.md)。已完成[开关处置](../experiments/tcp-default/switches.md)。已实现按通道协商与一次性回退。新增三项定向单测通过。下一项按相同 SHA 检查双端和正式对照。
+
+## 阶段 2 / 2.4 / 历史交接，研究候选已冻结
 
 - **最近完成**　基于[阶段 1](../experiments/tcp-partition/STAGE1.md)的 `01b9dda76` 完成 2.1～2.4。冻结 `6551f86fa8306c486fb7a7e55f54dd972c691aeb`，GitHub 原分支已回读。见[配置矩阵、限制与退出条件](../experiments/tcp-freeze/README.md)和[任务记录](tcp-freeze.md)。未更改默认策略。
 - **验收**　[同配置](../experiments/tcp-freeze/build/6551f86fa.id)、[同程序摘要](../experiments/tcp-freeze/build/6551f86fa.sha256)、[每端 355 项通过](../experiments/tcp-freeze/build/6551f86fa.tests)。[正式 40 次](../experiments/tcp-freeze/formal/trials.csv)和[同版分时诊断 10 次](../experiments/tcp-freeze/diagnostic/summary.csv)均通过独立 SHA-256。[三次双机中断后无实验变量恢复](../experiments/tcp-freeze/restart/interruptions.csv)均精确跳过已校验字节并发布。按[命令](../experiments/tcp-freeze/reproduce.md)复算 109 份 CSV 一致。

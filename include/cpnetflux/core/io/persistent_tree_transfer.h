@@ -2,6 +2,7 @@
 
 #include "cpnetflux/config/tmpfs_receive_mode.h"
 #include "cpnetflux/core/io/receive_handoff.h"
+#include "cpnetflux/core/io/tcp_download_plan.h"
 
 #include <functional>
 #include <span>
@@ -36,6 +37,7 @@ struct PersistentTransferPolicy {
     // Internal S2 experiment; 0 keeps the existing direct/explicit file-IO policy.
     std::uint64_t rangeWriteBatchBytes = 0;
     bool automaticTcpDownload = false;
+    TcpDownloadPlan downloadPlan = TcpDownloadPlan::Compatible;
     bool autoTmpfsHandoff = false; // Known single-file CLI transfer, no override.
     std::uint64_t receiveHandoffIntervalBytes = 4ULL << 20;
     std::uint64_t receiveHandoffReprobeIntervalBytes = 0;
@@ -217,7 +219,28 @@ struct PersistentFileTiming {
 };
 void appendPersistentFileTimings(std::ostream& out, const std::vector<PersistentFileTiming>& files);
 void appendRangeObservationContract(std::ostream& out);
+struct DownloadPlanStats {
+    std::uint64_t leases = 0, packed = 0, attempts = 0, collapsed = 0, failures = 0;
+    std::uint64_t frames = 0, frameFailures = 0, ahead = 0;
+    int error = 0;
+    const char* fallback = nullptr;
+
+    void add(const DownloadPlanStats& lane) {
+        leases += lane.leases;
+        packed += lane.packed;
+        attempts += lane.attempts;
+        collapsed += lane.collapsed;
+        failures += lane.failures;
+        frames += lane.frames;
+        frameFailures += lane.frameFailures;
+        ahead += lane.ahead;
+        if (!error) error = lane.error;
+        if (!fallback) fallback = lane.fallback;
+    }
+};
+
 struct PersistentTreeStats {
+    DownloadPlanStats planStats;
     bool phaseTiming = false;
     MemberWorkProfile memberWorkProfile;
     SenderWorkProfile senderWorkProfile;

@@ -75,6 +75,7 @@ struct TreeTransferOptions {
     storage::PreallocateMode preallocateMode = storage::PreallocateMode::Off;
     storage::FileIoConfig fileIo;
     bool automaticTcpDownload = false;
+    bool compatibleTcpDownload = false;
     bool autoTmpfsHandoff = false; // Only the download CLI opts in by default.
     std::uint64_t receiveHandoffIntervalBytes = 4ULL << 20;
     std::uint64_t receiveHandoffReprobeIntervalBytes = 0;

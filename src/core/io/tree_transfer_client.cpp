@@ -17,6 +17,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <bit>
+#include <climits>
 #include <atomic>
 #include <array>
 #include <deque>
@@ -125,8 +127,80 @@ std::uint16_t socketPort(int fd, bool peer) {
 
 constexpr auto kPipelineControlResponseTimeout = std::chrono::seconds(30);
 
+// Probe once after destination creation. The server independently checks
+// its source. No change to the transfer profile or the caller's environment.
+DownloadChoice localDownloadChoice(const config::TreeTransferOptions& options) {
+    if (options.compatibleTcpDownload) return {TcpDownloadPlan::Compatible, "user-compatible"};
+    if (options.resume || options.reconnectAttempt) return {TcpDownloadPlan::Compatible, "resume"};
+    if (!options.automaticTcpDownload || !options.autoTmpfsHandoff || options.siteManaged ||
+        options.linkSetLinks != 1 || options.dataTransport != DataTransport::Tcp ||
+        options.tls.mode != TlsMode::Off || options.dataTlsMode != DataTlsMode::Off ||
+        options.compressionMode != config::CompressionMode::Off || options.hotPathCompression.enabled ||
+        options.checksumAlgorithm != checksum::ChecksumAlgorithm::Crc32c ||
+        options.dataFrameBytes != 262144 || options.rangeCheckpointBatchChunks != 256 ||
+        options.commitSyncPolicy != session::CommitSyncPolicy::None ||
+        options.preallocateMode != storage::PreallocateMode::Off)
+        return {};
+#ifdef __linux__
+    for (const auto* name : {"CPNETFLUX_RANGE_DIRECT_WRITE", "CPNETFLUX_RANGE_WRITE_BATCH_BYTES",
+             "CPNETFLUX_TMPFS_PREPARE", "CPNETFLUX_RECEIVE_LOCALITY", "CPNETFLUX_MAPPED_RECEIVE_CPUS",
+             "CPNETFLUX_RECEIVER_WRITE_BATCH", "CPNETFLUX_RECEIVER_PAYLOAD_EXECUTION",
+             "CPNETFLUX_STAGE_WRITE_CONCURRENCY", "CPNETFLUX_STAGE_WRITE_EXECUTOR",
+             "CPNETFLUX_TCP_EXACT_READ", "CPNETFLUX_TCP_RECEIVE_BUFFER_BYTES",
+             "CPNETFLUX_EXPERIMENTAL_HANDOFF_INTERVAL_MIB", "CPNETFLUX_EXPERIMENTAL_HANDOFF_REPROBE_MIB",
+             "CPNETFLUX_EXPERIMENTAL_DIRECT_MMAP_RECEIVE", "CPNETFLUX_EXPERIMENTAL_DOWNLOAD_WRITE",
+             "CPNETFLUX_EXPERIMENTAL_TMPFS_GUARD_SCOPE", "CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME",
+             "CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO", "CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT",
+             "CPNETFLUX_EXPERIMENTAL_RANGE_CHECKPOINT_ENCODING_CACHE",
+             "CPNETFLUX_EXPERIMENTAL_RX_TRIAL", "CPNETFLUX_EXPERIMENTAL_RX_LOOKAHEAD",
+             "CPNETFLUX_EXPERIMENTAL_RX_TAIL", "CPNETFLUX_EXPERIMENTAL_RX_DEVICE",
+             "CPNETFLUX_EXPERIMENTAL_RX_INGRESS", "CPNETFLUX_EXPERIMENTAL_RX_ORDINARY_GROUP",
+             "CPNETFLUX_EXPERIMENTAL_RX_BLEND", "CPNETFLUX_EXPERIMENTAL_RX_BUDGET",
+             "CPNETFLUX_EXPERIMENTAL_RX_DRAIN", "CPNETFLUX_EXPERIMENTAL_RX_CONSUMER"})
+        if (std::getenv(name)) return {TcpDownloadPlan::Compatible, "explicit-override"};
+    struct statfs fs{};
+    if (::statfs(options.destDir.c_str(), &fs) || fs.f_type != 0x01021994)
+        return {TcpDownloadPlan::Compatible, "target-filesystem"};
+    const auto mask = storage::PagePreference::allowedNodes();
+    const unsigned nodes = std::popcount(mask);
+    if (::sysconf(_SC_PAGESIZE) != 4096 || !nodes || nodes > 2 ||
+        (nodes == 2 && storage::PagePreference::chooseNode() < 0))
+        return {TcpDownloadPlan::Compatible, "topology"};
+    std::uint64_t available = 0;
+    std::ifstream mem("/proc/meminfo"), buddy("/proc/buddyinfo");
+    std::string line;
+    while (std::getline(mem, line)) {
+        if (line.starts_with("MemAvailable:")) {
+            std::istringstream(line.substr(13)) >> available;
+            break;
+        }
+    }
+    // Require headroom on each allowed node. Missing evidence means no hint.
+    unsigned long seen = 0;
+    std::uint64_t minimum = UINT64_MAX;
+    while (std::getline(buddy, line)) {
+        std::istringstream row(line);
+        unsigned node;
+        std::string word;
+        if (!(row >> word >> node >> word >> word >> word) || word != "Normal" ||
+            node >= sizeof(mask) * CHAR_BIT || !(mask & (1UL << node))) continue;
+        std::uint64_t units = 0, blocks;
+        for (unsigned i = 0; i < 32 && row >> blocks; ++i)
+            if (i >= 9) units += blocks << (i - 9);
+        minimum = std::min(minimum, units);
+        seen |= 1UL << node;
+    }
+    return chooseDownload(nodes, fs.f_bavail * fs.f_bsize, available * 1024,
+                          seen == mask ? minimum * nodes : 0);
+#else
+    return {};
+#endif
+}
+
 class ControlClient {
    public:
+    bool offersPlan() const { return offersPlan_; }
+    bool acceptedPlan() const { return acceptedPlan_; }
     void requireSiteBinding() noexcept { siteManaged_ = true; }
     [[nodiscard]] int socketFd() const noexcept { return control_.fd(); }
     [[nodiscard]] common::Status connectTo(const std::string& host, std::uint16_t port,
@@ -355,6 +429,7 @@ class ControlClient {
         std::uint32_t requestedLinks = 1, std::uint64_t requestedLinkCapabilities = 0,
         DataTransport dataTransport = DataTransport::Tcp, std::uint32_t dataBytes = 65532,
         std::uint32_t requestCodecs = 0, std::uint32_t* acceptedCodecs = nullptr) {
+        offersPlan_ = acceptedPlan_ = false;
         if (acceptedCodecs != nullptr) *acceptedCodecs = 0;
         if (requestedWindow == 0 || requestedWindow > 16 ||
             requestedChannels == 0 || requestedChannels > kPersistentTreeMaxChannels ||
@@ -398,6 +473,7 @@ class ControlClient {
             bool directories = false;
             bool siteBinding = false;
             while (features >> feature) {
+                offersPlan_ |= feature == "tcp_plan=1";
                 directories |= feature == "directories=1";
                 siteBinding |= feature == "site_bind=1";
             }
@@ -458,7 +534,8 @@ class ControlClient {
     }
     [[nodiscard]] common::Status startDirectory(bool upload, const std::string& path,
         std::uint32_t channelIndex, std::uint32_t channelCount, std::uint32_t totalFiles,
-        std::uint32_t* remoteTotalFiles, std::uint32_t* expectedChannelFiles, const std::string& batchId = {}) {
+        std::uint32_t* remoteTotalFiles, std::uint32_t* expectedChannelFiles, const std::string& batchId = {},
+        TcpDownloadPlan plan = TcpDownloadPlan::Compatible) {
         if (path.find_first_of("\r\n") != std::string::npos || path.find(char(0)) != std::string::npos)
             return common::Status::invalidArgument("invalid persistent directory argument");
         if (channelCount == 0 || channelIndex >= channelCount ||
@@ -466,7 +543,8 @@ class ControlClient {
             return common::Status::invalidArgument("invalid persistent directory channel");
         std::string request;
         if (!batchId.empty()) {
-            request = std::string(upload ? "XDIRD PUT " : "XDIRD GET ") + batchId + " " +
+            request = std::string(upload ? "XDIRD PUT " : "XDIRD GET ") + batchId +
+                std::string(batchSuffix(plan)) + " " +
                 std::to_string(channelIndex) + " " + std::to_string(channelCount) + " " +
                 std::to_string(totalFiles) + " " + path;
         } else if (channelCount > 1) {
@@ -485,6 +563,8 @@ class ControlClient {
         static const std::regex counts(R"(total_files=([0-9]+) channel_files=([0-9]+))");
         std::smatch match;
         const std::string text = joined(reply.value());
+        acceptedPlan_ = plan != TcpDownloadPlan::Compatible &&
+            text.ends_with(" tcp_plan=" + std::string(planName(plan)) + "\n");
         if (std::regex_search(text, match, counts)) {
             const auto totalText = match[1].str();
             const auto channelText = match[2].str();
@@ -794,6 +874,7 @@ class ControlClient {
 
     UniqueFd fd_;
     TlsConnection control_;
+    bool offersPlan_ = false, acceptedPlan_ = false;
     bool siteManaged_ = false;
     std::string siteProof_;
     SocketDeadline deadline_;
@@ -1101,6 +1182,8 @@ void addRdmaTransportStats(RdmaTransportStats* target,
 }
 
 struct TreeRunStats {
+    DownloadChoice choice;
+    DownloadPlanStats planStats;
     bool memberWorkProfileEnabled = false;
     std::vector<MemberWorkProfile> memberWorkProfiles;
     bool senderWorkProfileEnabled = false;
@@ -1704,6 +1787,15 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
     output << "  \"data_transfer_count\": " << stats.dataTransferCount.load() << ",\n";
     output << "  \"actual_transport\": \"v3\",\n";
     output << "  \"automatic_tcp_download\": " << (options.automaticTcpDownload ? "true" : "false") << ",\n";
+    const auto& plan = stats.planStats;
+    output << "  \"tcp_download_plan\": {\"selected\":\"" << planName(stats.choice.plan)
+           << "\",\"reason\":\"" << stats.choice.reason
+           << "\",\"fallback\":\"" << (plan.fallback ? plan.fallback : "")
+           << "\",\"ranges\":" << plan.leases << ",\"packed_ranges\":" << plan.packed
+           << ",\"attempts\":" << plan.attempts << ",\"collapsed_bytes\":" << plan.collapsed
+           << ",\"failures\":" << plan.failures << ",\"collapse_errno\":" << plan.error
+           << ",\"frame_bytes\":" << plan.frames << ",\"frame_failures\":" << plan.frameFailures
+           << ",\"ahead_batches\":" << plan.ahead << "},\n";
     output << "  \"tmpfs_write_requested\": \"" << config::tmpfsReceiveName(options.tmpfsMode) << "\",\n";
     output << "  \"automatic_tmpfs_handoff_enabled\": " << (options.autoTmpfsHandoff ? "true" : "false") << ",\n";
     output << "  \"receive_handoff_interval_bytes\": "
@@ -2631,6 +2723,16 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         channels[channelIndex]->files.push_back(file);
     }
 
+    DownloadChoice choice;
+    if (!upload && options.dynamicFileScheduling) {
+        choice = localDownloadChoice(options);
+        if (choice.plan != TcpDownloadPlan::Compatible &&
+            (channelCount != 8 || dispatchWindow != 2 || compressionCodecs ||
+             !std::all_of(channels.begin(), channels.end(), [](const auto& lane) {
+                 return lane->control->offersPlan();
+             }))) choice = {TcpDownloadPlan::Compatible, "peer-or-lanes"};
+    }
+    stats->choice = choice;
     auto prepareData = [&](auto& channel, std::uint32_t index)
         -> common::Result<FramedDataSocket> {
         const auto preparing = std::chrono::steady_clock::now();
@@ -2657,7 +2759,8 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         }
         auto started = channel.control->startDirectory(upload,
             upload ? options.destDir : options.sourceDir, index, channelCount, upload ? logicalFileCount : 0U,
-            &channel.totalFiles, &channel.expectedFileCount, batchId);
+            &channel.totalFiles, &channel.expectedFileCount, batchId,
+            channel.control->offersPlan() ? choice.plan : TcpDownloadPlan::Compatible);
         if (!started.isOk()) return started;
         channel.prepareSeconds += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - preparing).count();
@@ -2955,6 +3058,14 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         receiverPolicy.autoTmpfsHandoff = options.autoTmpfsHandoff && expectedTotalFiles == 1 &&
             options.linkSetLinks <= 1 && !options.reconnectAttempt &&
             !std::getenv("CPNETFLUX_RECEIVE_LOCALITY");
+        if (choice.plan != TcpDownloadPlan::Compatible) {
+            if (receiverPolicy.autoTmpfsHandoff &&
+                std::all_of(channels.begin(), channels.end(), [](const auto& lane) {
+                    return lane->control->acceptedPlan();
+                })) receiverPolicy.downloadPlan = choice.plan;
+            else stats->choice = {TcpDownloadPlan::Compatible,
+                                  expectedTotalFiles != 1 ? "file-count" : "source-or-size"};
+        }
         receiverPolicy.receiveHandoffIntervalBytes = options.receiveHandoffIntervalBytes;
         receiverPolicy.receiveHandoffReprobeIntervalBytes = options.receiveHandoffReprobeIntervalBytes;
     }
@@ -3260,6 +3371,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
             stats->persistentLaneRangeCompletions[laneIndex] += channel->observed.rangeCompletions;
         }
         transferredBytes += channel->observed.payloadBytes;
+        stats->planStats.add(channel->observed.planStats);
         stats->bufferedTmpfsBytes += channel->observed.bufferedTmpfsBytes;
         stats->workerReadvBytes += channel->observed.workerReadvBytes;
         stats->handoffReadvBytes += channel->observed.handoffReadvBytes;

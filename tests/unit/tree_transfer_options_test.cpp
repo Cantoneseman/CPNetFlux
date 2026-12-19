@@ -1154,3 +1154,58 @@ TEST(TreeTransferOptionsTest, ManualDownloadPreservesExplicitPolicies) {
     EXPECT_EQ(o.dataFrameBytes, 65532u);
     EXPECT_EQ(o.finalVerifyPolicy, cpnetflux::core::session::FinalVerifyPolicy::Full);
 }
+
+TEST(TreeTransferOptionsTest, DownloadPlanPreservesOldAutomaticProfile) {
+    using namespace cpnetflux::config;
+    const char* args[]{"cpnetflux", "--host", "127.0.0.1", "--port", "45000",
+                       "--source-dir", "src", "--dest-dir", "/tmp/out", "--tcp-download-policy", "compatible"};
+    auto parse = [&] {
+        return parseTreeTransferOptions(std::size(args), args, TreeTransferRole::Download,
+                                        DownloadDefaults::Automatic);
+    };
+    auto opts = parse();
+    ASSERT_TRUE(opts.isOk()) << opts.status().message();
+    EXPECT_TRUE(opts.value().automaticTcpDownload);
+    EXPECT_TRUE(opts.value().compatibleTcpDownload);
+    EXPECT_EQ(opts.value().rangeCheckpointBatchChunks, 256U);
+    EXPECT_EQ(opts.value().manifestFlushIntervalChunks, 16U);
+    args[10] = "auto";
+    opts = parse();
+    ASSERT_TRUE(opts.isOk());
+    EXPECT_FALSE(opts.value().compatibleTcpDownload);
+    args[10] = "force";
+    EXPECT_FALSE(parse().isOk());
+    args[10] = "auto";
+    EXPECT_FALSE(parseTreeTransferOptions(std::size(args), args, TreeTransferRole::Upload).isOk());
+}
+
+TEST(TreeTransferOptionsTest, DownloadPlanRejectsShortageAndWrongLeases) {
+    using namespace cpnetflux::core::io;
+    constexpr auto GiB = 1ULL << 30;
+    EXPECT_EQ(chooseDownload(1, 26*GiB, 29*GiB, 9216).plan, TcpDownloadPlan::Inline);
+    EXPECT_EQ(chooseDownload(2, 26*GiB, 29*GiB, 9216).plan, TcpDownloadPlan::Striped);
+    for (auto c : {chooseDownload(0, 26*GiB, 29*GiB, 9216), chooseDownload(3, 26*GiB, 29*GiB, 9216),
+                   chooseDownload(1, 25*GiB, 29*GiB, 9216), chooseDownload(2, 26*GiB, 28*GiB, 9216),
+                   chooseDownload(2, 26*GiB, 29*GiB, 9215)})
+        EXPECT_EQ(c.plan, TcpDownloadPlan::Compatible);
+    for (auto size : {16*GiB, 16*GiB+1, 23*GiB-1, 24*GiB+1})
+        EXPECT_FALSE(supportedDownloadSize(size));
+    for (auto size : {23*GiB, 25000000000ULL, 24*GiB}) {
+        EXPECT_TRUE(supportedDownloadSize(size));
+        const auto end = taperedBoundary(size, 31);
+        EXPECT_TRUE(matchesDownloadLease(size, 32, 32, end, size-end));
+        EXPECT_FALSE(matchesDownloadLease(size, 32, 32, end, size-end-1));
+        EXPECT_FALSE(matchesDownloadLease(size, 32, 32, end+1, size-end-1));
+        EXPECT_FALSE(matchesDownloadLease(size, 16, 16, end, size-end));
+        EXPECT_FALSE(matchesDownloadLease(size, 0, 32, 0, end));
+    }
+}
+
+TEST(TmpfsPagePipeline, PreparationCostStopIsStickyAndRequiresTwoSlowWindows) {
+    cpnetflux::storage::PreparationGuard guard;
+    for (unsigned i = 0; i < 128; ++i) EXPECT_FALSE(guard.record(.004));
+    for (unsigned i = 0; i < 128; ++i) EXPECT_FALSE(guard.record(.001));
+    for (unsigned i = 0; i < 255; ++i) EXPECT_FALSE(guard.record(.004));
+    EXPECT_TRUE(guard.record(.004));
+    EXPECT_TRUE(guard.record(0));
+}

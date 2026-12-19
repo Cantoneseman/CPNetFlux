@@ -239,6 +239,29 @@ class PlacementBudget {
     std::array<std::uint64_t,2> hints_{};
 };
 
+// File-wide, monotonic guard. A single delayed job is not evidence of
+// sustained regression. At most eight jobs may already be in flight.
+class PreparationGuard {
+ public:
+    bool record(double elapsed) {
+        std::lock_guard lock(mutex_);
+        if (stopped_) return true;
+        total_ += elapsed;
+        if (++samples_ == 128) {
+            slow_ = total_ > 128 * .003 ? slow_ + 1 : 0;
+            total_ = 0;
+            samples_ = 0;
+            stopped_ = slow_ >= 2;
+        }
+        return stopped_;
+    }
+ private:
+    std::mutex mutex_;
+    double total_ = 0;
+    unsigned samples_ = 0, slow_ = 0;
+    bool stopped_ = false;
+};
+
 class PageFile {
     friend class PageWorkers;
  public:
@@ -257,6 +280,8 @@ class PageFile {
         if (!largeFolio() && control_.limit() == 8 && !ordinaryProbe_)
             ordinaryProbe_ = std::make_unique<OrdinaryProbe>();
     }
+    void guardPreparation() { guard_ = std::make_unique<PreparationGuard>(); }
+    bool tooSlow() const noexcept { return tooSlow_.load(); }
     bool largeFolio() const noexcept { return collapse_ != nullptr; }
     bool trial() const noexcept { return trial_; }
     bool rangeScopedGuard() const noexcept { return rangeScopedGuard_; }
@@ -270,6 +295,8 @@ class PageFile {
     PageBatch populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset,
                            bool allowRetry = false, bool pressured = false, int consumer = -1);
  private:
+    std::unique_ptr<PreparationGuard> guard_;
+    std::atomic<bool> tooSlow_{false};
     std::unique_ptr<PlacementBudget> budget_;
     std::unique_ptr<ReceivePressure> hostPressure_;
     std::unique_ptr<OrdinaryProbe> ordinaryProbe_;
