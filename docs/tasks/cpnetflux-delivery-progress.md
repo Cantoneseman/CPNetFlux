@@ -1,10 +1,13 @@
 # CPNetFlux 交付进度
 
-## 阶段 2 / 2.4 / 待复测
+## 阶段 2 / 2.4 / 已完成，研究候选已冻结
 
-- 当前问题为双向正式与独立复测、恢复验证、候选冻结，见[阶段 2 任务](tcp-freeze.md)。
-- 2.3 已完成[压力与现场决策核查](../experiments/tcp-freeze/pressure.md)，`ec51ba02d` 远端已回读。保持原 service。2.2 [分组与组合](../experiments/tcp-freeze/ordinary.md)不推入候选。2.1 [按连接选线程](../experiments/tcp-freeze/consumption.md)保留为复测项。
-- 唯一下一项为 2.4 复测和冻结。尚未达到切换阶段的条件。无已知阻塞，复核 BACS、链路与构建后启动。
+- **最近完成**　基于[阶段 1](../experiments/tcp-partition/STAGE1.md)的 `01b9dda76` 完成 2.1～2.4。冻结 `6551f86fa8306c486fb7a7e55f54dd972c691aeb`，GitHub 原分支已回读。见[配置矩阵、限制与退出条件](../experiments/tcp-freeze/README.md)和[任务记录](tcp-freeze.md)。未更改默认策略。
+- **验收**　[同配置](../experiments/tcp-freeze/build/6551f86fa.id)、[同程序摘要](../experiments/tcp-freeze/build/6551f86fa.sha256)、[每端 355 项通过](../experiments/tcp-freeze/build/6551f86fa.tests)。[正式 40 次](../experiments/tcp-freeze/formal/trials.csv)和[同版分时诊断 10 次](../experiments/tcp-freeze/diagnostic/summary.csv)均通过独立 SHA-256。[三次双机中断后无实验变量恢复](../experiments/tcp-freeze/restart/interruptions.csv)均精确跳过已校验字节并发布。按[命令](../experiments/tcp-freeze/reproduce.md)复算 109 份 CSV 一致。
+- **限制采用**　25 GB 新文件、8 路 V3 明文 TCP、CRC32C、普通 tmpfs，自然大页供应充足。以接收端计，首批 / 独立确认中位 Gbps 为 R1 自动 57.06 / 56.80，service 87.36 / 87.37，R2 自动 24.10 / 23.04，stripe 67.07 / 69.27。冻结 service 和 stripe，各自对自动组 8/8 胜。两者仍有收包压力和重传风险，仅作为条件默认化评估输入。
+- **停止推广**　[收包位置提示](../experiments/tcp-freeze/consumption.md)在 R2 两批为 79.61 / 79.51，对 stripe [7/8 胜](../experiments/tcp-freeze/formal/effects.csv)，但物理丢弃分别增加 1,891 / 105，保留为实验。[普通页分组与组合](../experiments/tcp-freeze/ordinary.md)、[ACK 调序](../experiments/tcp-freeze/pressure.md)均不选用。未证明真实低内存、未调优新装环境、磁盘、TLS 或连续 90 Gbps。
+- **备份边界**　代码、构建标识、脚本与精简结果纳入 Git。归档版本用 `git log -1 -- docs/tasks/cpnetflux-delivery-progress.md` 查询。原始日志、JSON、perf 和构建留在实验机。R2 停在实测提交。下次互传前重新核对两端提交和构建。
+- **唯一下一项**　阶段 2 已满足研究退出条件。等待用户明确指定 **3.1 两端入口盘点**。验收为列清两端开关、触发条件、依赖冲突和大小边界，逐项标明处置与兼容要求。阶段 3 尚未启动。
 
 ## 阶段 1 / 1.4 / 历史交接（已完成）
 
