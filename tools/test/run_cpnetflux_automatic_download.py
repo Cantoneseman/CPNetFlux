@@ -60,6 +60,9 @@ def main():
             report = json.loads(summary.read_text())
             assert report["automatic_tcp_download"] and report["actual_transport"] == "v3"
             assert not report["automatic_tmpfs_handoff_enabled"] and not report["handoff_readv_bytes"]
+            plan = report["tcp_download_plan"]
+            assert plan["selected"] == "compatible" and plan["reason"] == "resume"
+            assert not plan["attempts"] and not plan["packed_ranges"]
             assert report["data_transport"] == "tcp" and report["result"] == "pass"
             times = report["file_timings"]
             for original in source.iterdir():

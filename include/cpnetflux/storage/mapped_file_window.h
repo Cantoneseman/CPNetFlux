@@ -59,7 +59,6 @@ class MappedFileWindow {
                       std::uint64_t rangeEnd, int socket);
     void prepareInline(std::shared_ptr<PageFile> file, std::uint64_t rangeEnd);
     // Applies only to a frame without a prepared large extent.
-    void guardInline(int socket) noexcept { guardSocket_ = socket; }
     void enableBoundedRetry() noexcept { retry_ = true; }
     void enablePressureSampling(int socket) noexcept { pressureSocket_ = socket; }
     void limitFramePopulation(std::shared_ptr<FrameGate> gate) { frameGate_ = std::move(gate); }
@@ -110,7 +109,7 @@ class MappedFileWindow {
     std::uint32_t previousOutOfOrder_ = UINT32_MAX;
     bool bypassed_ = false, baseline_ = false, populateFrame_ = false;
     bool retry_ = false, pressured_ = false, measureOrdinary_ = false;
-    int pressureSocket_ = -1, guardSocket_ = -1;
+    int pressureSocket_ = -1;
     std::uint64_t retryAt_ = 0;
     void accountCollapse(const PageBatch& result);
     void transition(std::uint64_t offset, std::size_t count);

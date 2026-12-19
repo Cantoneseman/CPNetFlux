@@ -53,6 +53,11 @@ def check(name, sizes, tls=False, disk=False, extra=()):
             assert r['control_tls_verified']==r['data_tls_verified']==tls
             assert r['automatic_tcp_download']==(not tls and not extra)
             if name=='disk-sync':assert r['receiver_policy']['commit_sync_policy']=='fsync_file_and_dir'
+            if 'direct_bytes' in plan:
+                if name in ('16','16plus'):
+                    assert plan['direct_bytes']==sum(sizes)
+                    assert plan['reason']==('automatic-handoff' if r['handoff_readv_bytes'] else 'automatic-direct')
+                if tls or extra:assert plan['reason']=='manual-profile'
             if name=='multi':assert not r['handoff_readv_bytes']
             if name=='16plus':assert not r['handoff_readv_bytes']
             if name=='16':assert r['handoff_readv_bytes']==(sum(sizes) if len(list(Path('/sys/devices/system/node').glob('node*')))==2 else 0)

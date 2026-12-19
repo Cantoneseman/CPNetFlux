@@ -41,10 +41,7 @@
 #include "cpnetflux/core/io/file_download_sender.h"
 #include "cpnetflux/core/io/file_transfer_server.h"
 #include "cpnetflux/core/io/persistent_tree_transfer.h"
-#include "cpnetflux/core/io/tcp_download_plan.h"
-#ifdef __linux__
-#include <sys/vfs.h>
-#endif
+#include "cpnetflux/core/io/tapered_ranges.h"
 #include "cpnetflux/core/io/persistent_directory.h"
 #include "cpnetflux/core/tree/tree_scan.h"
 #include "cpnetflux/core/io/detail/diagnostic_output.h"
@@ -1032,19 +1029,7 @@ common::Result<ManagedGrantIdentity> managedGrantIdentity(
                                 info.st_dev, info.st_ino, grant.value().overwrite};
 }
 
-using core::io::TcpDownloadPlan;
-
-bool allowDownloadPlan() {
-    return !std::getenv("CPNETFLUX_EXPERIMENTAL_TCP_TAIL") &&
-           !std::getenv("CPNETFLUX_TCP_RANGES_PER_CHANNEL") &&
-           !std::getenv("CPNETFLUX_SENDER_PACING_BYTES_PER_SECOND") &&
-           !std::getenv("CPNETFLUX_TCP_KERNEL_PACING_BYTES_PER_SECOND") &&
-           !std::getenv("CPNETFLUX_SENDER_PAYLOAD_EXECUTION");
-}
-
 struct DynamicDirectory {
-    TcpDownloadPlan request = TcpDownloadPlan::Compatible;
-    TcpDownloadPlan selected = TcpDownloadPlan::Compatible;
     std::shared_ptr<DirectoryLifetime> lifetime = std::make_shared<DirectoryLifetime>();
     ~DynamicDirectory() {
         transactions.reset();
@@ -1131,7 +1116,7 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
     checksum::ChecksumAlgorithm checksumAlgorithm,
     const ControlServerOptions& policyOptions, std::uint32_t compressionCodecs,
     const std::optional<ManagedGrantIdentity>& managedGrant, std::uint32_t dataBytes,
-    bool directoryMetadata, bool resume, TcpDownloadPlan plan) {
+    bool directoryMetadata, bool resume) {
     std::lock_guard lock(directoryRegistryMutex);
     for (auto i = directoryRegistry.begin(); i != directoryRegistry.end();)
         if (i->second.lifetime->released.load(std::memory_order_acquire))
@@ -1142,7 +1127,7 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
         auto existing = found->second.directory;
         if (found->second.managedGrant != managedGrant)
             return common::Status::invalidArgument("V3 site authorization changed");
-        if (existing->request != plan || existing->destination != destination || existing->upload != upload ||
+        if (existing->destination != destination || existing->upload != upload ||
             existing->compressionCodecs != compressionCodecs ||
             existing->channels != channels || existing->window != window ||
             (managedGrant && (existing->dataBytes != dataBytes || existing->directoryMetadata != directoryMetadata)) ||
@@ -1160,7 +1145,6 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
     auto created = std::make_shared<DynamicDirectory>();
     created->transactions=core::io::makePersistentTransferContext(
         persistentPolicy(policyOptions,false,compressionCodecs));
-    created->request = plan;
     created->destination = destination; created->upload = upload;
     created->dataBytes = dataBytes;
     created->directoryMetadata = directoryMetadata;
@@ -1192,22 +1176,6 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
                 return common::Status::invalidArgument("CPNETFLUX_TCP_RANGES_PER_CHANNEL must be 2..16");
         }
         const char* tail = std::getenv("CPNETFLUX_EXPERIMENTAL_TCP_TAIL");
-#ifdef __linux__
-        struct statfs source{};
-        if (plan != TcpDownloadPlan::Compatible && allowDownloadPlan() && !managedGrant &&
-            files.size() == 1 && channels == 8 && window == 2 && !resume && !compressionCodecs &&
-            policyOptions.tls.mode == core::io::TlsMode::Off &&
-            policyOptions.dataTransport == core::io::DataTransport::Tcp &&
-            policyOptions.dataTlsMode == core::io::DataTlsMode::Off &&
-            checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
-            dataBytes == 262144 && chunkSize == (1U << 20) &&
-            core::io::supportedDownloadSize(files.front().totalSize) &&
-            ::statfs((std::filesystem::path(destination) / files.front().relativePath).c_str(), &source) == 0 &&
-            source.f_type == 0x01021994) {
-            created->selected = plan;
-            tail = "service";
-        }
-#endif
         const bool forecast = tail && std::string_view(tail) == "forecast";
         const bool delivery = tail && std::string_view(tail) == "delivery";
         const bool serviceAware = delivery || forecast || (tail && std::string_view(tail) == "service");
@@ -1273,8 +1241,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     std::uint32_t channelCount, std::uint32_t requestedTotalFiles, const std::string& batchId = {},
     bool resume = false, std::uint32_t dataBytes = 65532, bool directoryMetadata = false,
     std::uint32_t compressionCodecs = 0, const std::string& managedBatchPrefix = {},
-    const std::optional<ManagedGrantIdentity>& managedGrant = std::nullopt,
-    TcpDownloadPlan plan = TcpDownloadPlan::Compatible) {
+    const std::optional<ManagedGrantIdentity>& managedGrant = std::nullopt) {
     namespace fs = std::filesystem;
     if (channelCount == 0 || channelCount > core::io::kPersistentTreeMaxChannels ||
         channelIndex >= channelCount)
@@ -1317,7 +1284,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
             : managedBatchPrefix + batchId;
         auto group = acquireDynamicDirectory(guard.key, destination.string(),
             upload, channelCount, pendingWindow, requestedTotalFiles, channelIndex, options.chunkSize,
-            options.checksumAlgorithm, options, compressionCodecs, managedGrant, dataBytes, directoryMetadata, resume, plan);
+            options.checksumAlgorithm, options, compressionCodecs, managedGrant, dataBytes, directoryMetadata, resume);
         if (!group.isOk()) return sendLine(control, formatReply(550, group.status().message()));
         guard.directory = group.value();
         guard.attached = true;
@@ -1354,8 +1321,6 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
         readyMessage += " total_files=" + std::to_string(totalFiles) +
             " channel_files=" + std::to_string(expectedChannelFiles);
     }
-    if (guard.directory && plan != TcpDownloadPlan::Compatible)
-        readyMessage += " tcp_plan=" + std::string(core::io::planName(guard.directory->selected));
     auto status = sendLine(control, formatReply(150, readyMessage));
     if (!status.isOk()) return status;
     common::Result<core::io::FramedDataSocket> acceptedData =
@@ -1570,7 +1535,6 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
     std::uint32_t persistentWindow = 1;
     std::uint32_t persistentChannels = 1;
     bool persistentDynamic = false;
-    bool planOffered = false;
     bool persistentResume = false;
     std::uint32_t persistentCodecs = 0;
     bool persistentDirectories = false;
@@ -1793,17 +1757,12 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                     persistentDataBytes = requestedDataBytes;
                     sessionDataTransport = requestedDataTransport;
                 }
-                planOffered = persistentNegotiated && !siteManaged && requestedDynamic &&
-                    requestedChannels == 8 && requestedWindow == 2 && requestedDataBytes == 262144 &&
-                    requestedDataTls == core::io::DataTlsMode::Off && options.tls.mode == core::io::TlsMode::Off &&
-                    !requestedCodecs && !requestedResume && !linkSetRequested && allowDownloadPlan();
                 const std::string accepted = "CPNetFlux V3 file-transactions/1 window=" +
                     std::to_string(requestedWindow) + " channels=" + std::to_string(requestedChannels) +
                     " checksum=" + checksum::checksumAlgorithmName(checksumAlgorithm) +
                     " resume=" + std::string(requestedResume ? "1" : "0") +
                     " data_tls=" + core::io::dataTlsModeName(requestedDataTls) +
                     " data_transport=" + core::io::dataTransportName(requestedDataTransport) +
-                    (planOffered ? " tcp_plan=1" : "") +
                     (requestedDirectories ? " directories=1" : "") +
                     (requestedSiteBinding ? " site_bind=1" : "") +
                     (hasDataBytes ? " data_bytes=262144 max_data_bytes=262144" : "") +
@@ -1823,25 +1782,11 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             const bool upload = line.value().starts_with("XDIR PUT ") ||
                 line.value().starts_with("XDIRP PUT ") || line.value().starts_with("XDIRD PUT ");
             std::string requested, batchId;
-            auto plan = TcpDownloadPlan::Compatible;
             std::uint32_t channelIndex = 0, channelCount = 1;
             std::uint32_t totalFiles = core::io::kUnknownPersistentFileCount;
             if (multi || dynamic) {
                 std::istringstream request(line.value().substr(10));
-                // Extend only the GET batch token. Keep all path and authorization
-                // parsing unchanged, and retain the original 32-digit registry key.
-                if (dynamic) request >> batchId;
-                if (dynamic && !upload && planOffered && batchId.size() == 35) {
-                    if (batchId.ends_with(core::io::batchSuffix(TcpDownloadPlan::Inline))) {
-                        batchId.resize(32);
-                        plan = TcpDownloadPlan::Inline;
-                    } else if (batchId.ends_with(":d1")) {
-                        // Early trial clients may still ask. Never enable striped
-                        // preparation or acknowledge an unapproved plan.
-                        batchId.resize(32);
-                    }
-                }
-                if (dynamic && (batchId.size() != 32 ||
+                if (dynamic && (!(request >> batchId) || batchId.size() != 32 ||
                     batchId.find_first_not_of("0123456789abcdef") != std::string::npos)) {
                     (void)sendLine(&control, formatReply(504, "Malformed dynamic batch identity"));
                     continue;
@@ -1898,7 +1843,7 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
             auto status = runPersistentDirectory(&control, &session, &passive, transferOptions,
                 upload, requested, persistentWindow, channelIndex, channelCount, totalFiles, batchId,
                 persistentResume, persistentDataBytes, persistentDirectories, persistentCodecs,
-                managedPrefix, managedGrant, plan);
+                managedPrefix, managedGrant);
             if (!status.isOk()) return;
             continue;
         }

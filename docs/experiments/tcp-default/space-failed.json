@@ -1,0 +1,29 @@
+{
+  "report": {
+    "result": "fail",
+    "bytes_total": 25000000000,
+    "bytes_transferred": 20889206784,
+    "failed_files": 1,
+    "completed_files": 0,
+    "tcp_download_plan": {
+      "selected": "compatible",
+      "reason": "memory-headroom",
+      "fallback": "",
+      "ranges": 8,
+      "packed_ranges": 0,
+      "attempts": 0,
+      "collapsed_bytes": 0,
+      "failures": 0,
+      "collapse_errno": 0,
+      "frame_bytes": 0,
+      "frame_failures": 0,
+      "noncollapsed_bytes": 20889206784,
+      "ahead_batches": 0
+    }
+  },
+  "error": "write tree manifest temp failed: Disk quota exceeded",
+  "start_space": 27499999232,
+  "end_space": 6608715776,
+  "evidence_sha256": "96c638d486aaa2874474e57fc7c8882257840120c62ab4f7311ad6f672e0f134",
+  "tag": "rx-bare-default-space-2"
+}

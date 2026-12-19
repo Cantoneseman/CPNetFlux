@@ -185,15 +185,7 @@ class OrdinaryProbe {
 // receiver uses the last complete sample without waiting for an ioctl.
 class ReceivePressure {
  public:
-    enum : unsigned { Scarce = 1, Loss = 2, Known = 4, Excess = 8, Physical = 16, Monitored = 32 };
-    // Deltas are for the interface, not attributed to an individual socket.
-    static unsigned classify(std::uint64_t initial, std::uint64_t current,
-                             std::uint64_t initialDrops, std::uint64_t drops) {
-        if (current < initial || drops < initialDrops) return 0;
-        if (drops > initialDrops) return Monitored | Physical;
-        if (current - initial >= 4096) return Monitored | Excess;
-        return Monitored;
-    }
+    enum : unsigned { Scarce = 1, Loss = 2, Known = 4 };
     unsigned poll(int socket) noexcept;
  private:
     void discover(int socket);
@@ -202,8 +194,7 @@ class ReceivePressure {
     std::chrono::steady_clock::time_point next_{};
     std::atomic<unsigned> last_{0};
     bool tried_ = false, haveCount_ = false;
-    unsigned index_ = 0, count_ = 0, discards_ = UINT32_MAX;
-    std::uint64_t initial_ = 0, initialDrops_ = 0;
+    unsigned index_ = 0, count_ = 0;
     std::uint64_t previous_ = 0;
     char device_[64]{};
     std::vector<std::uint64_t> values_;
@@ -248,29 +239,6 @@ class PlacementBudget {
     std::array<std::uint64_t,2> hints_{};
 };
 
-// File-wide, monotonic guard. A single delayed job is not evidence of
-// sustained regression. At most eight jobs may already be in flight.
-class PreparationGuard {
- public:
-    bool record(double elapsed) {
-        std::lock_guard lock(mutex_);
-        if (stopped_) return true;
-        total_ += elapsed;
-        if (++samples_ == 128) {
-            slow_ = total_ > 128 * .003 ? slow_ + 1 : 0;
-            total_ = 0;
-            samples_ = 0;
-            stopped_ = slow_ >= 2;
-        }
-        return stopped_;
-    }
- private:
-    std::mutex mutex_;
-    double total_ = 0;
-    unsigned samples_ = 0, slow_ = 0;
-    bool stopped_ = false;
-};
-
 class PageFile {
     friend class PageWorkers;
  public:
@@ -289,24 +257,6 @@ class PageFile {
         if (!largeFolio() && control_.limit() == 8 && !ordinaryProbe_)
             ordinaryProbe_ = std::make_unique<OrdinaryProbe>();
     }
-    void guardPreparation(int socket) {
-        guard_ = std::make_unique<PreparationGuard>();
-        enablePressure();
-        checkNetwork(socket);
-    }
-    void checkNetwork(int socket) noexcept {
-        if (!guard_ || bypass()) return;
-        const auto flags = pressure(socket);
-        const char* reason = !(flags & ReceivePressure::Monitored) ? "rx-counters-unavailable" :
-            flags & ReceivePressure::Physical ? "rx-physical-drop" :
-            flags & ReceivePressure::Excess ? "rx-buffer-pressure" : nullptr;
-        if (reason) {
-            networkStop_.store(reason);
-            bypass_.store(true, std::memory_order_release);
-        }
-    }
-    const char* networkStop() const noexcept { return networkStop_.load(); }
-    bool tooSlow() const noexcept { return tooSlow_.load(); }
     bool largeFolio() const noexcept { return collapse_ != nullptr; }
     bool trial() const noexcept { return trial_; }
     bool rangeScopedGuard() const noexcept { return rangeScopedGuard_; }
@@ -320,9 +270,6 @@ class PageFile {
     PageBatch populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset,
                            bool allowRetry = false, bool pressured = false, int consumer = -1);
  private:
-    std::unique_ptr<PreparationGuard> guard_;
-    std::atomic<bool> tooSlow_{false};
-    std::atomic<const char*> networkStop_{nullptr};
     std::unique_ptr<PlacementBudget> budget_;
     std::unique_ptr<ReceivePressure> hostPressure_;
     std::unique_ptr<OrdinaryProbe> ordinaryProbe_;

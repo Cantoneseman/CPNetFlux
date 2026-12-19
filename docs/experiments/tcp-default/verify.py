@@ -51,7 +51,12 @@ def verify(root, path, version, table):
     assert bool(r.get('file_timings'))==diag and not c['profile']
     assert r['persistent_lane_range_completed']==[plan['ranges']]
     explicit = mode not in ('compat','auto')
-    fast = plan['selected']!='compatible'
+    fast = plan['selected'] in ('service-inline','taper-overlap6')
+    if 'direct_bytes' in plan:
+        assert plan['direct_bytes']==SIZE
+        assert plan['selected']==('explicit' if explicit else 'compatible')
+        assert plan['packed_ranges']==(32 if explicit else 0)
+        if mode=='auto':assert plan['reason']=='automatic-direct'
     if fast:
         assert mode=='auto' and plan['selected']==('service-inline' if dst=='1' else 'taper-overlap6')
         assert plan['ranges']==plan['packed_ranges']==32
