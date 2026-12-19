@@ -1,5 +1,7 @@
 # 阶段 3.6　TCP 条件默认和双向复测
 
+> **历史批次**　当前阶段 3 以 [3.6 收口记录](../tcp-adaptive/finish/README.md)和 `d15c3550c` 为准。下文的旧验收状态与交付决定保留供复核。
+
 **状态　保留高性能自动路径，稳定性未验收。阶段 4 暂缓。** 实测代码 `7da27871cfefafe3de94418de502fb57811a05e5`。R1 复测达到同批稳定 performance 的 100.91%，一次物理丢弃导致波动超标。R2 两批的 performance 共 8 次均因物理丢弃停止准备，不能用它证明 95% 目标。每个方向 auto 相对 compatible 均为 8/8 胜。该结论只适用于下述工作负载和现场配置。
 
 [验收条件与逐轮任务](../../tasks/tcp-adaptive.md) · [设计决定](../../DECISIONS/tcp-adaptive-default.md) · [构建身份](build/7da27871c.id) · [二进制](build/7da27871c.sha256) · [两端定向 CTest](build/7da27871c.tests)

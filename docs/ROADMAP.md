@@ -1,6 +1,6 @@
 # CPNetFlux 性能路线图
 
-当前优先[阶段 3.6 高性能默认策略](DECISIONS/tcp-adaptive-default.md)，按接收方向调节建页、复测与确认。阶段 4 暂缓。以下保留历史。
+[阶段 3.6 条件默认](DECISIONS/tcp-adaptive-default.md)已在指定环境完成[双向正式和独立复测](experiments/tcp-adaptive/finish/README.md)。冻结 `d15c3550c`。保留三档，默认 auto。用户启动后方可进入 4.1，尚未打包或验证全新安装。以下保留历史。
 
 [25 GB 持续接收与 TCP 读取成本](tasks/tcp-cost.md) 沿用普通 Linux TCP。优先分解接收 CPU、普通页回退和逐连接压力。先筛选同租约下一帧头合读，再决定是否扩大帧或调整调度。原生 RDMA 维持现状。
 

@@ -1,0 +1,3 @@
+tag,version,group,network,start_end_match,clean
+bare-default-h36r1,f2746ea49,"gb25:4:compat,performance,auto",d6d23de03690cb215031a344aa5de333824c494839ad72382ee08ce099251383,True,True
+bare-default-h36r2,f2746ea49,"gb25:4:compat,performance,auto",d6d23de03690cb215031a344aa5de333824c494839ad72382ee08ce099251383,True,True

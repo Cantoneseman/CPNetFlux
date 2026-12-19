@@ -1,0 +1,3 @@
+tag,dst,old,explicit,new,wins,median_gain_pct,cv,cpu_vs_old_pct,cpu_vs_candidate_pct,candidate_pct,oob_mean,re_pct,phy,speed_ok,cpu_ok,net_ok,tracking_95,n,paired,stable_reference,active,reference_health,batch_ok
+bare-default-h36r1,1,57.68200761946093,86.07962507489029,85.88378535699471,4,48.89181029132379,16.505208358052467,56.325046161742065,98.75379566463445,99.77249004311392,7815.75,0.045116772,33,False,True,False,True,4,True,True,False,True,False
+bare-default-h36r2,2,23.689847838774206,57.40989758311847,60.18779713354587,4,154.0657818621945,19.805218800051044,49.583890193383944,94.40805868497931,104.8387119074817,1004.5,0.006260624,170,False,True,False,True,4,True,False,False,False,False

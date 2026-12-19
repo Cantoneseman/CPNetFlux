@@ -1,0 +1,16 @@
+207/368 Test #570: TreeTransferOptionsTest.DownloadPlanPreservesOldAutomaticProfile Passed    0.00 sec
+208/368 Test #571: TreeTransferOptionsTest.DownloadPlanRejectsShortageAndWrongLeases Passed    0.00 sec
+209/368 Test #572: TmpfsPagePipeline.DownloadPressureAdaptsOncePerFreshInterval Passed    0.00 sec
+210/368 Test #573: TmpfsPagePipeline.DownloadGuardOwnsLookaheadAndPhysicalStop Passed    0.00 sec
+211/368 Test #574: TmpfsPagePipeline.DownloadGuardCostsAndCounterReset Passed    0.01 sec
+212/368 Test #575: TmpfsPagePipeline.AdaptiveLeadStaysInsideCurrentExtent Passed    0.00 sec
+213/368 Test #576: TmpfsPagePipeline.DownloadSeparatesLeadFromWorkerRecovery Passed    0.00 sec
+214/368 Test #577: TmpfsPagePipeline.DownloadLastWorkerNeedsConsecutiveQuietSamples Passed    0.00 sec
+215/368 Test #578: TmpfsPagePipeline.DownloadSingleNodeStartsBelowReference Passed    0.00 sec
+216/368 Test #579: TmpfsPagePipeline.DownloadQueuedConsumerRecoversThroughSmallInterfaceDeltas Passed    0.01 sec
+224/368 Test #587: TmpfsPagePipeline.CollapseErrorStopsSpeculationAndPreservesDirectReceive Passed    0.00 sec
+239/368 Test #602: TmpfsPagePipeline.MeasuredFallbackPreservesTheFrameTailAndLeaseAfterRejection Passed    0.01 sec
+250/368 Test #613: TmpfsPagePipeline.DelayedFolioRetiresBeforeUnmapAndNeverPreparesPartialTail Passed    0.01 sec
+335/368 Test #787: FramedDataSocketTest.FrameWriteBackpressureOnlyTouchesEligibleSender Passed    0.00 sec
+336/368 Test #788: FramedDataSocketTest.NegotiatedBufferedPayloadPreservesPrefixAndShortWrites Passed    0.00 sec
+354/368 Test #857: cpnetflux_automatic_download_smoke Passed   14.95 sec
