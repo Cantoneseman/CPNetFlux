@@ -179,15 +179,15 @@ common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast, bool deli
     std::lock_guard lock(mutex_);
     if (!status_.isOk()) return status_;
     if (leasesIssued_ || scheduler_ || staticChannelAffinity_ || rangeAffinity_ ||
-        workers_.size() != 8 || size_ != 32 || files_.size() != size_ || !service_.empty())
+        workers_.size() < 4 || workers_.size() > 8 || size_ != 4 * workers_.size() || files_.size() != size_ || !service_.empty())
         return mismatch();
     // The constructor already checked partition identity and coverage.
     for (std::size_t i = 0; i < size_; ++i) {
         const auto& f = ring_[i]->item.file;
         if (f.attempt || f.rangeCount != size_ || f.rangeId != i + 1 ||
-            !eligibleTaperSize(f.totalSize) ||
-            f.rangeOffset != taperedBoundary(f.totalSize, i) ||
-            f.rangeLength != taperedBoundary(f.totalSize, i+1) - f.rangeOffset)
+            taperedRangeCount(f.totalSize, workers_.size()) != size_ ||
+            f.rangeOffset != taperedBoundary(f.totalSize, i, workers_.size()) ||
+            f.rangeLength != taperedBoundary(f.totalSize, i+1, workers_.size()) - f.rangeOffset)
             return mismatch();
     }
     service_.resize(workers_.size());
@@ -542,8 +542,8 @@ common::Result<std::optional<WorkLease>> DynamicFileQueue::claim(const WorkerCon
                 if (!found && !fallback) return std::optional<WorkLease>{};
             }
             if (!service_.empty() && !scheduler_ && !workEverRequeued_ &&
-                ring_[head_] && ring_[head_]->item.file.rangeId > 8 &&
-                ring_[head_]->item.file.rangeId <= 16 &&
+                ring_[head_] && ring_[head_]->item.file.rangeId > workers_.size() &&
+                ring_[head_]->item.file.rangeId <= 2 * workers_.size() &&
                 slowForTail(owner.workerId)) {
                 // Take the first shorter ready range, never the final range
                 // early. Unissued medium work stays ahead of the small tail.
@@ -552,7 +552,7 @@ common::Result<std::optional<WorkLease>> DynamicFileQueue::claim(const WorkerCon
                     const auto slot = (head_ + i) % ring_.size();
                     // At decimal object sizes adjacent medium ranges can differ
                     // by one alignment unit. Delivery only takes a true tail.
-                    if (delivery_ && ring_[slot] && ring_[slot]->item.file.rangeId<=16) continue;
+                    if (delivery_ && ring_[slot] && ring_[slot]->item.file.rangeId <= 2 * workers_.size()) continue;
                     if (ring_[slot] && ring_[slot]->item.file.rangeLength < length) {
                         if (std::getenv("CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE"))
                             std::fprintf(stderr, "CPNETFLUX_TAIL lane=%u head=%llu selected=%llu\n",
@@ -566,8 +566,8 @@ common::Result<std::optional<WorkLease>> DynamicFileQueue::claim(const WorkerCon
             }
             if (!ring_[selected]) return common::Status::runtimeError("dynamic ready ring is inconsistent");
             if (traceDecisions_ && !service_.empty() && !workEverRequeued_ &&
-                ring_[head_] && ring_[head_]->item.file.rangeId > 8 &&
-                ring_[head_]->item.file.rangeId <= 16) {
+                ring_[head_] && ring_[head_]->item.file.rangeId > workers_.size() &&
+                ring_[head_]->item.file.rangeId <= 2 * workers_.size()) {
                 // Snapshot before removing any work. A receiver-side replay
                 // cannot know which results were visible to this sender.
                 const auto& me = service_[owner.workerId];
@@ -810,7 +810,7 @@ common::Status DynamicFileQueue::commit(const WorkLease& lease, WorkClock::time_
     // Short ranges have disproportionate fixed costs. Only refresh a
     // forecast with a completed long or medium service sample.
     if (!service_.empty() && !current.file.attempt &&
-        current.file.rangeId <= (forecast_ ? 16U : 8U)) {
+        current.file.rangeId <= (forecast_ ? 2U : 1U) * workers_.size()) {
         auto& s = service_[current.owner.workerId];
         if (s.lease == current.leaseId && now > s.started && current.file.rangeLength)
             s.secondsPerByte = std::chrono::duration<double>(now - s.started).count() /

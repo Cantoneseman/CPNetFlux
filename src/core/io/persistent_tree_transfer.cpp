@@ -6,6 +6,10 @@
 #include "cpnetflux/core/io/payload_pipeline.h"
 #include "cpnetflux/core/io/compression_controller.h"
 #include <cstdlib>
+#include <bit>
+#include <climits>
+#include <fstream>
+#include <sstream>
 #include <optional>
 #include <ctime>
 #include <charconv>
@@ -748,6 +752,7 @@ class FileTransaction {
             const bool packed = trial && std::string_view(trial) == "1" && automaticCache &&
                 !resume && id.totalSize >= (8ULL << 30) && id.totalSize <= (32ULL << 30);
             std::get<session::DownloadSession>(session_).enableRecordEncodingCache(packed);
+            encodingCache_ = true;
             packedRecords_ = packed;
         }
         ScopedManifestObservation observing(session_, observation, wholeObservation());
@@ -1031,6 +1036,51 @@ class FileTransaction {
         }
         return true;
     }
+    std::uint64_t freeTargetBytes() const {
+#ifdef __linux__
+        struct statfs fs{};
+        if (::fstatfs(file_.fd(), &fs) == 0 && fs.f_type == 0x01021994 && fs.f_bsize > 0)
+            return fs.f_bavail > UINT64_MAX / fs.f_bsize ? UINT64_MAX : fs.f_bavail * fs.f_bsize;
+#endif
+        return 0;
+    }
+    DownloadChoice assessPages(unsigned lanes) const {
+#ifdef __linux__
+        const auto mask = storage::PagePreference::allowedNodes();
+        const unsigned nodes = std::popcount(mask);
+        if (!nodes || nodes > 2 || ::sysconf(_SC_PAGESIZE) != 4096)
+            return {TcpDownloadPlan::Compatible, "topology"};
+        std::uint64_t available = 0;
+        std::ifstream mem("/proc/meminfo"), buddy("/proc/buddyinfo");
+        std::string line;
+        while (std::getline(mem, line)) {
+            if (line.starts_with("MemAvailable:")) {
+                std::istringstream(line.substr(13)) >> available;
+                break;
+            }
+        }
+        // Require headroom on each allowed node. Missing evidence means no hint.
+        unsigned long seen = 0;
+        std::uint64_t minimum = UINT64_MAX;
+        while (std::getline(buddy, line)) {
+            std::istringstream row(line);
+            unsigned node;
+            std::string word;
+            if (!(row >> word >> node >> word >> word >> word) || word != "Normal" ||
+                node >= sizeof(mask) * CHAR_BIT || !(mask & (1UL << node))) continue;
+            std::uint64_t units = 0, blocks;
+            for (unsigned i = 0; i < 32 && row >> blocks; ++i)
+                if (i >= 9) units += blocks << (i - 9);
+            minimum = std::min(minimum, units);
+            seen |= 1UL << node;
+        }
+        return chooseDownload(nodes, freeTargetBytes(), available * 1024,
+                              seen == mask ? minimum * nodes : 0, identity_.totalSize, lanes);
+#else
+        return {};
+#endif
+    }
+    bool cachedRecords() const { return encodingCache_ || packedRecords_; }
     bool packedRecords() const { return packedRecords_; }
     void packDownloadRecords() {
         packedRecords_ = true;
@@ -1044,11 +1094,9 @@ class FileTransaction {
 #ifdef __linux__
         // Decide against the already opened transaction fd, never a path supplied
         // by the peer. A skipped/published transaction has no writable target.
-        constexpr long tmpfsMagic = 0x01021994;
-        struct statfs type{};
         return active_ && !skipped_ && permitsParallelRangeWrites() &&
             identity_.totalSize >= (64ULL << 20) && !policy_.authorizePublication &&
-            ::fstatfs(file_.fd(), &type) == 0 && type.f_type == tmpfsMagic;
+            freeTargetBytes() >= identity_.totalSize;
 #else
         return false;
 #endif
@@ -1174,6 +1222,7 @@ class FileTransaction {
     Clock::time_point oldestRangeChunk_{};
     std::uint64_t recorded_ = 0;
     std::uint64_t chunkBytes_ = 0;
+    bool encodingCache_ = false;
     bool packedRecords_ = false;
     bool active_ = false, published_ = false, skipped_ = false, download_ = false;
 };
@@ -1221,7 +1270,7 @@ class RangeFileCoordinator {
         std::uint64_t removedCorruptChunks = 0;
         bool statsReported = false;
         bool tmpfsDirect = false;
-        bool packed = false;
+        bool automaticPages = false;
         const char* preparationFallback = nullptr;
         std::shared_ptr<storage::PageFile> pageFile;
         std::shared_ptr<storage::PageFile> ordinary;
@@ -1263,10 +1312,11 @@ class RangeFileCoordinator {
         bool inlinePages = false, trialPages = false;
         const auto planHint = context.policy.downloadPlan;
         const bool planned = planHint != TcpDownloadPlan::Compatible && download &&
-            context.policy.autoTmpfsHandoff && context.policy.automaticTcpDownload &&
+            planHint != TcpDownloadPlan::Scheduled && context.policy.automaticTcpDownload &&
             !resume && plainTcpSocket >= 0 && !directSetting && id.chunkSize == (1U << 20) &&
             id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
-            matchesDownloadLease(id.totalSize, id.rangeId, id.rangeCount, id.rangeOffset, id.rangeLength);
+            matchesDownloadLease(id.totalSize, id.rangeId, id.rangeCount, id.rangeOffset, id.rangeLength,
+                                 context.policy.downloadChannels);
         const bool striped = planned && planHint == TcpDownloadPlan::Striped;
         const auto* folio = std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO");
         if (folio) {
@@ -1359,7 +1409,7 @@ class RangeFileCoordinator {
                 if (!status.isOk()) return status;
                 entry->parallelDirectWrites = entry->transaction->permitsParallelRangeWrites() &&
                     (!directSetting || std::string_view(directSetting) != "serial");
-                entry->tmpfsDirect = download && context.policy.automaticTcpDownload &&
+                entry->tmpfsDirect = download && plainTcpSocket >= 0 && context.policy.automaticTcpDownload &&
                     entry->parallelDirectWrites && !directSetting &&
                     id.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
                     entry->transaction->canReceiveTmpfsDirect();
@@ -1374,14 +1424,19 @@ class RangeFileCoordinator {
                                          *pageLimit != 0 || !prefer || inlinePages || trialPages))
                     return Status::invalidArgument(
                         "range-scoped page guard requires adaptive tmpfs page preparation");
-                if (planned && entry->tmpfsDirect && entry->checkpointBatch == 256) {
-                    // Still under the file-creation lock, before any lease writes.
-                    // Existing packed encoding only caches revalidated records.
-                    entry->transaction->packDownloadRecords();
-                    entry->packed = true;
-                    inlinePages = true;
-                    pageLimit = striped ? 6 : storage::PageWorkers::kMaximum;
-                } else if (planHint != TcpDownloadPlan::Compatible) {
+                if (planned && entry->tmpfsDirect) {
+                    if (entry->checkpointBatch > 1) entry->transaction->packDownloadRecords();
+                    const auto choice = entry->transaction->assessPages(context.policy.downloadChannels);
+                    if (choice.plan == planHint) {
+                        entry->automaticPages = true;
+                        inlinePages = true;
+                        pageLimit = std::min(context.policy.downloadChannels,
+                            striped ? 6U : storage::PageWorkers::kMaximum);
+                    } else {
+                        entry->preparationFallback = choice.plan == TcpDownloadPlan::Compatible
+                            ? choice.reason : "topology-changed";
+                    }
+                } else if (planHint != TcpDownloadPlan::Compatible && planHint != TcpDownloadPlan::Scheduled) {
                     entry->preparationFallback = "descriptor-or-lease";
                 }
                 if (entry->tmpfsDirect && pageLimit) {
@@ -1500,11 +1555,11 @@ class RangeFileCoordinator {
             const auto* requested = std::getenv("CPNETFLUX_MAPPED_WRITE_PROFILE");
             const bool profile = observation && requested && std::string_view(requested) == "1";
             slot.mapped = entry->transaction->mappedWindow(profile, diagnoseWindows);
-            const bool automaticPages = planned && entry->packed && entry->pageFile;
+            const bool automaticPages = planned && entry->automaticPages && entry->pageFile;
             if (entry->tmpfsDirect && !resume && plainTcpSocket >= 0 &&
                 (automaticPages || std::getenv("CPNETFLUX_EXPERIMENTAL_TMPFS_FRAME")))
                 slot.mapped->enableFramePopulation();
-            if (entry->pageFile && (!entry->packed || planned) &&
+            if (entry->pageFile && (!entry->automaticPages || planned) &&
                 !resume && plainTcpSocket >= 0 && id.chunkSize == (1U << 20) &&
                 id.rangeOffset % id.chunkSize == 0) {
                 const auto end = id.rangeOffset + id.rangeLength;
@@ -1916,15 +1971,16 @@ common::Result<std::vector<PersistentFileIdentity>> expandPersistentFileRanges(
         // Freeze a complete, aligned partition before issuing any lease.
         // Faster lanes claim the smaller remaining units from the normal
         // shared V3 queue. Never split or change an outstanding lease.
-        if (taperedTail && files.size() == 1 && channelCount == 8 && rangesPerChannel == 2 &&
-            eligibleTaperSize(file.totalSize) && file.chunkSize == (1U << 20)) {
+        if (taperedTail && files.size() == 1 && rangesPerChannel == 2 &&
+            eligibleTaperSize(file.totalSize, channelCount) && file.chunkSize == (1U << 20)) {
             std::uint64_t offset = 0;
-            for (unsigned j = 0; j < 32; ++j) {
+            const auto count = taperedRangeCount(file.totalSize, channelCount);
+            for (unsigned j = 0; j < count; ++j) {
                 auto ranged = file;
                 ranged.rangeId = j + 1;
                 ranged.rangeOffset = offset;
-                ranged.rangeLength = taperedBoundary(file.totalSize, j + 1) - offset;
-                ranged.rangeCount = 32;
+                ranged.rangeLength = taperedBoundary(file.totalSize, j + 1, channelCount) - offset;
+                ranged.rangeCount = count;
                 offset += ranged.rangeLength;
                 expanded.push_back(std::move(ranged));
             }
@@ -2513,8 +2569,8 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
         const char* traceService = dispatch ? std::getenv("CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE") : nullptr;
         const bool snapshot = traceService && std::string_view(traceService) == "snapshot";
         const bool measureDelivery=dispatch && (std::string_view(dispatch)=="delivery" ||
-            (snapshot && std::string_view(dispatch)=="service")) && id.rangeCount==32 &&
-            ready && lease && id.rangeId && id.rangeId<=8 && !id.attempt &&
+            (snapshot && std::string_view(dispatch)=="service")) && id.rangeCount==4 * channelCount &&
+            ready && lease && id.rangeId && id.rangeId<=channelCount && !id.attempt &&
             socket->transport()==DataTransport::Tcp && !socket->tlsEnabled();
         DeliveryInterval delivery;
         if (measureDelivery) delivery.start=Clock::now();
@@ -3396,7 +3452,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     auto& choice = context->automaticHandoff;
                     if (choice.select(channelCount, id.totalSize, storage::PagePreference::chooseNode,
                                       [](unsigned n) { return std::make_shared<receive_locality::HandoffPool>(n); },
-                                      (large && frameHint) || (rangeEntry->packed && rangeEntry->pageFile &&
+                                      (large && frameHint) || (rangeEntry->automaticPages && rangeEntry->pageFile &&
                                           context->policy.downloadPlan == TcpDownloadPlan::Striped))) {
                         context->handoffs = choice.pool;
                         timing.tmpfsMode = TmpfsMode::HandoffReadv;
@@ -4281,6 +4337,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             if (download) {
                 auto& seen = stats->planStats;
                 ++seen.leases;
+                seen.cached += rangeEntry->transaction->cachedRecords();
                 seen.packed += rangeEntry->transaction->packedRecords();
                 seen.direct += timing.mappedWrite.directReceivedBytes;
                 const auto& pages = timing.mappedWrite.pages;
@@ -4291,7 +4348,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                 seen.frameFailures += pages.frameFailures;
                 seen.ahead += pages.aheadBatches;
                 if (!seen.error) seen.error = pages.collapseError;
-                if (rangeEntry->pageFile && rangeEntry->packed)
+                if (rangeEntry->pageFile && rangeEntry->automaticPages)
                     seen.feedback = rangeEntry->pageFile->feedback();
                 if (rangeEntry->preparationFallback) seen.fallback = rangeEntry->preparationFallback;
                 else if (seen.error) seen.fallback = "collapse-failed";

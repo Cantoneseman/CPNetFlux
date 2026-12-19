@@ -38,6 +38,7 @@ struct PersistentTransferPolicy {
     std::uint64_t rangeWriteBatchBytes = 0;
     bool automaticTcpDownload = false;
     bool performanceDownload = false;
+    unsigned downloadChannels = 0;
     TcpDownloadPlan downloadPlan = TcpDownloadPlan::Compatible;
     bool autoTmpfsHandoff = false; // Known single-file CLI transfer, no override.
     std::uint64_t receiveHandoffIntervalBytes = 4ULL << 20;
@@ -221,7 +222,7 @@ struct PersistentFileTiming {
 void appendPersistentFileTimings(std::ostream& out, const std::vector<PersistentFileTiming>& files);
 void appendRangeObservationContract(std::ostream& out);
 struct DownloadPlanStats {
-    std::uint64_t leases = 0, packed = 0, attempts = 0, collapsed = 0, failures = 0;
+    std::uint64_t leases = 0, cached = 0, packed = 0, attempts = 0, collapsed = 0, failures = 0;
     std::uint64_t frames = 0, frameFailures = 0, ahead = 0;
     std::uint64_t direct = 0;
     storage::PreparationFeedback feedback{};
@@ -232,6 +233,7 @@ struct DownloadPlanStats {
         if (lane.feedback.samples > feedback.samples) feedback = lane.feedback;
         direct += lane.direct;
         leases += lane.leases;
+        cached += lane.cached;
         packed += lane.packed;
         attempts += lane.attempts;
         collapsed += lane.collapsed;

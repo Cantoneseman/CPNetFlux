@@ -372,7 +372,10 @@ common::Status FramedDataSocket::writeFrameBuffered(const std::uint8_t* header,
     for (std::size_t pos = slice; result.isOk() && pos < payloadLength; pos += slice)
         result = writeFrame(nullptr, 0, nullptr, 0, payload + pos,
                             std::min(slice, payloadLength - pos));
-    if (result.isOk()) ++splitDataFrames_;
+    if (result.isOk()) {
+        ++splitDataFrames_;
+        splitDataBytes_ += payloadLength;
+    }
     return result;
 }
 

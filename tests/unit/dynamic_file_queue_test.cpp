@@ -1378,6 +1378,36 @@ TEST(PersistentDirectoryBatchTest, FailedWorkReconciliationPreservesLaneAndRejec
     EXPECT_TRUE(batch.fileEvent(1,id,Status::ok(),true).isOk());
 }
 
+TEST(DynamicFileQueueTest, TaperedQueueDrainsOddSizesAcrossLaneCounts) {
+    auto f = tasks(1);
+    f[0].chunkSize = 1ULL << 20;
+    for (unsigned lanes : {2, 4, 6, 8}) {
+        for (auto bytes : {256ULL<<20, (1ULL<<30)+1, (16ULL<<30)+1, 32ULL<<30, (97ULL<<30)+12345}) {
+            f[0].totalSize = bytes;
+            auto result = expandPersistentFileRanges(f, lanes, 2, true);
+            ASSERT_TRUE(result.isOk());
+            const auto count = result.value().size();
+            DynamicFileQueue q(std::move(result.value()), lanes, 2, 4*lanes);
+            if (count == 4*lanes && lanes >= 4) ASSERT_TRUE(q.enableServiceAwareTail().isOk());
+            std::uint64_t offset = 0;
+            for (unsigned i=0; i<count; ++i) {
+                unsigned lane = i % lanes;
+                auto next = q.claim(lane);
+                ASSERT_TRUE(next.isOk() && next.value());
+                const auto id = next.value()->file;
+                EXPECT_EQ(id.rangeOffset, offset);
+                ASSERT_GT(id.rangeLength, 0u);
+                offset += id.rangeLength;
+                ASSERT_TRUE(q.markInFlight(lane,id).isOk());
+                ASSERT_TRUE(q.markCommitPending(lane,id).isOk());
+                ASSERT_TRUE(q.complete(lane,id).isOk());
+            }
+            EXPECT_EQ(offset, bytes);
+            EXPECT_EQ(q.outstanding(), 0U);
+        }
+    }
+}
+
 TEST(DynamicFileQueueTest, TaperedRangesKeepIdentitiesAndDrainOnAvailableLanes) {
     auto f = tasks(1);
     f[0].totalSize = 16ULL << 30;
@@ -1410,7 +1440,7 @@ TEST(DynamicFileQueueTest, TaperedRangesKeepIdentitiesAndDrainOnAvailableLanes) 
     f[0].totalSize++;
     auto odd = expandPersistentFileRanges(f,8,2,true);
     ASSERT_TRUE(odd.isOk());
-    EXPECT_EQ(odd.value().size(),16u);
+    EXPECT_EQ(odd.value().size(),32u);
 }
 
 TEST(DynamicFileQueueTest, SnapshotCanSeeDeliveryBeforeCommitWithoutChangingServiceChoice) {

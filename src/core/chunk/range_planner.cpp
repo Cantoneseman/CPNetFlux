@@ -36,8 +36,8 @@ common::Result<AdaptiveRangePlan> planAdaptiveRanges(const AdaptiveRangeInputs& 
     const double required = std::max({static_cast<double>(channelWindow),
                                       bdp + static_cast<double>(inputs.schedulingOverheadBytes),
                                       diskWindow + static_cast<double>(inputs.schedulingOverheadBytes)});
-    plan.thresholdBytes = static_cast<std::uint64_t>(std::min<double>(
-        required, static_cast<double>(std::numeric_limits<std::uint64_t>::max())));
+    plan.thresholdBytes = required >= static_cast<double>(UINT64_MAX)
+        ? UINT64_MAX : static_cast<std::uint64_t>(required);
     plan.thresholdBytes = std::max(plan.thresholdBytes, channelWindow);
     if (inputs.fileSize <= plan.thresholdBytes || inputs.channels == 1 || inputs.fileSize == 0)
         return plan;

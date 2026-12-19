@@ -1149,9 +1149,9 @@ TEST(TreeTransferOptionsTest, ManualDownloadPreservesExplicitPolicies) {
                                            DownloadDefaults::Automatic);
     ASSERT_TRUE(parsed.isOk()) << parsed.status().message();
     const auto& o = parsed.value();
-    EXPECT_FALSE(o.automaticTcpDownload);
+    EXPECT_TRUE(o.automaticTcpDownload);
     EXPECT_EQ(o.fileParallelism, 1u);
-    EXPECT_EQ(o.dataFrameBytes, 65532u);
+    EXPECT_EQ(o.dataFrameBytes, 262144u);
     EXPECT_EQ(o.finalVerifyPolicy, cpnetflux::core::session::FinalVerifyPolicy::Full);
 }
 
@@ -1184,26 +1184,82 @@ TEST(TreeTransferOptionsTest, DownloadPlanPreservesOldAutomaticProfile) {
     EXPECT_FALSE(parseTreeTransferOptions(std::size(args), args, TreeTransferRole::Upload).isOk());
 }
 
-TEST(TreeTransferOptionsTest, DownloadPlanRejectsShortageAndWrongLeases) {
+TEST(TreeTransferOptionsTest, EqualFlagsKeepAutomaticAndRespectOverrides) {
+    using namespace cpnetflux::config;
+    const char* args[]{"download", "--source-dir", "src", "--dest-dir", "target",
+        "--connections", "8", "--data-transport", "tcp", "--checksum", "crc32c",
+        "--file-parallelism", "4", "--range-checkpoint-batch-chunks", "1",
+        "--data-frame-bytes", "65532", "--final-verify-policy", "full",
+        "--tcp-download-policy", "auto"};
+    auto automatic = parseTreeTransferOptions(11, args, TreeTransferRole::Download, DownloadDefaults::Automatic);
+    ASSERT_TRUE(automatic.isOk());
+    EXPECT_TRUE(automatic.value().automaticTcpDownload);
+    EXPECT_EQ(automatic.value().dataFrameBytes, 262144U);
+    EXPECT_EQ(automatic.value().fileParallelism, 8U);
+    EXPECT_EQ(automatic.value().rangeCheckpointBatchChunks, 256U);
+    for (auto d : {DownloadDefaults::Automatic, DownloadDefaults::Standard}) {
+        auto result = parseTreeTransferOptions(std::size(args), args, TreeTransferRole::Download, d);
+        ASSERT_TRUE(result.isOk()) << result.status().message();
+        const auto& o = result.value();
+        EXPECT_TRUE(o.automaticTcpDownload);
+        EXPECT_EQ(o.connections, 8U);
+        EXPECT_EQ(o.fileParallelism, 4U);
+        EXPECT_EQ(o.rangeCheckpointBatchChunks, 1U);
+        EXPECT_EQ(o.dataFrameBytes, 65532U);
+        EXPECT_EQ(o.finalVerifyPolicy, cpnetflux::core::session::FinalVerifyPolicy::Full);
+    }
+}
+
+TEST(TreeTransferOptionsTest, DownloadPlanUsesActualSizeAndBoundedSupply) {
     using namespace cpnetflux::core::io;
     constexpr auto GiB = 1ULL << 30;
-    EXPECT_EQ(chooseDownload(1, 26*GiB, 29*GiB, 9216).plan, TcpDownloadPlan::Inline);
-    EXPECT_EQ(chooseDownload(2, 26*GiB, 29*GiB, 9216).plan, TcpDownloadPlan::Striped);
-    for (auto c : {chooseDownload(0, 26*GiB, 29*GiB, 9216), chooseDownload(3, 26*GiB, 29*GiB, 9216),
-                   chooseDownload(1, 25*GiB, 29*GiB, 9216), chooseDownload(2, 26*GiB, 28*GiB, 9216),
-                   chooseDownload(2, 26*GiB, 29*GiB, 9215)})
+    EXPECT_EQ(chooseDownload(1, 2*GiB, 2*GiB, 384, GiB, 4).plan, TcpDownloadPlan::Inline);
+    EXPECT_EQ(chooseDownload(2, 26*GiB, 29*GiB, 9216, 25000000000ULL, 8).plan, TcpDownloadPlan::Striped);
+    for (auto c : {chooseDownload(0, 2*GiB, 2*GiB, 512, GiB, 4),
+                   chooseDownload(1, GiB, 2*GiB, 512, GiB, 4),
+                   chooseDownload(2, 2*GiB, GiB, 512, GiB, 4),
+                   chooseDownload(2, 2*GiB, 2*GiB, 383, GiB, 4),
+                   chooseDownload(1, UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX, 8)})
         EXPECT_EQ(c.plan, TcpDownloadPlan::Compatible);
-    for (auto size : {16*GiB, 16*GiB+1, 23*GiB-1, 24*GiB+1})
-        EXPECT_FALSE(supportedDownloadSize(size));
-    for (auto size : {23*GiB, 25000000000ULL, 24*GiB}) {
-        EXPECT_TRUE(supportedDownloadSize(size));
-        const auto end = taperedBoundary(size, 31);
-        EXPECT_TRUE(matchesDownloadLease(size, 32, 32, end, size-end));
-        EXPECT_FALSE(matchesDownloadLease(size, 32, 32, end, size-end-1));
-        EXPECT_FALSE(matchesDownloadLease(size, 32, 32, end+1, size-end-1));
-        EXPECT_FALSE(matchesDownloadLease(size, 16, 16, end, size-end));
-        EXPECT_FALSE(matchesDownloadLease(size, 0, 32, 0, end));
+}
+
+TEST(TreeTransferOptionsTest, DownloadLeaseRandomLengthsAndSignedBoundaries) {
+    using namespace cpnetflux::core::io;
+    constexpr auto GiB = 1ULL << 30;
+    std::uint64_t seed = 37;
+    for (unsigned lanes = 2; lanes <= 8; ++lanes) {
+        auto check = [lanes](std::uint64_t size) {
+            const auto count = taperedRangeCount(size, lanes);
+            ASSERT_GT(count, 0u);
+            std::uint64_t offset = 0;
+            for (unsigned i = 1; i <= count; ++i) {
+                const auto end = taperedBoundary(size, i, lanes);
+                ASSERT_GT(end, offset);
+                ASSERT_LE(end, size);
+                ASSERT_EQ(offset % (2ULL << 20), 0u);
+                ASSERT_TRUE(matchesDownloadLease(size, i, count, offset, end-offset, lanes));
+                ASSERT_FALSE(matchesDownloadLease(size, i, count, offset, end-offset-1, lanes));
+                ASSERT_FALSE(matchesDownloadLease(size, i, count+1, offset, end-offset, lanes));
+                ASSERT_FALSE(matchesDownloadLease(size, i, count, offset+1, end-offset, lanes));
+                offset = end;
+            }
+            ASSERT_EQ(offset, size);
+            EXPECT_FALSE(matchesDownloadLease(size, 0, count, 0, 0, lanes));
+            EXPECT_FALSE(matchesDownloadLease(size, count, count, UINT64_MAX, 2, lanes));
+        };
+        const auto threshold = lanes * (16ULL << 20);
+        EXPECT_FALSE(supportedDownloadSize(threshold, lanes));
+        for (auto n : {threshold+1, 256ULL<<20, GiB, 4*GiB, 8*GiB, 16*GiB, 16*GiB+1,
+                       25000000000ULL, 25*GiB, 32*GiB, 32*GiB+1, 0x7fffffffffffffffULL}) check(n);
+        for (unsigned i=0; i<2048; ++i) {
+            seed = seed * 6364136223846793005ULL + 1;
+            check(threshold + 1 + seed % (i%2 ? 64*GiB : INT64_MAX-threshold));
+        }
     }
+    EXPECT_FALSE(supportedDownloadSize(0));
+    EXPECT_FALSE(supportedDownloadSize(UINT64_MAX));
+    EXPECT_FALSE(supportedDownloadSize(GiB, 0));
+    EXPECT_FALSE(supportedDownloadSize(GiB, 9));
 }
 
 TEST(TmpfsPagePipeline, DownloadPressureAdaptsOncePerFreshInterval) {

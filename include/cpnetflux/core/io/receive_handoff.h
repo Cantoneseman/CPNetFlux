@@ -591,7 +591,8 @@ struct AutomaticHandoff {
     template<class Query, class Create>
     bool select(unsigned lanes, std::uint64_t bytes, Query query, Create create,
                 bool largeFolioTrial = false) noexcept {
-        if (lanes != maxLanes || bytes < (8ULL << 30) || bytes > (largeFolioTrial ? (32ULL << 30) : (16ULL << 30)))
+        if (lanes < 2 || lanes > maxLanes || bytes > INT64_MAX ||
+            bytes / lanes < (largeFolioTrial ? (64ULL << 20) : (128ULL << 20)))
             return false;
         if (!attempted) {
             attempted = true;

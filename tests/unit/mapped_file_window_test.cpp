@@ -714,9 +714,9 @@ TEST(ReceiveLocality, AutomaticHandoffChecksLimitsAndFallsBackBeforeReading) {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     };
     AutomaticHandoff decision;
-    EXPECT_FALSE(decision.select(4, 8*gib, available, fail));
-    EXPECT_FALSE(decision.select(8, 8*gib - 1, available, fail));
-    EXPECT_FALSE(decision.select(8, 16*gib + 1, available, fail));
+    EXPECT_FALSE(decision.select(1, 8*gib, available, fail));
+    EXPECT_FALSE(decision.select(8, gib - 1, available, fail));
+    EXPECT_FALSE(decision.select(9, 16*gib + 1, available, fail));
     EXPECT_EQ(probes, 0);
     EXPECT_FALSE(decision.select(8, 8*gib, available, fail));
     EXPECT_FALSE(decision.select(8, 8*gib, available, fail));
@@ -733,10 +733,13 @@ TEST(ReceiveLocality, AutomaticHandoffChecksLimitsAndFallsBackBeforeReading) {
     AutomaticHandoff large;
     EXPECT_FALSE(large.select(8, 32*gib+1, available, fail, true));
     EXPECT_FALSE(large.select(8, 32000000000ULL, available, fail));
-    EXPECT_FALSE(large.attempted);
+    EXPECT_TRUE(large.attempted);
     EXPECT_FALSE(large.select(8, 32000000000ULL, available, fail, true));
     EXPECT_TRUE(large.attempted);
     EXPECT_EQ(probes, 3);
+    AutomaticHandoff four;
+    EXPECT_FALSE(four.select(4, 16*gib + 1, available, fail));
+    EXPECT_TRUE(four.attempted);
 }
 
 TEST(ReceiveLocality, DeviceHintRequiresAnIdleCandidateAndKeepsThePreviousWorkerExcluded) {

@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <algorithm>
 #include <thread>
+#include <set>
 #ifdef __linux__
 #include <sched.h>
 #endif
@@ -208,21 +209,13 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
                                                              TreeTransferRole role,
                                                              DownloadDefaults defaults) {
     TreeTransferOptions options;
-    bool automatic = defaults == DownloadDefaults::Automatic && role == TreeTransferRole::Download;
+    std::set<std::string_view> specified;
     bool hasSourceDir = false;
     bool hasDestDir = false;
     int index = 1;
     while (index < argc) {
         const std::string_view option(argv[index]);
-        // A manual transport, durability or scheduling profile is authoritative.
-        // Inspect option names here, never values that resemble flags.
-        if (option != "--tcp-download-policy" && option != "--host" && option != "--port" && option != "--source-dir" &&
-            option != "--dest-dir" && option != "--local-bind-address" && option != "--resume" &&
-            option != "--json-summary" && option != "--event-log" && option != "--phase-timing" &&
-            option != "--transfer-timeout-ms" && option != "--reconnect-attempts" &&
-            option != "--auth-mode" && option != "--auth-token-file" &&
-            option != "--user" && option != "--password")
-            automatic = false;
+        specified.insert(option);
         if (option == "--resume") {
             options.resume = true;
             index += 1;
@@ -675,6 +668,14 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
         index += 2;
     }
 
+    // Fill independent defaults only. The standalone client keeps its full
+    // verification and checkpoint defaults even when opting into scheduling.
+    const bool cli = defaults == DownloadDefaults::Automatic;
+    const bool plain = options.tls.mode == core::io::TlsMode::Off &&
+        options.dataTlsMode == core::io::DataTlsMode::Off;
+    const bool automatic = role == TreeTransferRole::Download && !options.authProbe &&
+        options.dataTransport == core::io::DataTransport::Tcp && !options.siteManaged &&
+        (cli || specified.contains("--tcp-download-policy"));
     if (automatic) {
         auto cpus = std::thread::hardware_concurrency();
 #ifdef __linux__
@@ -683,13 +684,31 @@ common::Result<TreeTransferOptions> parseTreeTransferOptions(int argc, const cha
             cpus = static_cast<unsigned>(CPU_COUNT(&available));
 #endif
         options.automaticTcpDownload = true;
-        options.connections = options.fileParallelism = std::clamp(cpus / 2, 1U, 8U);
-        options.controlReuseMode = ControlReuseMode::Worker;
-        options.dataFrameBytes = 262144;
-        options.fileIo.posixWriteStrategy = storage::PosixWriteStrategy::Direct;
-        options.fileIo.bufferSize = 0;
-        options.rangeCheckpointBatchChunks = 256;
-        options.finalVerifyPolicy = core::session::FinalVerifyPolicy::VerifiedChunks;
+        const bool standardLayout = plain && options.linkSetLinks == 1 &&
+            options.compressionMode == CompressionMode::Off && !options.hotPathCompression.enabled &&
+            options.chunkSize == 1048576 && options.checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
+            options.reuseDataSession && options.dynamicFileScheduling;
+        if (!specified.contains("--file-parallelism")) {
+            if (specified.contains("--connections"))
+                options.fileParallelism = std::min(options.connections, core::io::kPersistentTreeMaxChannels);
+            else if (standardLayout)
+                options.fileParallelism = std::clamp(cpus / 2, 1U, 8U);
+        }
+        if (!specified.contains("--connections")) options.connections = options.fileParallelism;
+        if (standardLayout && !specified.contains("--control-reuse"))
+            options.controlReuseMode = ControlReuseMode::Worker;
+        if (standardLayout && options.controlReuseMode == ControlReuseMode::Worker) {
+            if (!specified.contains("--data-frame-bytes")) options.dataFrameBytes = 262144;
+            if (!specified.contains("--posix-write-strategy") && !specified.contains("--file-io-buffer-size")) {
+                options.fileIo.posixWriteStrategy = storage::PosixWriteStrategy::Direct;
+                options.fileIo.bufferSize = 0;
+            }
+            if (cli && !specified.contains("--range-checkpoint-batch-chunks") &&
+                !specified.contains("--manifest-flush-policy") && !specified.contains("--manifest-flush-interval-chunks"))
+                options.rangeCheckpointBatchChunks = 256;
+            if (cli && !specified.contains("--final-verify-policy"))
+                options.finalVerifyPolicy = core::session::FinalVerifyPolicy::VerifiedChunks;
+        }
     }
     if (options.dataFrameBytes != 65532 &&
         (options.dataTransport != core::io::DataTransport::Tcp ||

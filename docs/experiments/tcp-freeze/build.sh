@@ -21,7 +21,7 @@ python3 -B - "$version" <<'PY'
 import json,sys
 assert json.load(open('build/build-info.json'))['source_revision']==sys.argv[1]
 PY
-ctest --test-dir build -j 1 --no-tests=error -R 'cpnetflux_v3_memory_smoke|PersistentSessionTest|PersistentDirectoryBatchTest|ManifestSerializationWorkTest|DownloadManifestEncodingCacheTest|DownloadManifestTest|WorkExecutorTest|DynamicFileQueueTest|FramedDataSocketTest|TmpfsPagePipeline|ReceiveLocality|MappedFileWindow|MappedCollapse|automatic_download|ReceiveHandoff|TmpfsReceive|PersistentTreeRangeTest|TransferSessionTest|DownloadSessionTest|[Cc]heckpoint|[Rr]esume|PersistentDataSessionTest|TreeTransferOptionsTest' --output-on-failure > "$evidence/ctest.log" || { tail -n 55 "$evidence/ctest.log"; exit 1; }
+ctest --test-dir build -j 1 --no-tests=error -R 'cpnetflux_v3_memory_smoke|PersistentSessionTest|PersistentDirectoryBatchTest|ManifestSerializationWorkTest|DownloadManifestEncodingCacheTest|DownloadManifestTest|WorkExecutorTest|DynamicFileQueueTest|RangePlanner|FramedDataSocketTest|TmpfsPagePipeline|ReceiveLocality|MappedFileWindow|MappedCollapse|automatic_download|ReceiveHandoff|TmpfsReceive|PersistentTreeRangeTest|TransferSessionTest|DownloadSessionTest|[Cc]heckpoint|[Rr]esume|PersistentDataSessionTest|TreeTransferOptionsTest' --output-on-failure > "$evidence/ctest.log" || { tail -n 55 "$evidence/ctest.log"; exit 1; }
 grep '100% tests passed' "$evidence/ctest.log"
 if grep -Eq 'Skipped|Not Run' "$evidence/ctest.log"; then exit 3; fi
 test "$(git rev-parse HEAD)" = "$version"

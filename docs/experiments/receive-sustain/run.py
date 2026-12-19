@@ -15,6 +15,7 @@ assert re.fullmatch('[a-f0-9]{9}', opt)
 M=1<<20
 G=1024*M
 sizes={'tiny':[4096]*1024,'smoke':[16*M+91],'small':[65536]*256,'mid':[64*M]*16,'one':[G],
+       'm64':[64*M],'m256':[256*M],'g4':[4*G],'plus':[16*G+1],'g25':[25*G],'odd':[28*G+12345],
        'gb25':[25_000_000_000],'double':[16*G],'wide':[2*G]*8,'large':[8*G],'multi':[G]*8,'mix':[512*M]+[4*M]*126+[65536]*128}
 env={'PATH':'/usr/sbin:/usr/bin:/bin','HOME':os.environ['HOME'],'LC_ALL':'C'}
 ip=lambda h:f'192.168.100.{h}'
@@ -242,6 +243,11 @@ def run(k,label,src,alg,v,port):
     argv=[str(base/v/'bin/cpnetflux'),'download','--host',ip(src),'--port',str(port),
           '--local-bind-address',ip(target),'--source-dir',k,'--dest-dir',str(root/label),
           '--json-summary',str(rep)]
+    if alg in ('explicit','four','standalone'):
+        assert out.name.startswith('rx-bare-default-general-')
+        argv+=['--connections','4' if alg=='four' else '8','--data-transport','tcp','--checksum','crc32c']
+        if alg=='standalone':
+            argv=[str(base/v/'bin/cpnetflux-tree-download-client'),*argv[2:],'--tcp-download-policy','auto']
     if alg in ('compat','performance'):
         assert '-default-' in out.name
         argv+=['--tcp-download-policy','compatible' if alg=='compat' else alg]
@@ -521,19 +527,26 @@ def control():
         for group in groups:
             k,repeats,series=group.split(':')
             algorithms=series.split(',')
-            assert k in ('double','gb25') and len(set(algorithms))==len(algorithms)
-            assert set(algorithms)<=set('compat performance auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper packedtaper smarttaper packedsmarttaper packedstripetaper smartstripetaper packedsmartstripetaper'.split()) | {
+            general=tag.startswith('rx-bare-default-general-')
+            if general:
+                assert k in sizes and set(algorithms)<=set('auto explicit compat performance four standalone'.split())
+            assert (general or k in ('double','gb25')) and len(set(algorithms))==len(algorithms)
+            assert general or set(algorithms)<=set('compat performance auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper packedtaper smarttaper packedsmarttaper packedstripetaper smartstripetaper packedsmartstripetaper'.split()) | {
                 'packed'+dispatch+trial+layout+'taper'
                 for dispatch in ('','smart','forecast')
                 for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
                 for layout in ('','stripe')} | {
                 prefix+path for prefix in ('group','groupsync','ingressgroup','ingressgroupsync','ingress','ingresssync','reserve','place','drain','blend','joint','ack','peek','device','sync','ahead','demand','probe','block','interleave','local','gate')
                 for path in ('packedsmarttaper','packedoverlap6stripetaper')}
-            if k=='gb25':
+            if k=='gb25' and not general:
                 assert all(m in ('auto','compat','performance') or m.endswith('taper') for m in algorithms)
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
+                if general:
+                    assert not bacs_active() and not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established')
+                    for state in both(stats).values():
+                        assert state['free']>sum(sizes[k])+G and state['avail']>sum(sizes[k])+5*G
                 source=save(k+'-source-'+str(src),call(src,dataset,k))
                 total=sum(sizes[k])
                 if tag.startswith('rx-bare-default-supply-'):
@@ -620,7 +633,21 @@ def control():
                         if res['rc']:raise RuntimeError(res.get('failure','client failed'))
                         cp=res['report']
                         default_run='-default-' in tag and alg in ('auto','compat','performance')
-                        if default_run:
+                        lanes=4 if alg=='four' else 8
+                        if general:
+                            plan=cp['tcp_download_plan']
+                            assert not server['env'] and not res['mode_env']
+                            assert plan['policy']=={'compat':'compatible','performance':'performance'}.get(alg,'auto')
+                            assert plan['collapsed_bytes']+plan['noncollapsed_bytes']==total
+                            eligible=alg!='compat' and len(sizes[k])==1 and total>lanes*16*M
+                            assert plan['negotiated']==(('service-inline' if dst==1 else 'taper-overlap6') if eligible else 'compatible'),plan
+                            if eligible:
+                                assert plan['ranges']==lanes*(2 if total<lanes*128*M else 3 if total<lanes*256*M else 4)
+                                assert plan['direct_bytes']==plan['scheduled_bytes']==total and 0<plan['split_data_bytes']<=total,plan
+                                if alg!='standalone':assert plan['ranges']==plan['packed_ranges']
+                            else:assert not plan['attempts'] and not plan['scheduled_bytes']
+                            print(plan['negotiated'],plan['fallback'],plan['collapsed_bytes'],end=' ')
+                        elif default_run:
                             plan=cp['tcp_download_plan']
                             assert not server['env']
                             if tag.startswith('rx-bare'):assert not res['mode_env']
@@ -647,20 +674,21 @@ def control():
                                 expected=[512]*32 if layout=='flat' else [1280]*8+[512]*8+[128]*16
                                 assert [z['length']//M for z in sorted(cp['file_timings'],key=lambda x:x['range_id'])]==expected
                         assert cp['result']=='pass' and cp['data_transport']=='tcp' and cp['actual_transport']=='v3'
-                        assert cp['connections']==8 and cp['file_parallelism']==8, (label,cp['connections'],cp['file_parallelism'])
+                        assert cp['connections']==lanes and cp['file_parallelism']==lanes, (label,cp['connections'],cp['file_parallelism'])
                         assert cp['automatic_tcp_download'] and cp['bytes_transferred']==total and cp['completed_files']==len(sizes[k]) and cp['checksum_algorithm']=='crc32c'
                         assert all(x['data_local_address']==ip(dst) and x['data_peer_address']==ip(src) for x in cp['lane_endpoints'] if x['data_connections'])
                         assert cp['buffered_tmpfs_bytes']==0
                         assert cp['worker_readv_bytes']==cp['pool_readv_bytes']==0
                         selected=alg!='off' and dst==2 and not (k=='gb25' and alg=='auto')
                         if default_run:selected=plan['selected']=='taper-overlap6'
+                        if general:selected=bool(cp['handoff_readv_bytes'])
                         assert cp['handoff_readv_bytes']==(total if selected else 0)
                         assert cp['receive_handoff_interval_bytes']==(4*M if selected else 0)
                         assert cp['receive_handoff_reprobe_interval_bytes']==0
-                        assert all(len(b[h][1])==16 for h in (1,2))
+                        assert all(len(b[h][1])==lanes*2 for h in (1,2))
                         row['swap_pages']=[b[h][0]['swapout']-a[h]['swapout'] for h in (1,2)]
                         assert all(b[h][0]['oom_kill']==a[h]['oom_kill'] for h in (1,2))
-                        if k=='gb25':
+                        if k=='gb25' and alg!='standalone':
                             assert b[dst][0]['free']>256*M and b[dst][0]['avail']>3*G
                             assert all(not cp[key] for key in ('control_tls_verified','data_tls_verified'))
                             assert cp['receiver_policy']['manifest_flush_interval_chunks']==16

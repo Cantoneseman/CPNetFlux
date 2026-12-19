@@ -1193,17 +1193,14 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
         }
         const char* tail = std::getenv("CPNETFLUX_EXPERIMENTAL_TCP_TAIL");
 #ifdef __linux__
-        struct statfs source{};
         if (plan != TcpDownloadPlan::Compatible && allowDownloadPlan() && !managedGrant &&
-            files.size() == 1 && channels == 8 && window == 2 && !resume && !compressionCodecs &&
+            files.size() == 1 && window == 2 && !resume && !compressionCodecs &&
             policyOptions.tls.mode == core::io::TlsMode::Off &&
             policyOptions.dataTransport == core::io::DataTransport::Tcp &&
             policyOptions.dataTlsMode == core::io::DataTlsMode::Off &&
             checksumAlgorithm == checksum::ChecksumAlgorithm::Crc32c &&
             dataBytes == 262144 && chunkSize == (1U << 20) &&
-            core::io::supportedDownloadSize(files.front().totalSize) &&
-            ::statfs((std::filesystem::path(destination) / files.front().relativePath).c_str(), &source) == 0 &&
-            source.f_type == 0x01021994) {
+            core::io::supportedDownloadSize(files.front().totalSize, channels)) {
             created->selected = plan;
             tail = plan == TcpDownloadPlan::Inline ? "service" : "taper";
         }
@@ -1226,8 +1223,8 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
         if (interleave) core::io::interleaveDownloadRanges(expanded.value(), channels);
         created->queue = std::make_unique<core::io::DynamicFileQueue>(
             std::move(expanded.value()), channels, window, channels*window*2, interleave);
-        if (tapered && serviceAware && files.size() == 1 && channels == 8 && window == 2 &&
-            files.front().chunkSize == (1U << 20) && core::io::eligibleTaperSize(files.front().totalSize)) {
+        if (tapered && serviceAware && files.size() == 1 && channels >= 4 && window == 2 &&
+            files.front().chunkSize == (1U << 20) && core::io::taperedRangeCount(files.front().totalSize, channels) == 4 * channels) {
             const char* trace = std::getenv("CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE");
             auto enabled = created->queue->enableServiceAwareTail(forecast, delivery,
                 trace && std::string_view(trace) == "snapshot");
@@ -1438,7 +1435,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     const auto writeThreshold = !upload && guard.directory &&
         guard.directory->selected != TcpDownloadPlan::Compatible ?
         data.useFrameWriteBackpressure() : 0U;
-    const auto sendBudget = writeThreshold
+    const auto sendBudget = writeThreshold && guard.directory->selected != TcpDownloadPlan::Scheduled
         ? data.useShortPathSendBudget(guard.directory->selected == TcpDownloadPlan::Striped) : 0U;
     core::io::PersistentDirectoryTransfer directoryTransfer;
     if (directoryMetadata && upload && options.siteAuthorizePublication) {
@@ -1508,7 +1505,8 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
               << " scan_seconds=" << guard.directory->scanSeconds;
         if (sendBudget) extra << " send_budget=" << sendBudget;
         if (writeThreshold) extra << " notsent_lowat=" << writeThreshold
-                                  << " split_data_frames=" << data.splitDataFrames();
+                                  << " split_data_frames=" << data.splitDataFrames()
+                                  << " split_data_bytes=" << data.splitDataBytes();
         details = extra.str();
         std::ostringstream observation;
         observation << "CPNETFLUX_PERSISTENT_TIMING {\"batch_id\":\"" << batchId
@@ -1802,7 +1800,7 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                     sessionDataTransport = requestedDataTransport;
                 }
                 planOffered = persistentNegotiated && !siteManaged && requestedDynamic &&
-                    requestedChannels == 8 && requestedWindow == 2 && requestedDataBytes == 262144 &&
+                    requestedChannels >= 2 && requestedChannels <= 8 && requestedWindow == 2 && requestedDataBytes == 262144 &&
                     requestedDataTls == core::io::DataTlsMode::Off && options.tls.mode == core::io::TlsMode::Off &&
                     !requestedCodecs && !requestedResume && !linkSetRequested && allowDownloadPlan();
                 const std::string accepted = "CPNetFlux V3 file-transactions/1 window=" +
@@ -1811,7 +1809,7 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                     " resume=" + std::string(requestedResume ? "1" : "0") +
                     " data_tls=" + core::io::dataTlsModeName(requestedDataTls) +
                     " data_transport=" + core::io::dataTransportName(requestedDataTransport) +
-                    (planOffered ? " tcp_plan=1" : "") +
+                    (planOffered ? " tcp_plan=2" : "") +
                     (requestedDirectories ? " directories=1" : "") +
                     (requestedSiteBinding ? " site_bind=1" : "") +
                     (hasDataBytes ? " data_bytes=262144 max_data_bytes=262144" : "") +
@@ -1840,7 +1838,7 @@ void handleControlConnection(core::io::UniqueFd controlFd, ControlServerOptions 
                 // parsing unchanged, and retain the original 32-digit registry key.
                 if (dynamic) request >> batchId;
                 if (dynamic && !upload && planOffered && batchId.size() == 35) {
-                    for (auto hint : {TcpDownloadPlan::Inline, TcpDownloadPlan::Striped}) {
+                    for (auto hint : {TcpDownloadPlan::Inline, TcpDownloadPlan::Striped, TcpDownloadPlan::Scheduled}) {
                         if (batchId.ends_with(core::io::batchSuffix(hint))) {
                             batchId.resize(32);
                             plan = hint;

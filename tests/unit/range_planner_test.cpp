@@ -4,6 +4,19 @@
 
 namespace {
 
+TEST(RangePlannerTest, SaturatesPerformanceWindowBeforeIntegerConversion) {
+    cpnetflux::core::chunk::AdaptiveRangeInputs input;
+    input.fileSize = UINT64_MAX;
+    input.chunkSize = 1048576;
+    input.channels = 8;
+    input.rttSeconds = 1e300;
+    input.bandwidthBytesPerSecond = 1e200;
+    auto plan = cpnetflux::core::chunk::planAdaptiveRanges(input);
+    ASSERT_TRUE(plan.isOk());
+    EXPECT_EQ(plan.value().thresholdBytes, UINT64_MAX);
+    EXPECT_FALSE(plan.value().striped);
+}
+
 TEST(RangePlannerTest, MoreLeasesPreserveChunkBoundariesAndTail) {
     cpnetflux::core::chunk::AdaptiveRangeInputs inputs;
     inputs.fileSize = (8ULL << 30) + 17;
