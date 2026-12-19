@@ -134,3 +134,119 @@ R1 表示 R770-1 **接收**，R2 表示 R770-2 **接收**。25,000,000,000 B = 2
 ## 四、双节点准备余量
 
 只为两节点 stripe2m 且启用消费线程偏好的新实验设置文件级提示预算。打开文件时读取 Normal 区 order≥9 的 2 MiB 等价单元，分别扣除 128 个估算余量。两个节点均有余量时累计请求差不超过 256 个。耗尽预算后回条带，读取失败不强制任何策略。未持有锁进行内核分配。它只约束软件请求，不保证物理落点，估算值随负载变化。per-node 先验是为了避免一侧耗尽，不是锁定内存。未更改系统 NUMA 设置。
+
+代码 9d243cfdaad71cc06986335c689c10c0d9d554a4，两端 348/348 通过，程序 SHA 和构建 SHA 见 reserve/9d243cfda.id。本阶段是单独批次，仅 R2 接收，下面每一对都使用相同二进制。不能把本次原候选 78.68 与上轮 76.93 的差当成改进收益。
+
+
+### R2 接收 · bare-blendguard2
+
+|方案|四轮 Gbps|中位数|样本标准差|逐对差值|配对差中位|胜次|
+|---|---|---:|---:|---|---:|---:|
+|原候选|80.23 / 77.48 / 79.87 / 71.39|78.68|4.09|—|—|—|
+|本地偏好|46.84 / 57.81 / 78.58 / 57.84|57.82|13.26|-33.39 / -19.68 / -1.29 / -13.55|-16.61|0|
+|有预算偏好|77.01 / 73.34 / 77.90 / 78.88|77.45|2.42|-3.23 / -4.15 / -1.97 / 7.49|-2.60|1|
+
+|方案|进程 CPU 秒/GiB|轻缺页|覆盖 %|失败合计|rwnd %|OOB 合计|物理丢弃|重传字节 %|SHA 秒|含复读 Gbps|
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|原候选|1.194|38622|99.992|0|84.49|2579|7601|0.01549|16.93|10.27|
+|本地偏好|1.390|1915456|69.185|8|98.39|5442|1930|0.01084|16.40|10.13|
+|有预算偏好|1.221|38412|99.992|0|84.57|5035|9195|0.02194|17.08|10.16|
+
+|独立诊断|整文件|首秒|次秒|最快 250 ms|连续 ≥90 时长 ms|末帧差 ms|载荷 CPU 秒/GiB|大页准备 CPU 秒/GiB|覆盖 %|
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|原候选|72.44|80.00|75.80|84.84|0|100|0.608|0.497|99.992|
+|本地偏好|75.79|77.52|82.70|86.45|50|100|0.626|0.452|99.992|
+|有预算偏好|73.99|81.83|78.25|84.95|0|150|0.623|0.498|99.992|
+
+### 归因与后续
+
+预算组与无预算偏好逐对差值为 +30.17、+15.53、−0.68、+21.05 Gbps，中位 +18.29，CPU 秒/GiB 配对差中位 −0.150。无保护组低覆盖的三次，节点 0 剩余 72、9、0 个等价单元，节点 1 尚有 9368、9383、9381 个。这次与上批相反，不能硬编码节点编号。无保护的第二轮有 3 次 major fault，保留在结果内。预算组四次均无 collapse 失败，结尾两节点各自至少剩 1908、3265 个等价单元。独立诊断中 551 次偏好重定向，首地址节点采样 5832/6088，差 256，未证明全部字节的实际归属。
+
+预算组落后同批原条带 3/4 对。相对原条带，CPU、重传比例、OOB 和物理丢弃均偏高。物理丢弃和 OOB 属于不同计数器，不能相加或将任一种视为 CP 独占。两次原条带批次的物理丢弃也不同，不能跨批次作差归因。结论仅为避免消费位置集中造成的严重退化，未超过既有条带。新选项保持关闭。正式组与诊断组合计 104 次 25 GB 文件完整校验，含 64 次关闭细粒度诊断的正式传输。另有 18 次隔离传输和单机恢复测验。所有入选文件样本无换页进出，接口无 CRC 错误，未达到持续 100 Gbps。
+
+优先保留条带作为双节点参照，下一步在不改变分配顺序的情况下，单独按实际页落点调整下一次消费的执行选择。记录每个 2 MiB 区域的首地址落点、载荷线程执行节点、NUMA 提示缺页、TCP 复制栈和单位 CPU 成本的联合分布。R1 先评估首秒 50 ms 压力窗口里 OOB 与每队列收包和 softirq 的先后关系，控制器不能只追逐瞬时速率。发送端 ack 试验没有稳定净收益，先单独对齐真正短尾选择条件和调换上限，再考虑跨端反馈。没有将单轮回放命中率或 CPU 样本份额换算成可承诺收益。
+
+## 复核与重跑
+
+所有命令从 R770-1 项目根目录执行。原始 JSON、两机快照、时间线、perf 栈和构建指纹留在两机 /home/Su/experiments/CPNetFlux/2026-12-17-receive-locality，原始文件未入库。budget、blend、reserve 各自保留 trials.csv 逐轮值、summary.csv 范围与标准差、pairs.csv 配对差、links.csv 路由与接口、flows.csv 分通道计数、intervals.csv 分时段、phases.csv 分阶段。原始 50 ms 的 ticks.csv 可通过下列命令重建。配对摘要以原候选为参照，pairs.csv 还包含与另一参考模式的配对。CPU 为接收进程 user + system，host_cpu_gib 为整机忙碌时间；perf 和 imc 进程包有采样命令，不以其进程开销验收。每轮 trial 的 SHA256 列是原始 JSON 的摘要，payload 列是文件摘要。节点 MemFree 等为 KiB，2m 为 Normal 大块折算的等价单元，不能保证成功分配，系统整理和 NUMA 统计为全机差分。以当前审计脚本重跑旧版会增加后来补充的列，旧版未导出的指标不能按实测零解释。
+
+```bash
+set -euo pipefail
+D=/home/Su/experiments/CPNetFlux/2026-12-17-receive-locality
+A=$D/artifacts
+B=$D/partition
+Z=docs/experiments/tcp-partition
+P=docs/experiments/receive-sustain
+O=docs/experiments/receive-first-touch
+T=$(mktemp -d "$B/recheck.XXXXXX")
+python3 -B "$O/audit_inode_layout.py" "$Z"/layout{1,2}.csv
+python3 -B "$Z/layout_stats.py" "$B" "$T/layout_stats.csv"
+python3 -B "$Z/audit_tcp.py" "$A" "$T/budget" 8cbab2514 diag-partition{1,2} diag-budget{1,2} perfcycles-budget{1,2} imc-budgetb{1,2}
+python3 -B "$Z/copy_cost.py" "$A" "$B" "$T/budget" copy25
+python3 -B "$Z/audit_tcp.py" "$A" "$T/blend" e21bf65e6 diag-blend{1,2} bare-blend2 bare-blend1
+python3 -B "$Z/copy_cost.py" "$A" "$B" "$T/numa" copy-numa
+python3 -B "$Z/audit_tcp.py" "$A" "$T/reserve" 9d243cfda diag-blendguard2 bare-blendguard2
+for x in blend reserve;do
+    python3 -B "$Z/compare.py" "$T/$x"
+    python3 -B "$Z/format_tables.py" "$T/$x"
+done
+```
+
+新实验应选择未占用的 tag，保留相同类别前缀和 -budget、-partition 或 -blend 以启用低频页计数。仅在两机空闲、BACS 停止、同提交同配置编译、核实两端 build-info 与三个产品程序、内存基准及版本目录的 SHA 后启动。禁止覆盖历史输出。按各自版本的 .id 恢复构建设置，使用已核实的构建目录。先用 68aeaa5cc 对应的探针在各机分别编译，确认 SHA 相同，再单机串行运行无参数探针。锁与 IMC 独立组使用如下命令，每台机器串行执行。
+
+```bash
+g++ -O2 -std=c++20 -pthread "$O/inode_layout_probe.cpp" -o "$T/layout"
+sha256sum "$T/layout"
+# 与 cc76a50982f67b65bbe9fc37b8173ec2cf6f51eb272f66e0a1b537339c7c3b3d 核对后执行
+"$T/layout" > "$T/layout.csv"
+(
+B=$T
+mkdir "$B/locks"
+cd "$B/locks"
+events=uncore_imc/cas_count_read_sch0/,uncore_imc/cas_count_read_sch1/,uncore_imc/cas_count_write_sch0/,uncore_imc/cas_count_write_sch1/,unc_upi_rxl_flits.all_data
+sudo -n perf stat -a --per-socket -x, -e "$events" -o idle.stat -- sleep 1
+for m in block interleave local merge;do
+ sudo -n perf record -q --no-buildid-cache -F 499 -e cycles:pp -g -o "$m.data" -- /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --no-new-privs "$B/layout" "$m" sync > "$m.csv"
+ sudo -n perf stat -a --per-socket -x, -e "$events" -o "$m.stat" -- /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups --no-new-privs "$B/layout" "$m" sync > "$m-stat.csv"
+ echo "$m"
+done
+)
+```
+
+```bash
+cmake -S . -B build -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+cmake --build build -j 16
+ctest --test-dir build -j 1 -R 'cpnetflux_v3_memory_smoke|PersistentSessionTest|PersistentDirectoryBatchTest|ManifestSerializationWorkTest|DownloadManifestEncodingCacheTest|DownloadManifestTest|WorkExecutorTest|DynamicFileQueueTest|FramedDataSocketTest|TmpfsPagePipeline|ReceiveLocality|MappedFileWindow|MappedCollapse|automatic_download|ReceiveHandoff|TmpfsReceive|PersistentTreeRangeTest|TransferSessionTest|DownloadSessionTest|[Cc]heckpoint|[Rr]esume|PersistentDataSessionTest|TreeTransferOptionsTest' --output-on-failure
+sha256sum build/{cpnetflux,cpnetflux-gridftp-server,cpnetflux-tree-download-client,build-info.json,cpnetflux-v3-memory-bench}
+# 仅 R1 的本地恢复测试，25 GB 源和目标共需超过 54.3 GB 空间
+python3 -B docs/experiments/receive-25gb/resume25.py build --joint
+# 复制实验，先在每台机器用独立空目录运行 measure.py
+export CPNETFLUX_RX_VERSION=$(git rev-parse --short=9 HEAD)
+python3 -B docs/experiments/receive-capacity/measure.py "$T/mem1"
+# 将 R2 对应的 bandwidth.csv 和 idle.json 放在 $T/mem2/
+python3 -Bu "$Z/copy_run.py" "$T" copy25 mm map fresh cold cold fresh map mm
+CPNETFLUX_RX_DIRECTION=forward python3 -Bu "$Z/copy_run.py" "$T" copy-numa map mm
+```
+
+文件互传在 R1 以如下命令模板逐行运行，实际原始参数列于下表。run.py 自动校验源与目标 SHA、连接身份和 BACS，完成后另外核对 network identical True。每行对应各自提交，性能与诊断绝不混合。
+
+```bash
+CPNETFLUX_RX_DIRECTION=$direction CPNETFLUX_RX_RANDOM_SEED=$seed python3 -Bu "$P/run.py" "$newtag" "$spec" </dev/null
+```
+
+|版本|原始 tag|方向|随机种子|spec|
+|---|---|---|---:|---|
+|8cbab2514|diag-partition2|forward|802|gb25:1:syncpackedoverlap6stripetaper,blockpackedoverlap6stripetaper,interleavepackedoverlap6stripetaper,localpackedoverlap6stripetaper,gatepackedoverlap6stripetaper|
+|8cbab2514|diag-partition1|reverse|803|gb25:1:syncpackedsmarttaper,blockpackedsmarttaper,interleavepackedsmarttaper,localpackedsmarttaper,gatepackedsmarttaper|
+|8cbab2514|diag-budget2|forward|804|gb25:2:auto,packedoverlap6stripetaper|
+|8cbab2514|diag-budget1|reverse|805|gb25:2:auto,packedsmarttaper|
+|8cbab2514|perfcycles-budget2|forward|808|gb25:1:auto,packedoverlap6stripetaper|
+|8cbab2514|perfcycles-budget1|reverse|809|gb25:1:auto,packedsmarttaper|
+|8cbab2514|imc-budgetb2|forward|812|gb25:1:auto,packedoverlap6stripetaper|
+|8cbab2514|imc-budgetb1|reverse|813|gb25:1:auto,packedsmarttaper|
+|e21bf65e6|diag-blend2|forward|835|gb25:1:packedoverlap6stripetaper,placepackedoverlap6stripetaper,drainpackedoverlap6stripetaper,blendpackedoverlap6stripetaper,jointpackedoverlap6stripetaper,ackpackedoverlap6stripetaper|
+|e21bf65e6|diag-blend1|reverse|836|gb25:1:packedsmarttaper,drainpackedsmarttaper,blendpackedsmarttaper,jointpackedsmarttaper,ackpackedsmarttaper|
+|e21bf65e6|bare-blend2|forward|841|gb25:4:auto,packedoverlap6stripetaper,placepackedoverlap6stripetaper,drainpackedoverlap6stripetaper,blendpackedoverlap6stripetaper,jointpackedoverlap6stripetaper,ackpackedoverlap6stripetaper|
+|e21bf65e6|bare-blend1|reverse|842|gb25:4:auto,packedsmarttaper,drainpackedsmarttaper,blendpackedsmarttaper,jointpackedsmarttaper,ackpackedsmarttaper|
+|9d243cfda|diag-blendguard2|forward|853|gb25:1:packedoverlap6stripetaper,placepackedoverlap6stripetaper,reservepackedoverlap6stripetaper|
+|9d243cfda|bare-blendguard2|forward|854|gb25:4:packedoverlap6stripetaper,placepackedoverlap6stripetaper,reservepackedoverlap6stripetaper|

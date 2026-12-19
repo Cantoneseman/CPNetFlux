@@ -19,3 +19,9 @@ R1 139/139 定向通过。首次编译发现新成员和既有 pressure_ 同名�
 ### 每节点余量保护
 
 e21bf65e66b008cd9276ed1ad8bec817bc99bb17 已推送并回读，两端 347/347，同一构建指纹。R1 25 GB 中断后按 V3 跳过 12288 块并完整校验。diag-blend 与 bare-blend 双向完成。R2 place 有 3/4 次节点 1 在接收后无剩余 2 MiB 单元，原候选四次都全覆盖。R1 组合每轮 OOB 高，继续关闭。针对 tmpfs_receive_pipeline、mapped_file_window、persistent_tree_transfer、mapped_file_window_test、receive-sustain/run.py、tcp-partition 增加一个默认关闭的双节点分配预算，单机不改变手工配置。只改变未来准备工作的偏好，不迁移页或工作租约。双节点 25 GB 一轮诊断、四轮反序配对，同版原候选与 place、reserve。单节点无可用条带预算，保留上组单节点验收，不重复无效处理。CPU、吞吐与网络健康联合判定。
+
+### 交接
+
+9d243cfdaad71cc06986335c689c10c0d9d554a4 代码已推送并回读，R1 140/140 定向通过，两端 348/348。预算保护相对无保护偏好配对差中位 +18.29 Gbps，相对原条带 −2.60 Gbps。保留双节点原条带和单节点原候选作为研究对照，所有新增项默认关闭。详细结论、构建和复算命令见 [实验记录](../experiments/tcp-partition/README.md)。后续先保持落点均衡并单独评估消费位置，对照首秒网络压力和 NUMA 迁移，不把跨批次差值当作净收益。最终只含证据的提交以 git log -1 -- docs/experiments/tcp-partition/reserve 为准，双机已验收的程序版本为上列代码提交。
+
+复核从原始记录独立重建 26 + 63 + 15 条文件样本，逐轮已有字段、配对、链路、时间段、布局统计、复制和补采 NUMA 表均与归档一致。R1 和 R2 实验临时文件清理已核实，R2 保留已验收代码提交，下次互传前需按届时明确版本重建两机。
