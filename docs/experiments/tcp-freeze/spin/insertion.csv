@@ -1,0 +1,5 @@
+tag,mode,rep,stacks,insertion,insert_spin,insert_spin_pct,all_spin,populate_spin,collapse_spin,copy_iter,clear,minority_pct,ordinary_cpu,ordinary_wait
+perfcycles-budget-freeze2,groupsyncpackedoverlap6stripetaper,0,5605,834,571,10.187332738626226,615,571,0,2028,904,43.43273062386135,9.409209935,0.0031639110000000054
+perfcycles-budget-freeze2,syncpackedoverlap6stripetaper,0,5424,871,602,11.09882005899705,629,602,0,1788,898,33.68286806651624,9.76294986099997,0.003158801000000004
+perfcycles-budget-freeze2,groupsyncpackedoverlap6stripetaper,1,5346,858,601,11.24205013093902,633,601,0,1750,857,25.509531450209725,10.07087601800001,0.0028519930000000067
+perfcycles-budget-freeze2,syncpackedoverlap6stripetaper,1,5503,909,663,12.047973832455025,701,663,0,1930,765,45.84224367559057,10.38825780199995,0.003353356000000006

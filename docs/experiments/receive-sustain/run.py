@@ -82,19 +82,28 @@ def service(v,port,layout='',measure_service=False):
     if layout=='flat':server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='4'
     if layout in ('taper','service','forecast','delivery'):
         server_env['CPNETFLUX_EXPERIMENTAL_TCP_TAIL']=layout
-        if measure_service:server_env['CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE']='1'
+        if measure_service:
+            server_env['CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE']='snapshot' if out.name.startswith('rx-diag-freeze') else '1'
 
     b=base/v/'bin'
     argv=[b/'cpnetflux-gridftp-server','--root',root/'src','--host',ip(H),'--port',str(port),
           '--data-port-base',str(59000+(port-46500)*16),'--access-policy','read-only']
     with (out/(v+'.log')).open('ab') as log:
+        start=log.tell()
         proc=sp.Popen(argv,env=server_env,stdin=sp.DEVNULL,stdout=log,stderr=log)
     servers[v]=proc
     for i in range(80):
         if proc.poll()!=None:break
-        if ip(H)+':'+str(port) in output('ss','-Hltn','sport','=',str(port)):return proc.pid
+        if ip(H)+':'+str(port) in output('ss','-Hltn','sport','=',str(port)):
+            return dict(pid=proc.pid,start=start,env={k:v for k,v in server_env.items() if k.startswith('CPNETFLUX_')})
         time.sleep(.05)
     raise RuntimeError('CP listener')
+def decisions(v,start):
+    # A new server process appends to this log per trial. Return only the
+    # numeric snapshots of still-unclaimed medium work from this process.
+    with (out/(v+'.log')).open('rb') as log:
+        log.seek(start)
+        return [list(map(int,line.split()[1:])) for line in log if line.startswith(b'CPNETFLUX_DECISION ')]
 def stats():
     net=P('/sys/class/net/eno17095np0/statistics')
     s={p.name:int(p.read_text()) for p in net.iterdir()}
@@ -371,7 +380,7 @@ def auto_connections():
     cpus=len(os.sched_getaffinity(0))
     return {'allowed_cpus':cpus,'connections':max(1,min(cpus//2,8))}
 def node_worker():
-    api={f.__name__:f for f in [clock,init,makedirs,snapshot,stats,ident,auto_connections,service,dataset,prep,finish,run,check,drop,cleanup,bacs_active]}
+    api={f.__name__:f for f in [clock,init,makedirs,snapshot,stats,ident,auto_connections,service,decisions,dataset,prep,finish,run,check,drop,cleanup,bacs_active]}
     src=sys.stdin
     try:
         for line in src:
@@ -514,9 +523,10 @@ def control():
                         # Restart both treatments for the range-size comparison.
                         # Retain identical control and data ports.
                         layout=next((x for x in ('fine','flat','taper') if alg.endswith(x)),'')
+                        server=None
                         if any(x.endswith(('fine','flat','taper')) for x in algorithms):
                             dispatch='delivery' if alg.startswith('ack') else 'service' if 'smart' in alg else 'forecast' if 'forecast' in alg else layout
-                            call(src,service,v,ports[v],dispatch,
+                            server=call(src,service,v,ports[v],dispatch,
                                  dispatch in ('service','forecast','delivery') and not out.name.startswith('rx-bare'))
                         for attempt in range(1200):
                             if not bacs_active() and not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established'):
@@ -540,6 +550,10 @@ def control():
                         b=both(finish)
                         assert not call(2,bacs_active) and not bacs_active()
                         row={'sync':min(sync),'label':label,'src':src,'k':k,'i':rep,'alg':alg,'layout':layout,'delivery':alg.startswith('ack'),'service':('smart' in alg and not alg.startswith('ack')),'forecast':('forecast' in alg),'bytes':total,'before':a,'after':b,'result':res}
+                        if server:
+                            row['sender_env']=server['env']
+                            if server['env'].get('CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE')=='snapshot':
+                                row['decisions']=call(src,decisions,v,server['start'])
                         save(label,row)
                         if res['rc']:raise RuntimeError(res.get('failure','client failed'))
                         cp=res['report']

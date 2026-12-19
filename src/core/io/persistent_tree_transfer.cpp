@@ -2470,7 +2470,10 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
             : std::min<std::size_t>(std::max<std::size_t>(options.bufferSize, 1), PersistentDataSession::kMaxPayload - 4);
         const auto kPipelineChunks = pipelineDepth.value();
         const auto* dispatch=std::getenv("CPNETFLUX_EXPERIMENTAL_TCP_TAIL");
-        const bool measureDelivery=dispatch && std::string_view(dispatch)=="delivery" && id.rangeCount==32 &&
+        const char* traceService = dispatch ? std::getenv("CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE") : nullptr;
+        const bool snapshot = traceService && std::string_view(traceService) == "snapshot";
+        const bool measureDelivery=dispatch && (std::string_view(dispatch)=="delivery" ||
+            (snapshot && std::string_view(dispatch)=="service")) && id.rangeCount==32 &&
             ready && lease && id.rangeId && id.rangeId<=8 && !id.attempt &&
             socket->transport()==DataTransport::Tcp && !socket->tlsEnabled();
         DeliveryInterval delivery;

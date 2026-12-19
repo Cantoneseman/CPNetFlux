@@ -175,7 +175,7 @@ DynamicFileQueue::DynamicFileQueue(std::vector<WorkItem> files,
         fill();
     }
 }
-common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast, bool delivery) {
+common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast, bool delivery, bool traceDecisions) {
     std::lock_guard lock(mutex_);
     if (!status_.isOk()) return status_;
     if (leasesIssued_ || scheduler_ || staticChannelAffinity_ || rangeAffinity_ ||
@@ -193,12 +193,13 @@ common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast, bool deli
     service_.resize(workers_.size());
     forecast_ = forecast;
     delivery_ = delivery;
+    traceDecisions_ = traceDecisions;
     return common::Status::ok();
 }
 
 bool DynamicFileQueue::observeDelivery(const WorkLease& lease, double rate) {
     std::lock_guard lock(mutex_);
-    if (!delivery_ || !(rate>0 && rate<=std::numeric_limits<double>::max()) || workEverRequeued_) return false;
+    if ((!delivery_ && !traceDecisions_) || !(rate>0 && rate<=std::numeric_limits<double>::max()) || workEverRequeued_) return false;
     auto found=find(lease);
     if (!found.isOk()) return false;
     const auto& current=found.value()->lease;
@@ -564,6 +565,25 @@ common::Result<std::optional<WorkLease>> DynamicFileQueue::claim(const WorkerCon
                 }
             }
             if (!ring_[selected]) return common::Status::runtimeError("dynamic ready ring is inconsistent");
+            if (traceDecisions_ && !service_.empty() && !workEverRequeued_ &&
+                ring_[head_] && ring_[head_]->item.file.rangeId > 8 &&
+                ring_[head_]->item.file.rangeId <= 16) {
+                // Snapshot before removing any work. A receiver-side replay
+                // cannot know which results were visible to this sender.
+                const auto& me = service_[owner.workerId];
+                unsigned complete = 0, faster = 0, ack = 0, ackFaster = 0;
+                for (const auto& s : service_) {
+                    complete += s.secondsPerByte > 0;
+                    faster += s.secondsPerByte > 0 && me.secondsPerByte > 1.15*s.secondsPerByte;
+                    ack += s.delivery > 0;
+                    ackFaster += me.delivery > 0 && s.delivery > 1.15*me.delivery;
+                }
+                std::fprintf(stderr, "CPNETFLUX_DECISION %u %llu %llu %u %u %u %u %.0f %.0f %u\n",
+                    owner.workerId, static_cast<unsigned long long>(ring_[head_]->item.file.rangeId),
+                    static_cast<unsigned long long>(ring_[selected]->item.file.rangeId),
+                    complete, faster, ack, ackFaster, me.secondsPerByte > 0 ? 1./me.secondsPerByte : 0.,
+                    me.delivery, static_cast<unsigned>(size_));
+            }
             if (selected != head_) std::swap(ring_[selected], ring_[head_]);
             ready = std::move(*ring_[head_]);
             ring_[head_].reset();

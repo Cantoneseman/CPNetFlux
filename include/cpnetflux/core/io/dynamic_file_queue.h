@@ -37,7 +37,8 @@ class DynamicFileQueue {
     // Prevent future claims while existing leases remain valid for teardown/finalization.
     [[nodiscard]] common::Status stopClaims();
     // Only a validated, fresh tapered download can enable this before first claim.
-    [[nodiscard]] common::Status enableServiceAwareTail(bool forecast = false, bool delivery = false);
+    [[nodiscard]] common::Status enableServiceAwareTail(bool forecast = false, bool delivery = false,
+                                                        bool traceDecisions = false);
     // Sender-side, advisory measurement only. A stale report never fails an IO.
     bool observeDelivery(const WorkLease& lease, double bytesPerSecond);
     // Compatibility entry points are restricted to the original epoch. New executors retain handles.
@@ -119,7 +120,7 @@ class DynamicFileQueue {
         double delivery = 0;
     };
     std::vector<ServiceSample> service_;
-    bool forecast_ = false, delivery_ = false;
+    bool forecast_ = false, delivery_ = false, traceDecisions_ = false;
     bool slowForTail(std::size_t worker) const;
     std::vector<WorkItem> files_;
     std::vector<std::optional<Ready>> ring_;

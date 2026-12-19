@@ -1413,6 +1413,39 @@ TEST(DynamicFileQueueTest, TaperedRangesKeepIdentitiesAndDrainOnAvailableLanes) 
     EXPECT_EQ(odd.value().size(),16u);
 }
 
+TEST(DynamicFileQueueTest, SnapshotCanSeeDeliveryBeforeCommitWithoutChangingServiceChoice) {
+    for (const bool complete : {false, true}) {
+        auto f = tasks(1);
+        f.front().totalSize = 25000000000ULL;
+        f.front().chunkSize = 1U << 20;
+        auto ranges = expandPersistentFileRanges(f, 8, 2, true);
+        ASSERT_TRUE(ranges.isOk());
+        DynamicFileQueue q(ranges.value(), 8, 2, 32);
+        ASSERT_TRUE(q.enableServiceAwareTail(false, false, true).isOk());
+        const auto start = WorkClock::now();
+        for (unsigned i = 0; i < 8; ++i) {
+            auto lease = q.claim(q.worker(i).value(), start);
+            ASSERT_TRUE(lease.isOk() && lease.value());
+            const auto work = *lease.value();
+            ASSERT_TRUE(q.begin(work, start).isOk());
+            // Deliberately disagree with completed-service speed.
+            ASSERT_TRUE(q.observeDelivery(work, i == 4 ? 20 : 10));
+            EXPECT_FALSE(q.observeDelivery(work, 12));
+            if (i < 4 || (i == 4 && complete)) {
+                const auto end = start+std::chrono::milliseconds(i == 4 ? 1500 : 1000);
+                ASSERT_TRUE(q.awaitResult(work, end).isOk());
+                ASSERT_TRUE(q.commit(work, end).isOk());
+            }
+        }
+        // Without a returned result the fifth lane owns a further credit.
+        // After commit its slow service can still pick the adjacent short
+        // medium range even though its own ACK rate is the highest.
+        auto next = q.claim(4);
+        ASSERT_TRUE(next.isOk() && next.value());
+        EXPECT_EQ(next.value()->file.rangeId, complete ? 10U : 9U);
+    }
+}
+
 TEST(DynamicFileQueueTest, DeliveryOnlyCorroboratesSlowCompletedLongLeases) {
     for (int kind : {0,1,2}) {
         auto f=tasks(1);

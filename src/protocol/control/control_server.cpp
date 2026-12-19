@@ -1196,7 +1196,9 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
             std::move(expanded.value()), channels, window, channels*window*2, interleave);
         if (tapered && serviceAware && files.size() == 1 && channels == 8 && window == 2 &&
             files.front().chunkSize == (1U << 20) && core::io::eligibleTaperSize(files.front().totalSize)) {
-            auto enabled = created->queue->enableServiceAwareTail(forecast, delivery);
+            const char* trace = std::getenv("CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE");
+            auto enabled = created->queue->enableServiceAwareTail(forecast, delivery,
+                trace && std::string_view(trace) == "snapshot");
             if (!enabled.isOk()) return enabled;
         }
     }
