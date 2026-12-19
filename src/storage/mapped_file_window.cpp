@@ -245,6 +245,7 @@ void MappedFileWindow::consumeExtent(const PageBatch& batch, double waited,
         p.minorFaults += batch.minorFaults;
         p.majorFaults += batch.majorFaults;
         p.peak = std::max(p.peak, batch.peak);
+        p.preferredBatches += batch.preferred;
         p.node0 += batch.node == 0;
         p.node1 += batch.node == 1;
     } else {
@@ -272,8 +273,15 @@ void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
     // A rejected extent is counted once by accountCollapse. Keep readyEnd_
     // for that accounting, independently of ordinary-page readiness.
     const auto cutoff = stats_.pages.plannedBaseOffset;
+    auto& pages=stats_.pages;
+    if (blend_ && control_.paused() && control_.ready(offset) && offset % kFolioBytes == 0 &&
+        end-offset>=kFolioBytes && !pageFile_->bypass()) {
+        control_.resume();
+        ++pages.probeStarts;
+        bypassed_=false;
+    }
     const auto eligible = [&](std::uint64_t pos) {
-        return !bypassed_ && (!cutoff || pos < cutoff) && !pageFile_->bypass() && pos % kFolioBytes == 0 &&
+        return !bypassed_ && (!blend_ || !control_.paused()) && (!cutoff || pos < cutoff) && !pageFile_->bypass() && pos % kFolioBytes == 0 &&
                end - pos >= kFolioBytes && count <= kFolioBytes;
     };
     const std::uint64_t ordinaryBytes = cutoff ? (256U << 10) : (1U << 20);
@@ -333,7 +341,9 @@ void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
             batch = extent_.get();
             wait = std::chrono::duration<double>(std::chrono::steady_clock::now()-t).count();
         } else {
-            batch = (folio ? pageFile_ : ordinary_)->populateHere(address(offset), length, wait, offset);
+            batch = (folio ? pageFile_ : ordinary_)->populateHere(address(offset), length, wait, offset,
+                folio && blend_ && control_.retry(), false,
+                folio && consumer_ ? PagePreference::chooseNode() : -1);
         }
         consumeExtent(batch, wait, folio, ahead);
         if (folio) readyEnd_ = offset + batch.length;
@@ -343,23 +353,48 @@ void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
                 populateFrame_ = false;
                 return;
             }
+            if (blend_ && (batch.error==ENOMEM || batch.error==EAGAIN) && !pageFile_->bypass()) {
+                control_.pause(readyEnd_);
+                measured_=0;
+                work_=stall_=0;
+            }
             bypassed_ = true;
             continue;
         }
         extentEnd_ = offset + batch.length;
+        if (folio && blend_) {
+            work_+=batch.seconds;
+            stall_+=wait;
+            if (++measured_==16) {
+                const auto blocked=pages.lowWindow+pages.backlog;
+                const auto last=control_.overlap();
+                const bool reordered=PageFile::samplePressure(pressureSocket_,previousOutOfOrder_,pages);
+                const auto flags=pageFile_->pressure(pressureSocket_);
+                pages.hostLossWindows+=!!(flags & ReceivePressure::Loss);
+                pages.scarceWindows+=!!(flags & ReceivePressure::Scarce);
+                pages.hostKnownWindows+=!!(flags & ReceivePressure::Known);
+                control_.observe(work_/16,stall_/16,reordered || (flags & ReceivePressure::Loss),
+                                 pages.lowWindow+pages.backlog!=blocked,flags & ReceivePressure::Scarce,extentEnd_);
+                pages.adjustments+=last!=control_.overlap() || control_.paused();
+                measured_=0;
+                work_=stall_=0;
+            }
+        }
         break;
     }
     // One outstanding hint can overlap this batch's TCP and CRC work.
     // Never cross the 64 MiB mapping or the current V3 lease.
     if (!extentPool_ || extentEnd_ >= end) return;
     extentFolio_ = eligible(extentEnd_);
-    if (extentFolio_ ? !overlapFolio_ : (!ordinary_ || !ordinaryAhead_)) return;
+    if (extentFolio_ ? (!overlapFolio_ || (blend_ && !control_.overlap())) : (!ordinary_ || !ordinaryAhead_)) return;
     // A partial last frame uses the regular synchronous path. Do not
     // submit an operation the short-frame branch would only drain.
     if (!extentFolio_ && cutoff && end - extentEnd_ < ordinaryBytes) return;
     const auto bytes = extentFolio_ ? kFolioBytes : std::min(ordinaryBytes, end - extentEnd_);
     extent_ = extentPool_->scheduleExtent(extentFolio_ ? pageFile_ : ordinary_,
-                                         address(extentEnd_), bytes, extentEnd_);
+                                         address(extentEnd_), bytes, extentEnd_,
+                                         extentFolio_ && blend_ && control_.retry(),
+                                         extentFolio_ && consumer_ ? PagePreference::chooseNode() : -1);
 }
 
 int MappedFileWindow::drainPageJob(bool consume) {

@@ -26,6 +26,7 @@
 #include <netinet/in.h>
 #ifdef __linux__
 #include <ifaddrs.h>
+#include <netinet/tcp.h>
 #include <net/if.h>
 #include <cstring>
 #endif
@@ -244,6 +245,43 @@ Status receiverFileStatus(FrameStatusCode code, const std::string& relativePath)
     return Status::runtimeError("persistent receiver rejected file: " + relativePath);
 }
 double secondsSince(Clock::time_point start) { return std::chrono::duration<double>(Clock::now()-start).count(); }
+// Take exactly two TCP_INFO samples on the first long range per lane.
+// Never block or reserve work while waiting for a measurement.
+struct DeliveryInterval {
+    Clock::time_point start{}, first{};
+    std::uint64_t acked=0, lost=0, limited=0;
+    unsigned stage=0;
+    void sample(int fd, DynamicFileQueue& queue, const WorkLease& lease) {
+#ifdef __linux__
+        const auto now=Clock::now();
+        const auto elapsed=now-start;
+        if (stage>=2 || elapsed<std::chrono::milliseconds(stage ? 700 : 250)) return;
+        tcp_info info{};
+        socklen_t len=sizeof(info);
+        if (::getsockopt(fd,IPPROTO_TCP,TCP_INFO,&info,&len) ||
+            len<offsetof(tcp_info,tcpi_bytes_retrans)+sizeof(info.tcpi_bytes_retrans)) {
+            stage=2;
+            return;
+        }
+        if (++stage==1) {
+            if (elapsed>std::chrono::milliseconds(350)) { stage=2; return; }
+            first=now;
+            acked=info.tcpi_bytes_acked;
+            lost=info.tcpi_bytes_retrans;
+            limited=info.tcpi_rwnd_limited;
+            return;
+        }
+        if (elapsed>std::chrono::milliseconds(800) || info.tcpi_bytes_acked<=acked ||
+            info.tcpi_bytes_retrans<lost || info.tcpi_rwnd_limited<limited) return;
+        const auto seconds=std::chrono::duration<double>(now-first).count();
+        const auto rate=(info.tcpi_bytes_acked-acked)/seconds;
+        if (queue.observeDelivery(lease,rate) && std::getenv("CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE"))
+            std::fprintf(stderr,"CPNETFLUX_DELIVERY lane=%u rate=%.0f rebytes=%llu limited_us=%llu\n",
+                lease.owner.workerId,rate,static_cast<unsigned long long>(info.tcpi_bytes_retrans-lost),
+                static_cast<unsigned long long>(info.tcpi_rwnd_limited-limited));
+#endif
+    }
+};
 struct Timer {
     double* value; Clock::time_point start = Clock::now();
     ~Timer() { if (value) *value += secondsSince(start); }
@@ -1309,11 +1347,13 @@ class RangeFileCoordinator {
                                 std::string_view(tailTrial)=="gate" ? 2U : storage::PageWorkers::kMaximum);
                             if (std::string_view(tailTrial) == "probe") entry->ordinary->enableOrdinaryProbe();
                         }
-                        if ((!inlinePages || pipeline || tailTrial) && !context.pageWorkers)
+                        const bool blend = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_BLEND");
+                        if ((!inlinePages || pipeline || tailTrial || blend) && !context.pageWorkers)
                             context.pageWorkers = std::make_shared<storage::PageWorkers>(entry->preferredNode);
                         entry->pageFile = std::make_shared<storage::PageFile>(
                             *pageLimit, trialPages, rangeScopedGuard, folio ? storage::collapseTmpfsPage : nullptr,
                             folio && std::string_view(folio) == "stripe2m");
+                        if (blend) entry->pageFile->enablePressure();
                     } catch (const std::system_error& error) {
                         return Status::systemError("start tmpfs page workers", error.code().value());
                     }
@@ -1414,6 +1454,11 @@ class RangeFileCoordinator {
                     if (std::string_view(trial) == "retry") slot.mapped->enableBoundedRetry();
                     if (std::string_view(trial) == "pressure") slot.mapped->enablePressureSampling(plainTcpSocket);
                 }
+                if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_BLEND")) {
+                    slot.mapped->enableTransition(context.pageWorkers, nullptr, true);
+                    slot.mapped->enableBlend(plainTcpSocket, std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TRIAL") != nullptr);
+                }
+                if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_CONSUMER")) slot.mapped->preferConsumer();
                 if (const auto* tailTrial = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TAIL")) {
                     // A single, aligned 80% boundary across the entire file.
                     const auto cutoff = (id.totalSize / 5 * 4 / storage::kFolioBytes) * storage::kFolioBytes;
@@ -2382,6 +2427,12 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
             ? std::size_t(socket->dataPayloadLimit() - 4)
             : std::min<std::size_t>(std::max<std::size_t>(options.bufferSize, 1), PersistentDataSession::kMaxPayload - 4);
         const auto kPipelineChunks = pipelineDepth.value();
+        const auto* dispatch=std::getenv("CPNETFLUX_EXPERIMENTAL_TCP_TAIL");
+        const bool measureDelivery=dispatch && std::string_view(dispatch)=="delivery" && id.rangeCount==32 &&
+            ready && lease && id.rangeId && id.rangeId<=8 && !id.attempt &&
+            socket->transport()==DataTransport::Tcp && !socket->tlsEnabled();
+        DeliveryInterval delivery;
+        if (measureDelivery) delivery.start=Clock::now();
         timing.rangeObservationEnabled = observeRanges(*stats);
         if (timing.rangeObservationEnabled) timing.laneTid = ::gettid();
         auto& senderCpu = timing.senderCpuObservation;
@@ -2665,6 +2716,8 @@ common::Status sendPersistentTree(FramedDataSocket* socket, const std::string& r
                 return written;
             };
             status = writePayload(bytes, wireLength);
+            if (measureDelivery && delivery.stage<2 && status.isOk() && !(chunkIndex%16))
+                delivery.sample(socket->fd(), *ready, *lease);
             if (controller && !plainFile && status.isOk())
                 controller->recordSent(length, compressionWaitSeconds,
                     secondsSince(payloadStarted), Clock::now());
@@ -3006,7 +3059,14 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         return Status::invalidArgument("header lookahead requires fresh frame population without WAITALL");
     const auto* deviceHint = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_DEVICE");
     const auto* tail = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TAIL");
-    if (deviceHint || tail) {
+    const auto* blend = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_BLEND");
+    const auto* consumer = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_CONSUMER");
+    const auto* drain = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_DRAIN");
+    for (const auto* setting : {blend, consumer, drain}) {
+        if (setting && (std::string_view(setting)!="1" || deviceHint || tail))
+            return Status::invalidArgument("incompatible TCP receive controls");
+    }
+    if (deviceHint || tail || blend || consumer || drain) {
         const bool inlineTrial = !experiment && large && std::string_view(large) == "inline2m";
         const bool stripedTrial = trial == "overlap6" && large && std::string_view(large) == "stripe2m";
         if (!frameHint || !automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes ||
@@ -3554,6 +3614,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         // One target per leased range. The scoped per-thread preference is
         // restored whenever the job yields, exits or falls back to base pages.
         storage::ReadFeedback feedbackController;
+        storage::FrameDrain frameDrain;
+        TcpReadStats drainIo;
         storage::PagePreparationStats feedbackStats;
         const int rangeTarget = preferRange && timing.tmpfsMode == TmpfsMode::HandoffReadv &&
             rangeEntry && rangeEntry->pageFile && !rangeEntry->pageFile->bypass()
@@ -3628,11 +3690,15 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                                 // receiveDirect validated the leased offset and remaining length.
                                 const bool more = lookahead && id.rangeId &&
                                     destination.size() < id.rangeOffset + id.rangeLength - receivedHeader.offset;
+                                auto* ioStats=receiverCpu.enabled ? &receiverCpu.directIo : (drain ? &drainIo : nullptr);
+                                const auto shorts=drain ? ioStats->shortReturns : 0;
                                 status = PersistentDataSession::readDataPayloadInto(socket, receivedHeader,
                                     destination.data(), destination.size(), &expectedChecksum,
-                                    waitFrame || (feedback && feedbackController.coalesce(
+                                    waitFrame || (drain && frameDrain.wait()) || (feedback && feedbackController.coalesce(
                                         socket->fd(), destination.size(), feedbackStats)),
-                                    more ? &pendingHeader : nullptr, receiverCpu.enabled ? &receiverCpu.directIo : nullptr);
+                                    more ? &pendingHeader : nullptr, ioStats);
+                                if (drain && status.isOk())
+                                    frameDrain.complete(socket->fd(),ioStats->shortReturns!=shorts,feedbackStats);
                             }
                             directReadSeconds += secondsSince(readStarted);
                             if (!status.isOk()) return status;
@@ -4042,7 +4108,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         tracePersistentProtocol("receiver", "commit_begin", channelIndex, &id);
         if (rangeEntry) {
             const auto checkpoint = RangeFileCoordinator::flush(rangeEntry, id, observation, &timing.mappedWrite);
-            if (feedback) {
+            if (feedback || drain) {
                 auto& p = timing.mappedWrite.pages;
                 p.feedbackFrames = feedbackStats.feedbackFrames;
                 p.feedbackSamples = feedbackStats.feedbackSamples;
@@ -4366,6 +4432,9 @@ void appendPersistentFileTimings(std::ostream& out, const std::vector<Persistent
             << ",\"baseline_bytes\":" << t.mappedWrite.pages.baselineBytes
             << ",\"baseline_gbps\":" << t.mappedWrite.pages.baselineGbps
             << ",\"probe_starts\":" << t.mappedWrite.pages.probeStarts
+            << ",\"host_loss_windows\":" << t.mappedWrite.pages.hostLossWindows
+            << ",\"host_known_windows\":" << t.mappedWrite.pages.hostKnownWindows
+            << ",\"scarce_windows\":" << t.mappedWrite.pages.scarceWindows
             << ",\"probe_windows\":" << t.mappedWrite.pages.probeWindows
             << ",\"probe_gbps\":" << t.mappedWrite.pages.probeGbps
             << ",\"guard_exits\":" << t.mappedWrite.pages.exits

@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <fstream>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -281,6 +282,21 @@ int run(int argc, char** argv) {
     const bool memory = sender ? mode != "ff" : memoryTarget;
     const auto path = (fs::path(root) / id.relativePath).string();
     auto prep = Clock::now();
+    const auto vm = [&] {
+        std::array<std::uint64_t,4> result{};
+        if (!sender && measure) {
+            std::ifstream stream("/proc/vmstat");
+            std::string key;
+            std::uint64_t value=0;
+            while (stream>>key>>value) {
+                if (key=="numa_hint_faults") result[0]=value;
+                if (key=="numa_hint_faults_local") result[1]=value;
+                if (key=="numa_pages_migrated") result[2]=value;
+                if (key=="pgmigrate_success") result[3]=value;
+            }
+        }
+        return result;
+    };
     Usage prepUsage;
     Arena arena(memory ? n : 0, mapped && !sender);
     if (sender) {
@@ -327,6 +343,7 @@ int run(int argc, char** argv) {
     else require(first.readAll(echo.data(), echo.size()));
     check(hello == echo, "peer acknowledgement mismatch");
     Usage before;
+    const auto initialVm=vm();
     auto start = Clock::now();
     std::vector<std::jthread> threads;
     for (unsigned i = 0; i < lanes; ++i) threads.emplace_back([&, i] {
@@ -350,6 +367,12 @@ int run(int argc, char** argv) {
     threads.clear();
     auto seconds = elapsed(start);
     Usage after;
+    if (!sender && measure) {
+        const auto finalVm=vm();
+        std::cerr << "CPNETFLUX_NUMA";
+        for (std::size_t i=0;i<finalVm.size();++i) std::cerr << " " << finalVm[i]-initialVm[i];
+        std::cerr << "\n";
+    }
     if (!sender && std::getenv("CPNETFLUX_BENCH_INTERVALS"))
         std::cerr << "CPNETFLUX_PHASE " << preparation << " "
                   << std::chrono::duration<double>(start-prep).count() << " " << seconds << "\n";

@@ -1177,7 +1177,8 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
         }
         const char* tail = std::getenv("CPNETFLUX_EXPERIMENTAL_TCP_TAIL");
         const bool forecast = tail && std::string_view(tail) == "forecast";
-        const bool serviceAware = forecast || (tail && std::string_view(tail) == "service");
+        const bool delivery = tail && std::string_view(tail) == "delivery";
+        const bool serviceAware = delivery || forecast || (tail && std::string_view(tail) == "service");
         const bool tapered = tail && (std::string_view(tail) == "taper" || serviceAware) && !managedGrant &&
             !resume && !compressionCodecs && dataBytes == 262144 &&
             policyOptions.dataTransport == core::io::DataTransport::Tcp &&
@@ -1195,7 +1196,7 @@ common::Result<std::shared_ptr<DynamicDirectory>> acquireDynamicDirectory(
             std::move(expanded.value()), channels, window, channels*window*2, interleave);
         if (tapered && serviceAware && files.size() == 1 && channels == 8 && window == 2 &&
             files.front().chunkSize == (1U << 20) && core::io::eligibleTaperSize(files.front().totalSize)) {
-            auto enabled = created->queue->enableServiceAwareTail(forecast);
+            auto enabled = created->queue->enableServiceAwareTail(forecast, delivery);
             if (!enabled.isOk()) return enabled;
         }
     }

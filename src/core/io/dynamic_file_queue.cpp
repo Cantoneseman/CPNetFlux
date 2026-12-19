@@ -175,7 +175,7 @@ DynamicFileQueue::DynamicFileQueue(std::vector<WorkItem> files,
         fill();
     }
 }
-common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast) {
+common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast, bool delivery) {
     std::lock_guard lock(mutex_);
     if (!status_.isOk()) return status_;
     if (leasesIssued_ || scheduler_ || staticChannelAffinity_ || rangeAffinity_ ||
@@ -192,12 +192,35 @@ common::Status DynamicFileQueue::enableServiceAwareTail(bool forecast) {
     }
     service_.resize(workers_.size());
     forecast_ = forecast;
+    delivery_ = delivery;
     return common::Status::ok();
+}
+
+bool DynamicFileQueue::observeDelivery(const WorkLease& lease, double rate) {
+    std::lock_guard lock(mutex_);
+    if (!delivery_ || !(rate>0 && rate<=std::numeric_limits<double>::max()) || workEverRequeued_) return false;
+    auto found=find(lease);
+    if (!found.isOk()) return false;
+    const auto& current=found.value()->lease;
+    if (current.state!=WorkLeaseState::InFlight || current.file.rangeId>8 ||
+        current.file.attempt || current.deadline<=WorkClock::now()) return false;
+    auto& signal=service_[current.owner.workerId];
+    if (signal.lease!=current.leaseId || signal.delivery!=0) return false;
+    signal.delivery=rate;
+    return true;
 }
 
 bool DynamicFileQueue::slowForTail(std::size_t worker) const {
     const auto cost = service_[worker].secondsPerByte;
     if (cost <= 0) return false;
+    if (delivery_) {
+        const auto& me=service_[worker];
+        if (me.swapped || me.delivery<=0) return false;
+        // Require independent corroboration, never use ACK timing alone.
+        if (std::count_if(service_.begin(),service_.end(),[&](const auto& other) {
+            return other.delivery>1.15*me.delivery;
+        })<3) return false;
+    }
     // Require three distinct, substantially faster observations. With at
     // most eight slots this is a bounded scan only at lease boundaries.
     if (forecast_) {
@@ -526,13 +549,16 @@ common::Result<std::optional<WorkLease>> DynamicFileQueue::claim(const WorkerCon
                 const auto length = ring_[head_]->item.file.rangeLength;
                 for (std::size_t i = 1; i + 1 < size_; ++i) {
                     const auto slot = (head_ + i) % ring_.size();
+                    // At decimal object sizes adjacent medium ranges can differ
+                    // by one alignment unit. Delivery only takes a true tail.
+                    if (delivery_ && ring_[slot] && ring_[slot]->item.file.rangeId<=16) continue;
                     if (ring_[slot] && ring_[slot]->item.file.rangeLength < length) {
                         if (std::getenv("CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE"))
                             std::fprintf(stderr, "CPNETFLUX_TAIL lane=%u head=%llu selected=%llu\n",
                                 owner.workerId, static_cast<unsigned long long>(ring_[head_]->item.file.rangeId),
                                 static_cast<unsigned long long>(ring_[slot]->item.file.rangeId));
                         selected = slot;
-                        if (forecast_) service_[owner.workerId].swapped = true;
+                        if (forecast_ || delivery_) service_[owner.workerId].swapped = true;
                         break;
                     }
                 }

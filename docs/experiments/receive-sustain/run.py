@@ -57,6 +57,8 @@ def snapshot():
         'findmnt -n -o FSTYPE,OPTIONS /dev/shm']
     result={c:output('bash','-eo','pipefail','-c',c) for c in checks}
     assert dev in result[checks[0]] and result[checks[-1]].startswith('tmpfs')
+    balance=P('/proc/sys/kernel/numa_balancing')
+    result['numa_balancing']=balance.read_text().strip() if balance.exists() else 'unknown'
     result['numa_online']=P('/sys/devices/system/node/online').read_text().strip()
     result['memory_allowed']=re.search(r'Mems_allowed_list:\s*(.+)',P('/proc/self/status').read_text())[1]
     return result
@@ -78,7 +80,7 @@ def service(v,port,layout='',measure_service=False):
     server_env=env.copy()
     if layout=='fine':server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='8'
     if layout=='flat':server_env['CPNETFLUX_TCP_RANGES_PER_CHANNEL']='4'
-    if layout in ('taper','service','forecast'):
+    if layout in ('taper','service','forecast','delivery'):
         server_env['CPNETFLUX_EXPERIMENTAL_TCP_TAIL']=layout
         if measure_service:server_env['CPNETFLUX_EXPERIMENTAL_SERVICE_TRACE']='1'
 
@@ -110,6 +112,9 @@ def stats():
     vm=P('/proc/vmstat').read_text()
     for key in ('oom_kill','compact_stall','compact_success','compact_fail','thp_collapse_alloc','thp_collapse_alloc_failed','pgmajfault','pswpin'):
         s[key]=int(re.search(r'^'+key+r' (\d+)',vm,re.M)[1])
+    for key in ('numa_hint_faults','numa_hint_faults_local','numa_pages_migrated','pgmigrate_success','pgmigrate_fail'):
+        count=re.search(r'^'+key+r' (\d+)',vm,re.M)
+        if count:s[key]=int(count[1])
     s['free_2m_units']={fields[1].strip(','):sum(int(n)*(1<<(i-9)) for i,n in enumerate(fields[4:]) if i>=9)
         for fields in map(str.split,P('/proc/buddyinfo').read_text().splitlines()) if fields[3]=='Normal'}
     s['nodes']={p.parent.name:dict(re.findall(r'(MemTotal|MemFree|FilePages|Shmem|AnonPages):\s+(\d+)',p.read_text()))
@@ -237,6 +242,12 @@ def run(k,label,src,alg,v,port):
     # Layout is selected only by the sender, independent of receiver trial.
     if '-partition' in out.name or '-budget' in out.name or '-blend' in out.name:
         opts['CPNETFLUX_EXPERIMENTAL_RX_COUNTS']='1'
+    for arm,fields in [('joint',('BLEND','DRAIN','CONSUMER')),('blend',('BLEND',)),
+                       ('drain',('DRAIN',)),('place',('CONSUMER',)),('ack',())]:
+        if alg.startswith(arm):
+            for field in fields:opts['CPNETFLUX_EXPERIMENTAL_RX_'+field]='1'
+            alg=alg.removeprefix(arm)
+            break
     if alg.startswith('device'):
         opts['CPNETFLUX_EXPERIMENTAL_RX_DEVICE']='1'
         alg=alg.removeprefix('device')
@@ -448,7 +459,7 @@ def control():
                 for dispatch in ('','smart','forecast')
                 for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
                 for layout in ('','stripe')} | {
-                prefix+path for prefix in ('peek','device','sync','ahead','demand','probe','block','interleave','local','gate')
+                prefix+path for prefix in ('place','drain','blend','joint','ack','peek','device','sync','ahead','demand','probe','block','interleave','local','gate')
                 for path in ('packedsmarttaper','packedoverlap6stripetaper')}
             if k=='gb25':
                 assert all(m=='auto' or m.endswith('taper') for m in algorithms)
@@ -482,9 +493,9 @@ def control():
                         # Retain identical control and data ports.
                         layout=next((x for x in ('fine','flat','taper') if alg.endswith(x)),'')
                         if any(x.endswith(('fine','flat','taper')) for x in algorithms):
-                            dispatch='service' if 'smart' in alg else 'forecast' if 'forecast' in alg else layout
+                            dispatch='delivery' if alg.startswith('ack') else 'service' if 'smart' in alg else 'forecast' if 'forecast' in alg else layout
                             call(src,service,v,ports[v],dispatch,
-                                 dispatch in ('service','forecast') and not out.name.startswith('rx-bare'))
+                                 dispatch in ('service','forecast','delivery') and not out.name.startswith('rx-bare'))
                         for attempt in range(1200):
                             if not bacs_active() and not call(2,bacs_active) and ip(2) not in output('ss','-Htn','state','established'):
                                 a0=stats()
@@ -506,7 +517,7 @@ def control():
                         time.sleep(.085)
                         b=both(finish)
                         assert not call(2,bacs_active) and not bacs_active()
-                        row={'sync':min(sync),'label':label,'src':src,'k':k,'i':rep,'alg':alg,'layout':layout,'service':('smart' in alg),'forecast':('forecast' in alg),'bytes':total,'before':a,'after':b,'result':res}
+                        row={'sync':min(sync),'label':label,'src':src,'k':k,'i':rep,'alg':alg,'layout':layout,'delivery':alg.startswith('ack'),'service':('smart' in alg and not alg.startswith('ack')),'forecast':('forecast' in alg),'bytes':total,'before':a,'after':b,'result':res}
                         save(label,row)
                         if res['rc']:raise RuntimeError(res.get('failure','client failed'))
                         cp=res['report']
@@ -559,9 +570,9 @@ def control():
                                 assert sum(p['frame_bytes']+p['collapsed_bytes'] for p in pages)+demand==total
                                 assert not any(p['frame_failures'] for p in pages)
                             if huge and alg!='folio':
-                                if 'overlap' in alg:
+                                if 'overlap' in alg or alg.startswith(('blend','joint')):
                                     assert all(p['inline_batches']+p['ahead_batches']==p['batches'] for p in pages)
-                                    assert sum(p['ahead_batches'] for p in pages)>0
+                                    if not alg.startswith(('blend','joint')):assert sum(p['ahead_batches'] for p in pages)>0
                                     if 'overlap4' in alg or 'overlap6' in alg:
                                         assert max(p['peak'] for p in pages)<=int(alg.split('overlap')[1][0])
                                 else:

@@ -60,6 +60,13 @@ class MappedFileWindow {
     // Only for fresh, sequential inline folios with frame population.
     void enableTransition(std::shared_ptr<PageWorkers> pool,
                           std::shared_ptr<PageFile> ordinary, bool overlapFolio);
+    void enableBlend(int socket, bool overlap) noexcept {
+        if (!overlapFolio_ || !extentPool_ || ordinary_) return;
+        blend_ = true;
+        pressureSocket_ = socket;
+        control_.start(overlap);
+    }
+    void preferConsumer() noexcept { consumer_ = true; }
     // Reorder hints only inside the current writable mapping and live lease.
     enum class Order { Off, Block, Interleave, Local };
     void setPartitionOrder(Order value) noexcept { order_ = value; }
@@ -105,6 +112,10 @@ class MappedFileWindow {
     std::shared_ptr<FrameGate> frameGate_;
     std::future<PageBatch> extent_;
     std::uint64_t extentEnd_ = 0;
+    bool consumer_ = false, blend_ = false;
+    ExtentControl control_;
+    unsigned measured_ = 0;
+    double work_ = 0, stall_ = 0;
     Order order_ = Order::Off;
     bool extentFolio_ = false, overlapFolio_ = false, ordinaryAhead_ = true, demand_ = false;
     double batchCpu_ = 0;

@@ -1413,6 +1413,44 @@ TEST(DynamicFileQueueTest, TaperedRangesKeepIdentitiesAndDrainOnAvailableLanes) 
     EXPECT_EQ(odd.value().size(),16u);
 }
 
+TEST(DynamicFileQueueTest, DeliveryOnlyCorroboratesSlowCompletedLongLeases) {
+    for (int kind : {0,1,2}) {
+        auto f=tasks(1);
+        f[0].totalSize=25000000000ULL;
+        f[0].chunkSize=1U<<20;
+        auto ranges=expandPersistentFileRanges(f,8,2,true);
+        ASSERT_TRUE(ranges.isOk());
+        DynamicFileQueue q(ranges.value(),8,2,32);
+        ASSERT_TRUE(q.enableServiceAwareTail(false,true).isOk());
+        const auto start=WorkClock::now();
+        std::vector<WorkLease> first;
+        for (unsigned i=0;i<8;++i) {
+            auto lease=q.claim(q.worker(i).value(),start);
+            ASSERT_TRUE(lease.isOk() && lease.value());
+            first.push_back(*lease.value());
+            EXPECT_FALSE(q.observeDelivery(first.back(),1));
+            ASSERT_TRUE(q.begin(first.back(),start).isOk());
+        }
+        ASSERT_LT(ranges.value()[9].rangeLength,ranges.value()[8].rangeLength);
+        for (unsigned i=0;i<5;++i) {
+            const auto& work=first[i];
+            auto stale=work;
+            ++stale.leaseId;
+            EXPECT_FALSE(q.observeDelivery(stale,1));
+            EXPECT_FALSE(q.observeDelivery(work,0));
+            EXPECT_TRUE(q.observeDelivery(work,i==4 && kind!=0 ? 5 : 10));
+            EXPECT_FALSE(q.observeDelivery(work,1));
+            const auto end=start+std::chrono::milliseconds(i==4 && kind!=1 ? 1500 : 1000);
+            ASSERT_TRUE(q.awaitResult(work,end).isOk());
+            ASSERT_TRUE(q.commit(work,end).isOk());
+            EXPECT_FALSE(q.observeDelivery(work,1));
+        }
+        auto next=q.claim(4);
+        ASSERT_TRUE(next.isOk() && next.value());
+        EXPECT_EQ(next.value()->file.rangeId,kind==2 ? 17U : 9U);
+    }
+}
+
 TEST(DynamicFileQueueTest, ServiceTimeCanOnlyReorderUnclaimedTaperedWork) {
     for (bool adaptive : {false, true}) {
         auto f = tasks(1);

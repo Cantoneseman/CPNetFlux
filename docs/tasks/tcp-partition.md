@@ -9,3 +9,9 @@
 初测只保留 68aeaa5 上两端匹配的 layout 与逐线程数据及单独采样。更正早期口头说明，正式布局为 block、2 MiB interleave、按 getcpu 排序的 local 及 merge，256 KiB 是每次写入粒度。内存基准首批 8 GiB 未在启动前核对 bench SHA，不入选。扩展 tools/perf/cpnetflux_v3_memory_bench.cpp 和 tools/test/run_cpnetflux_v3_memory.py 及实验审计脚本。CP 内只允许当前活跃映射和租约内的同步提示顺序变化，每次最多 32 MiB，另外独立比较普通页 2 个许可；不提前确认、不跨租约，保留短帧。对 80% 软件切点与自然供应分别报告。正式组可采每租约结束一次的页数字节，关闭 CPU、时间轴和栈采样。
 
 68aeaa5cc44ed24d5eeaa27f3667fccaf962af51 已推送并回读。探针两端 SHA cc76a50982f67b65bbe9fc37b8173ec2cf6f51eb272f66e0a1b537339c7c3b3d。两端 2 GiB 同步准备组，计入完整合并的配对时间 R1 +129.06%，R2 +109.31%。停止拆分文件，继续验证单文件映射内顺序及并发。R1 68 项定向测试通过，新增租约界限和匿名、映射热冷对照，命令 ctest --test-dir build -j1 -R 'ReceiveLocality|TmpfsPagePipeline|MappedFileWindow|MappedCollapse|cpnetflux_v3_memory_smoke'。
+
+### TCP 接收与租约实验计划
+
+在 8cbab2514dfcef904351e9407ebe7d440e5cff48 双向独立 SHA 验证的基础上，比较仅消费线程位置、仅短读合并、仅准备控制、三者组合、仅发送侧交付信号，以及同版 auto 和原候选。实现涉及 tmpfs_receive_pipeline、mapped_file_window、persistent_tree_transfer、dynamic_file_queue、control_server、两项单元测试及 receive-sustain/run.py、receive-25gb/resume25.py、tcp-partition。默认关闭。不依赖主机名。检测不到计数时保留可用局部信号。发送端观测 ACK、重传和窗口限制，接收端读取积压、乱序、接收窗口、内存及 OOB，双方不增加协议字段。只允许未发出的租约调换位置，不能干预恢复、校验、重试和取消。加入 transient / hard failure、短尾、错误租约、无证据不改序等门禁。关闭跟踪的双向各四对，每对都在本轮同一版本完成，按端到端和网络健康决定是否保留。负结果不提升到默认。
+
+R1 139/139 定向通过。首次编译发现新成员和既有 pressure_ 同名，改名。首次租约测试发现 25 GB 对齐后的第 10 段比第 9 段短 2 MiB，提前触发了按长度选择，试改领取顺序也未解决。保留 8 个真实首租约的测试和旧算法，只为新 delivery 增加范围类别门槛。补采两端 NUMA 提示缺页、迁移及 tools/perf/cpnetflux_v3_memory_bench.cpp 数据段计数。取消时仍排空映射借用。下一步两端同版扩大门禁、断点恢复、诊断及四轮正反序。

@@ -77,6 +77,7 @@ struct PagePreparationStats {
     unsigned queuePeak = 0;
     std::uint64_t batches = 0, bytes = 0, waits = 0, failures = 0;
     std::uint64_t minorFaults = 0, majorFaults = 0;
+    std::uint64_t hostLossWindows = 0, scarceWindows = 0, hostKnownWindows = 0;
     std::uint64_t samples = 0, lowWindow = 0, backlog = 0, adjustments = 0;
     std::uint64_t node0 = 0, node1 = 0;
     std::uint32_t peak = 0, limit = 0;
@@ -179,11 +180,55 @@ class OrdinaryProbe {
     double baselineRate_ = 0, baselineCost_ = 0;
 };
 
+// One shared, read-only observation per file per 50 ms. A competing
+// receiver uses the last complete sample without waiting for an ioctl.
+class ReceivePressure {
+ public:
+    enum : unsigned { Scarce = 1, Loss = 2, Known = 4 };
+    unsigned poll(int socket) noexcept;
+ private:
+    void discover(int socket);
+    unsigned sample(int socket);
+    std::mutex mutex_;
+    std::chrono::steady_clock::time_point next_{};
+    std::atomic<unsigned> last_{0};
+    bool tried_ = false, haveCount_ = false;
+    unsigned index_ = 0, count_ = 0;
+    std::uint64_t previous_ = 0;
+    char device_[64]{};
+    std::vector<std::uint64_t> values_;
+};
+
+// Decision state belongs to one V3 lease. A transient rejection may skip
+// 32 then 64 MiB, never borrow a different lease or spin on the same extent.
+class ExtentControl {
+ public:
+    void start(bool overlap) noexcept { overlap_ = overlap; }
+    bool overlap() const noexcept { return overlap_; }
+    bool ready(std::uint64_t pos) const noexcept { return !paused_ || pos >= resume_; }
+    bool paused() const noexcept { return paused_; }
+    bool retry() const noexcept { return attempts_ < 2; }
+    void resume() noexcept { paused_ = false; ++attempts_; }
+    void pause(std::uint64_t next) noexcept {
+        paused_ = true;
+        const auto gap = attempts_ == 0 ? (32ULL << 20) : (64ULL << 20);
+        resume_ = !retry() || next > UINT64_MAX-gap ? UINT64_MAX : next+gap;
+    }
+    void observe(double seconds, double stall, bool pressure, bool backlog, bool scarce,
+                 std::uint64_t next) noexcept;
+ private:
+    std::uint64_t resume_ = 0;
+    unsigned attempts_ = 0, slow_ = 0, quiet_ = 0;
+    bool overlap_ = false, paused_ = false;
+};
+
 class PageFile {
     friend class PageWorkers;
  public:
     explicit PageFile(unsigned fixed, bool trial = false, bool rangeScopedGuard = false,
                       CollapsePage collapse = nullptr, bool stripe = false);
+    void enablePressure() { hostPressure_ = std::make_unique<ReceivePressure>(); }
+    unsigned pressure(int socket) const noexcept { return hostPressure_ ? hostPressure_->poll(socket) : 0; }
     // Construct before sharing the file with any receiver.
     void enableOrdinaryProbe() {
         if (!largeFolio() && control_.limit() == 8 && !ordinaryProbe_)
@@ -200,8 +245,9 @@ class PageFile {
     }
     static bool samplePressure(int socket, std::uint32_t& prior, PagePreparationStats& stats);
     PageBatch populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset,
-                           bool allowRetry = false, bool pressured = false);
+                           bool allowRetry = false, bool pressured = false, int consumer = -1);
  private:
+    std::unique_ptr<ReceivePressure> hostPressure_;
     std::unique_ptr<OrdinaryProbe> ordinaryProbe_;
     std::counting_semaphore<8> permits_;
     std::counting_semaphore<4> pressurePermits_{4};
@@ -221,10 +267,26 @@ class PageFile {
     std::chrono::steady_clock::time_point since_;
 };
 
-// Shared by all files in one transfer. Each live receive mapping owns at most
-// one outstanding job. Workers never need a transaction or range lock.
-// Only the payload already described by the validated DATA header may be
-// coalesced. An occupied queue or low window always restores immediate readv.
+// Per-lease short-read history. Never wait beyond the validated DATA
+// payload. The next group is a new readv probe even on a persistently
+// starved connection. A full socket queue cancels the extra wait.
+class FrameDrain {
+ public:
+    bool wait() const noexcept { return wait_; }
+    bool due() const noexcept { return frames_==31 && !wait_; }
+    void observe(bool shortRead, bool available) noexcept {
+        short_+=shortRead;
+        if (++frames_<32) return;
+        wait_=!wait_ && available && short_>=8;
+        frames_=short_=0;
+    }
+    void complete(int socket, bool shortRead, PagePreparationStats& stats);
+ private:
+    bool wait_=false;
+    unsigned frames_=0, short_=0;
+};
+
+// An occupied queue or low window restores immediate readv.
 class ReadFeedback {
  public:
     bool update(bool pressure, bool blocked) noexcept {
@@ -238,6 +300,7 @@ class ReadFeedback {
     std::size_t remaining_ = 0;
 };
 
+// A live mapping owns at most one outstanding job.
 class PageWorkers {
  public:
     static constexpr unsigned kMaximum = 8;
@@ -249,7 +312,8 @@ class PageWorkers {
     PageWorkers& operator=(const PageWorkers&) = delete;
     std::future<PageBatch> schedule(std::shared_ptr<PageFile> file, void* start, std::size_t bytes);
     std::future<PageBatch> scheduleExtent(std::shared_ptr<PageFile> file, void* start,
-                                          std::size_t bytes, std::uint64_t offset);
+                                          std::size_t bytes, std::uint64_t offset,
+                                          bool transient = false, int consumer = -1);
     // True means receive the next block without preparation.
     bool directBlock(PageFile& file, std::uint64_t received, double cpu, int socket,
                      std::uint32_t& prior, PagePreparationStats& stats);
@@ -268,7 +332,8 @@ class PageWorkers {
         std::promise<PageBatch> done;
         unsigned queueDepth = 0;
         std::uint64_t offset = 0;
-        bool extent = false;
+        bool extent = false, transient = false;
+        int consumer = -1;
     };
     std::future<PageBatch> enqueue(Job job);
     void run(int preferredNode);

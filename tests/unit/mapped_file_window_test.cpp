@@ -1529,6 +1529,78 @@ TEST(TmpfsPagePipeline, OneFolioAheadDrainsBeforeCloseAndFallsBackOnLateRejectio
     }
 }
 
+TEST(TmpfsPagePipeline, BoundedDrainRestoresReadvOnBacklogAndAfterOneBurst) {
+    cpnetflux::storage::FrameDrain drain;
+    for (int i=0;i<32;++i) drain.observe(true,false);
+    EXPECT_FALSE(drain.wait());
+    for (int i=0;i<32;++i) drain.observe(i<8,true);
+    EXPECT_TRUE(drain.wait());
+    for (int i=0;i<32;++i) drain.observe(true,true);
+    EXPECT_FALSE(drain.wait());
+    for (int i=0;i<32;++i) drain.observe(i<7,true);
+    EXPECT_FALSE(drain.wait());
+}
+
+TEST(TmpfsPagePipeline, BlendRequiresTwoWindowsAndBoundsPressureAndRecovery) {
+    cpnetflux::storage::ExtentControl control;
+    control.start(false);
+    control.observe(.001,0,false,true,false,0);
+    EXPECT_FALSE(control.overlap());
+    control.observe(.001,0,false,true,false,0);
+    EXPECT_TRUE(control.overlap());
+    control.observe(.001,0,true,false,false,0);
+    EXPECT_FALSE(control.overlap());
+    for (unsigned i=0;i<2;++i) {
+        control.observe(.002,0,false,true,true,0);
+        EXPECT_FALSE(control.paused());
+        control.observe(.002,0,false,true,true,0);
+        EXPECT_TRUE(control.paused());
+        EXPECT_FALSE(control.ready((32ULL<<20<<i)-1));
+        EXPECT_TRUE(control.ready(32ULL<<20<<i));
+        control.resume();
+    }
+    EXPECT_FALSE(control.retry());
+    control.pause(0);
+    EXPECT_FALSE(control.ready(1ULL<<40));
+}
+
+TEST(TmpfsPagePipeline, BlendChargesEveryByteOnceAcrossAsyncRetryAndShortTail) {
+    using namespace cpnetflux::storage;
+    constexpr std::size_t end=40*kFolioBytes+129;
+    constexpr std::size_t frame=256U<<10;
+    for (int error : {EAGAIN, EINVAL}) {
+        WindowFile tmp;
+        ASSERT_TRUE(tmp.file.resize(end).isOk());
+        static std::atomic<int> seen;
+        static int fail;
+        seen=0;
+        fail=error;
+        auto file=std::make_shared<PageFile>(6,false,false,+[](void*,std::size_t) {
+            return ++seen==2 ? fail : 0;
+        });
+        MappedFileWindow w(tmp.file.fd(),end);
+        w.prepareInline(file,end);
+        w.enableFramePopulation();
+        w.enableTransition(std::make_shared<PageWorkers>(),nullptr,true);
+        w.enableBlend(-1,true);
+        w.preferConsumer();
+        for (std::size_t i=0;i<end;i+=frame) {
+            const auto length=std::min(frame,end-i);
+            ASSERT_TRUE(w.writableSpan(i,length).isOk());
+            w.recordDirectReceive(length);
+        }
+        ASSERT_TRUE(w.close().isOk());
+        const auto& pages=w.stats().pages;
+        EXPECT_EQ(pages.failures,1U);
+        EXPECT_EQ(pages.probeStarts,error==EAGAIN ? 1U : 0U);
+        EXPECT_EQ(file->bypass(),error!=EAGAIN);
+        EXPECT_EQ(pages.collapsedBytes,(error==EAGAIN ? 23U : 1U)*kFolioBytes);
+        EXPECT_EQ(pages.bypassBytes+pages.collapsedBytes,end);
+        EXPECT_EQ(pages.frameBytes,pages.bypassBytes);
+        EXPECT_EQ(w.stats().directReceivedBytes,end);
+    }
+}
+
 TEST(TmpfsPagePipeline, ReadFeedbackImmediatelyReleasesBackloggedStreams) {
     using namespace cpnetflux::storage;
     ReadFeedback feedback;

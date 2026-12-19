@@ -8,6 +8,13 @@
 #ifdef __linux__
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <net/if.h>
+#include <ifaddrs.h>
+#include <linux/ethtool.h>
+#include <linux/sockios.h>
+#include <cstring>
+#include <fstream>
+#include <sstream>
 #include <linux/mempolicy.h>
 #include <sys/resource.h>
 #include <sys/ioctl.h>
@@ -292,6 +299,123 @@ PageFile::PageFile(unsigned fixed, bool trial, bool rangeScopedGuard, CollapsePa
       stripeNodes_(stripe && collapse ? PagePreference::allowedNodes() : 0),
       control_(fixed), since_(Clock::now()) {}
 
+void ExtentControl::observe(double seconds, double stall, bool pressure, bool backlog,
+                            bool scarce, std::uint64_t next) noexcept {
+    // Costs are means per 2 MiB, in seconds. Only shed pages when both
+    // sustained cost and the host's free block estimate point to trouble.
+    slow_ = scarce && seconds > 0.0015 ? slow_ + 1 : 0;
+    if (slow_ == 2) {
+        pause(next);
+        slow_ = quiet_ = 0;
+        return;
+    }
+    if (pressure && !backlog) {
+        overlap_ = false;
+        quiet_ = 0;
+    } else if (backlog || seconds > 0.00065 || stall > 0.00015) {
+        if (++quiet_ >= 2) {
+            overlap_ = true;
+            quiet_ = 0;
+        }
+    } else quiet_ = 0;
+}
+
+#ifdef __linux__
+void ReceivePressure::discover(int socket) {
+    tried_ = true;
+    sockaddr_in local{};
+    socklen_t n = sizeof(local);
+    if (::getsockname(socket, reinterpret_cast<sockaddr*>(&local), &n) != 0 ||
+        n != sizeof(local) || local.sin_family != AF_INET || !local.sin_addr.s_addr) return;
+    ifaddrs* list = nullptr;
+    if (::getifaddrs(&list)) return;
+    std::unique_ptr<ifaddrs, decltype(&::freeifaddrs)> release(list, ::freeifaddrs);
+    ifreq request{};
+    for (auto* a=list; a; a=a->ifa_next) {
+        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || !a->ifa_name ||
+            reinterpret_cast<sockaddr_in*>(a->ifa_addr)->sin_addr.s_addr != local.sin_addr.s_addr) continue;
+        if ((a->ifa_flags & IFF_LOOPBACK) || request.ifr_name[0] || std::strlen(a->ifa_name)>=IFNAMSIZ) return;
+        std::strcpy(request.ifr_name, a->ifa_name);
+    }
+    if (!request.ifr_name[0]) return;
+    ethtool_drvinfo info{};
+    info.cmd = ETHTOOL_GDRVINFO;
+    request.ifr_data = reinterpret_cast<char*>(&info);
+    if (::ioctl(socket, SIOCETHTOOL, &request) || !info.n_stats || info.n_stats>16384) return;
+    std::vector<std::uint64_t> buffer((sizeof(ethtool_gstrings)+16384*ETH_GSTRING_LEN+7)/8);
+    auto* names = reinterpret_cast<ethtool_gstrings*>(buffer.data());
+    names->cmd = ETHTOOL_GSTRINGS;
+    names->string_set = ETH_SS_STATS;
+    names->len = info.n_stats;
+    request.ifr_data = reinterpret_cast<char*>(names);
+    if (::ioctl(socket, SIOCETHTOOL, &request) || names->len != info.n_stats) return;
+    for (unsigned i=0; i<names->len; ++i) {
+        if (std::strncmp(reinterpret_cast<char*>(names->data+i*ETH_GSTRING_LEN),
+                         "rx_out_of_buffer", ETH_GSTRING_LEN)) continue;
+        values_.resize((sizeof(ethtool_stats)+7)/8+16384);
+        std::memcpy(device_,request.ifr_name,IFNAMSIZ);
+        index_=i;
+        count_=info.n_stats;
+        return;
+    }
+}
+
+unsigned ReceivePressure::sample(int socket) {
+    static_assert(IFNAMSIZ<=sizeof(device_));
+    unsigned result=0;
+    // Order 9 on the supported 4 KiB page hosts. Unknown supply is neutral.
+    if (::sysconf(_SC_PAGESIZE)==4096) {
+        std::ifstream input("/proc/buddyinfo");
+        std::string line;
+        std::uint64_t units=0;
+        bool known=false;
+        while (std::getline(input,line)) {
+            std::istringstream row(line);
+            std::string word;
+            if (!(row>>word>>word>>word>>word) || word!="Normal") continue;
+            std::uint64_t blocks=0;
+            for (unsigned i=0; i<32 && row>>blocks; ++i) {
+                if (i<9) continue;
+                units+=blocks<<(i-9);
+                known=true;
+            }
+        }
+        if (known && units<128) result |= Scarce;
+    }
+    if (!tried_) discover(socket);
+    if (!count_) return result;
+    ifreq request{};
+    std::memcpy(request.ifr_name,device_,IFNAMSIZ);
+    auto* stats = reinterpret_cast<ethtool_stats*>(values_.data());
+    stats->cmd=ETHTOOL_GSTATS;
+    stats->n_stats=count_;
+    request.ifr_data=reinterpret_cast<char*>(stats);
+    if (!::ioctl(socket,SIOCETHTOOL,&request) && stats->n_stats==count_) {
+        result |= Known;
+        const auto value=stats->data[index_];
+        if (haveCount_ && value>previous_) result |= Loss;
+        previous_=value;
+        haveCount_=true;
+    }
+    return result;
+}
+#endif
+
+unsigned ReceivePressure::poll(int socket) noexcept {
+#ifdef __linux__
+    try {
+        std::unique_lock lock(mutex_,std::try_to_lock);
+        if (lock.owns_lock() && Clock::now()>=next_) {
+            next_=Clock::now()+std::chrono::milliseconds(50);
+            last_.store(sample(socket),std::memory_order_relaxed);
+        }
+    } catch (...) {
+        return 0;
+    }
+#endif
+    return last_.load(std::memory_order_relaxed);
+}
+
 bool PageFile::samplePressure(int socket, std::uint32_t& prior, PagePreparationStats& stats) {
 #ifdef __linux__
     tcp_info info{};
@@ -310,6 +434,24 @@ bool PageFile::samplePressure(int socket, std::uint32_t& prior, PagePreparationS
     }
 #endif
     return false;
+}
+
+void FrameDrain::complete(int socket, bool shortRead, PagePreparationStats& stats) {
+    bool available=false;
+    const bool previous=wait();
+    stats.feedbackFrames+=previous;
+#ifdef __linux__
+    if (due() && socket>=0) {
+        int bytes=0;
+        if (!::ioctl(socket,FIONREAD,&bytes)) {
+            ++stats.feedbackSamples;
+            available=bytes<(256<<10);
+            stats.feedbackBacklog+=!available;
+        }
+    }
+#endif
+    observe(shortRead,available);
+    stats.feedbackChanges+=previous!=wait();
 }
 
 bool ReadFeedback::coalesce(int socket, std::size_t bytes, PagePreparationStats& stats) {
@@ -396,7 +538,7 @@ void OrdinaryProbe::observe(Stage entered, PageBatch& batch, double wait, double
 }
 
 PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
-                                std::uint64_t offset, bool allowRetry, bool pressured) {
+                                std::uint64_t offset, bool allowRetry, bool pressured, int consumer) {
     const auto t = Clock::now();
     if (pressured) pressurePermits_.acquire();
     permits_.acquire();
@@ -412,8 +554,9 @@ PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
         const auto cpu = cpuSeconds();
         PageBatch result;
         {
-            PagePreference preference(PagePreference::stripeNode(stripeNodes_, offset));
+            PagePreference preference(consumer >= 0 ? consumer : PagePreference::stripeNode(stripeNodes_, offset));
             result = populate(start, length, collapse_);
+            result.preferred = consumer >= 0 && preference.active();
         }
         result.cpuSeconds = std::max(0., cpuSeconds() - cpu);
         result.seconds = std::chrono::duration<double>(Clock::now() - started).count();
@@ -463,8 +606,8 @@ std::future<PageBatch> PageWorkers::schedule(std::shared_ptr<PageFile> file,
 
 std::future<PageBatch> PageWorkers::scheduleExtent(std::shared_ptr<PageFile> file,
                                                    void* start, std::size_t bytes,
-                                                   std::uint64_t offset) {
-    return enqueue(Job{std::move(file), start, bytes, {}, 0, offset, true});
+                                                   std::uint64_t offset, bool transient, int consumer) {
+    return enqueue(Job{std::move(file), start, bytes, {}, 0, offset, true, transient, consumer});
 }
 
 std::future<PageBatch> PageWorkers::enqueue(Job job) {
@@ -502,15 +645,17 @@ void PageWorkers::run(int preferredNode) {
         // permits as the inline path, including concurrent first batches.
         double permitWait = 0;
         auto batch = job.extent
-            ? job.file->populateHere(job.start, job.length, permitWait, job.offset)
+            ? job.file->populateHere(job.start, job.length, permitWait, job.offset, job.transient, false, job.consumer)
             : populate(job.start, job.length, job.file->collapse_);
         batch.peak = concurrent;
         batch.queueDepth = job.queueDepth;
-        batch.preferred = preference.active();
+        batch.preferred = batch.preferred || preference.active();
         lock.lock();
         // Stop submitting speculative work for this inode after a rejection.
         // Queued jobs still own their spans and must be drained before unmap.
-        if (batch.error && job.file->largeFolio())
+        // populateHere already classified every extent error. A permitted
+        // EAGAIN/ENOMEM must not accidentally poison all the other lanes.
+        if (batch.error && job.file->largeFolio() && !job.extent)
             job.file->bypass_.store(true, std::memory_order_release);
         --job.file->active_;
         job.done.set_value(batch);
