@@ -1819,7 +1819,20 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
                << ",\"last_permits\":" << fb.limit << ",\"ahead_suppressed\":" << fb.suppressed
                << ",\"frame_backpressure_lanes\":" << stats.frameBackpressureLanes
                << ",\"ahead_deferred\":" << fb.late
-               << ",\"ahead_batches\":" << plan.ahead << "},\n";
+               << ",\"ahead_batches\":" << plan.ahead;
+        if (options.phaseTiming && fb.recorded) {
+            output << ",\"preparation_windows\":[";
+            for (unsigned i = 0; i < fb.recorded; ++i) {
+                const auto& w = fb.windows[i];
+                if (i) output << ',';
+                output << "{\"ms\":" << w.elapsedMs << ",\"permits\":" << w.permits
+                       << ",\"frames\":" << w.frames << ",\"jobs\":" << w.jobs
+                       << ",\"mean_us\":" << w.meanUs << ",\"lane_queued\":" << w.queued
+                       << ",\"oob\":" << w.oob << ",\"phy\":" << w.physical << '}';
+            }
+            output << ']';
+        }
+        output << "},\n";
     }
     output << "  \"tmpfs_write_requested\": \"" << config::tmpfsReceiveName(options.tmpfsMode) << "\",\n";
     output << "  \"automatic_tmpfs_handoff_enabled\": " << (options.autoTmpfsHandoff ? "true" : "false") << ",\n";

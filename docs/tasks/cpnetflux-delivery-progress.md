@@ -1,6 +1,6 @@
 # CPNetFlux 交付进度
 
-## 阶段 3.6 / 双向复测完成，默认策略仍需解决物理丢弃
+## 阶段 3.6.4 / 收尾验证中，先测启动与升档
 
 [任务与下一轮](tcp-adaptive.md) · [设计](../DECISIONS/tcp-adaptive-default.md) · [全部结果与复算](../experiments/tcp-adaptive/README.md)。保留高性能条件默认。阶段 4 暂缓，历史交付入口失效。
 

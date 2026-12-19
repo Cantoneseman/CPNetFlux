@@ -196,6 +196,7 @@ class ReceivePressure {
     struct Reading {
         bool fresh = false;
         std::uint64_t oob = 0, physical = 0;
+        int queued = -1;  // Bytes on just the lane that took this sample.
     };
     unsigned poll(int socket, Reading* reading = nullptr) noexcept;
  private:
@@ -251,7 +252,15 @@ class PlacementBudget {
     std::array<std::uint64_t,2> hints_{};
 };
 
+struct PreparationWindow {
+    unsigned elapsedMs = 0, permits = 0, frames = 0, jobs = 0, meanUs = 0;
+    int queued = -1;
+    std::uint64_t oob = 0, physical = 0;
+};
+
 struct PreparationFeedback {
+    std::array<PreparationWindow, 128> windows{};
+    unsigned recorded = 0;
     unsigned samples = 0, down = 0, up = 0, minimum = 0, limit = 0, suppressed = 0;
     unsigned late = 0;
     std::uint64_t oob = 0, physical = 0;
@@ -280,6 +289,12 @@ class PreparationGuard {
     std::condition_variable changed_;
     PreparationFeedback state_;
     unsigned active_ = 0, quiet_ = 0, jobs_ = 0, slow_ = 0;
+    unsigned frames_ = 2, calm_ = 0, intervalJobs_ = 0;
+    double intervalWork_ = 0;
+    const std::chrono::steady_clock::time_point epoch_ = std::chrono::steady_clock::now();
+    unsigned currentLead() const {
+        return !striped_ ? 0 : performance_ ? leadFrames(state_.limit) : frames_;
+    }
     double work_ = 0;
     bool costly_ = false;
     std::uint64_t prior_ = 0, priorDrops_ = 0;

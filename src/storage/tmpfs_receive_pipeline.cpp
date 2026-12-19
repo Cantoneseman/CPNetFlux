@@ -422,7 +422,11 @@ unsigned ReceivePressure::poll(int socket, Reading* reading) noexcept {
         if (lock.owns_lock() && Clock::now()>=next_) {
             next_=Clock::now()+std::chrono::milliseconds(50);
             last_.store(sample(socket),std::memory_order_relaxed);
-            if (reading) *reading = {true, previous_, drops_};
+            if (reading) {
+                *reading = {true, previous_, drops_};
+                int backlog = 0;
+                if (::ioctl(socket, FIONREAD, &backlog) == 0) reading->queued = backlog;
+            }
         }
     } catch (...) {
         if (reading) reading->fresh = true;
@@ -436,8 +440,8 @@ unsigned ReceivePressure::poll(int socket, Reading* reading) noexcept {
 
 PreparationGuard::PreparationGuard(bool striped, bool performance)
     : striped_(striped), performance_(performance), maximum_(striped ? 6U : 8U) {
-    // A striped receiver starts with less simultaneous allocation work.
-    state_.minimum = state_.limit = striped && !performance ? 3U : maximum_;
+    // Start with bounded first-touch work. All eight TCP lanes stay live.
+    state_.minimum = state_.limit = performance ? maximum_ : striped ? 3U : 4U;
 }
 
 void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading) {
@@ -452,7 +456,18 @@ void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading)
         return;
     }
     const auto delta = s.samples == 1 ? 0 : reading.oob - prior_;
-    if (s.samples > 1) s.physical += reading.physical - priorDrops_;
+    const auto drops = s.samples == 1 ? 0 : reading.physical - priorDrops_;
+    if (s.recorded < s.windows.size()) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            Clock::now() - epoch_).count();
+        const double us = intervalJobs_ ? 1e6 * intervalWork_ / intervalJobs_ : 0;
+        s.windows[s.recorded++] = {static_cast<unsigned>(ms), s.limit, currentLead(),
+            intervalJobs_, static_cast<unsigned>(std::clamp(us, 0., 4294967295.)),
+            reading.queued, delta, drops};
+    }
+    intervalJobs_ = 0;
+    intervalWork_ = 0;
+    s.physical += drops;
     s.oob += delta;
     prior_ = reading.oob;
     priorDrops_ = reading.physical;
@@ -462,11 +477,22 @@ void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading)
     }
     if (s.samples == 1) return;
     // Only fresh observations count. A cached burst must not be multiplied
-    // by the number of lanes. Two quiet intervals permit one recovery step.
+    // by the number of lanes. Recover overlap separately from concurrency.
     const bool scarce = flags & ReceivePressure::Scarce;
     const bool burst = delta >= (striped_ ? 128U : 256U);
     const bool pressure = scarce || costly_ || (burst && (!performance_ || delta >= 4096));
     costly_ = false;
+    const bool independent = striped_ && !performance_;
+    if (independent) {
+        // Permit overlap first. Repeated pressure must not keep scheduling
+        // eight frames early just because the worker count is still high.
+        if (pressure || delta) {
+            calm_ = 0;
+            frames_ = std::max(2U, frames_ - 2);
+        } else if (++calm_ % 2 == 0) {
+            frames_ = std::min(8U, frames_ + 2);
+        }
+    }
     if (pressure) {
         quiet_ = 0;
         const auto floor = performance_ ? 4U : 3U;
@@ -477,7 +503,7 @@ void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading)
         }
     } else if (delta) {
         quiet_ = 0;
-    } else if (++quiet_ >= 2) {
+    } else if (++quiet_ >= (independent ? (s.limit >= 5 ? 12U : 4U) : 2U)) {
         quiet_ = 0;
         if (s.limit < maximum_) {
             ++s.limit;
@@ -495,6 +521,8 @@ void PreparationGuard::acquire() {
 
 void PreparationGuard::release(double elapsed) {
     std::lock_guard lock(mutex_);
+    intervalWork_ += elapsed;
+    ++intervalJobs_;
     work_ += elapsed;
     if (++jobs_ == 128) {
         slow_ = work_ > 128 * .003 ? slow_ + 1 : 0;
@@ -512,7 +540,7 @@ unsigned PreparationGuard::leadFrames() {
         ++state_.suppressed;
         return 0;
     }
-    const auto frames = leadFrames(state_.limit);
+    const auto frames = currentLead();
     state_.late += frames < 8;
     return frames;
 }

@@ -1211,6 +1211,9 @@ TEST(TmpfsPagePipeline, DownloadPressureAdaptsOncePerFreshInterval) {
     PreparationGuard guard(false, false);
     constexpr auto flags = ReceivePressure::Monitored;
     guard.observe(flags, {true, 100, 2});
+    ASSERT_EQ(guard.snapshot().limit, 4U);
+    for (unsigned i=0; i<8; ++i) guard.observe(flags, {true, 100, 2});
+    EXPECT_EQ(guard.snapshot().limit, 8U);
     guard.observe(flags, {true, 5100, 2});
     for (unsigned i=0; i<64; ++i) guard.observe(flags, {false, 5100, 2});
     EXPECT_EQ(guard.snapshot().limit, 7U);
@@ -1219,7 +1222,7 @@ TEST(TmpfsPagePipeline, DownloadPressureAdaptsOncePerFreshInterval) {
     EXPECT_EQ(guard.snapshot().oob, 9800U);
     EXPECT_EQ(guard.snapshot().down, 5U);
     for (unsigned i=0; i<10; ++i) guard.observe(flags, {true, 9900, 2});
-    EXPECT_EQ(guard.snapshot().up, 5U);
+    EXPECT_EQ(guard.snapshot().up, 9U);
     EXPECT_EQ(guard.snapshot().limit, 8U);
     EXPECT_FALSE(guard.snapshot().stop);
 }
@@ -1274,4 +1277,55 @@ TEST(TmpfsPagePipeline, AdaptiveLeadStaysInsideCurrentExtent) {
     guard.observe(flags,{true,42,3});
     EXPECT_EQ(guard.leadFrames(),0U);
     EXPECT_EQ(guard.snapshot().suppressed,1U);
+}
+
+TEST(TmpfsPagePipeline, DownloadSeparatesLeadFromWorkerRecovery) {
+    using namespace cpnetflux::storage;
+    PreparationGuard guard(true, false);
+    constexpr auto flags = ReceivePressure::Monitored;
+    guard.observe(flags, {true, 0, 0});
+    guard.acquire();
+    guard.release(.001);
+    for (unsigned i=1; i<=19; ++i) {
+        guard.observe(flags, {true, 0, 0, 123});
+        if (i==2) {
+            EXPECT_EQ(guard.snapshot().limit,3U);
+            EXPECT_EQ(guard.leadFrames(),4U);
+        }
+        if (i==6) {
+            EXPECT_EQ(guard.snapshot().limit,4U);
+            EXPECT_EQ(guard.leadFrames(),8U);
+        }
+    }
+    EXPECT_EQ(guard.snapshot().limit,5U);
+    guard.observe(flags, {true, 0, 0});
+    EXPECT_EQ(guard.snapshot().limit,6U);
+    guard.observe(flags, {true, 1, 0});
+    EXPECT_EQ(guard.leadFrames(),6U);
+    EXPECT_EQ(guard.snapshot().limit,6U);
+    guard.observe(flags, {true, 150, 0});
+    EXPECT_EQ(guard.snapshot().limit,5U);
+    const auto state = guard.snapshot();
+    EXPECT_EQ(state.windows[1].meanUs,1000U);
+    EXPECT_EQ(state.windows[1].queued,123);
+    EXPECT_EQ(state.windows[22].permits,6U);
+    EXPECT_EQ(state.windows[22].frames,6U);
+    EXPECT_EQ(state.windows[22].oob,149U);
+    for (int i=0; i<150; ++i) guard.observe(flags, {true, 150, 0});
+    EXPECT_EQ(guard.snapshot().recorded,128U);
+    guard.observe(flags, {true, 151, 3});
+    EXPECT_EQ(guard.snapshot().physical,3U);
+    EXPECT_STREQ(guard.snapshot().stop,"rx-physical-drop");
+}
+
+TEST(TmpfsPagePipeline, DownloadSingleNodeStartsBelowReference) {
+    using namespace cpnetflux::storage;
+    PreparationGuard guard(false, false), reference(false, true);
+    EXPECT_EQ(reference.snapshot().limit,8U);
+    for (unsigned i=0; i<5; ++i)
+        guard.observe(ReceivePressure::Monitored,{true, i*512, 0});
+    EXPECT_EQ(guard.snapshot().minimum,3U);
+    EXPECT_EQ(guard.snapshot().windows[1].permits,4U);
+    EXPECT_EQ(guard.snapshot().down,1U);
+    EXPECT_EQ(guard.snapshot().up,0U);
 }
