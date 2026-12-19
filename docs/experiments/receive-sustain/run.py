@@ -239,8 +239,11 @@ def run(k,label,src,alg,v,port):
     if out.name.startswith(('rx-diag','rx-perf')):
         opts['CPNETFLUX_RECEIVER_CPU_PROFILE']='1'
         opts['CPNETFLUX_RECEIVER_PAGE_FAULT_PROFILE']='1'
+    if out.name.startswith(('rx-imc-grid','rx-diag-grid')):
+        opts['CPNETFLUX_RECEIVER_CPU_PROFILE']='1'
+        opts['CPNETFLUX_RECEIVER_PLACEMENT_PROFILE']='1'
     # Layout is selected only by the sender, independent of receiver trial.
-    if '-partition' in out.name or '-budget' in out.name or '-blend' in out.name:
+    if '-partition' in out.name or '-budget' in out.name or '-blend' in out.name or '-grid' in out.name or '-freeze' in out.name:
         opts['CPNETFLUX_EXPERIMENTAL_RX_COUNTS']='1'
     for arm,fields in [('reserve',('CONSUMER','BUDGET')),('joint',('BLEND','DRAIN','CONSUMER')),('blend',('BLEND',)),
                        ('drain',('DRAIN',)),('place',('CONSUMER',)),('ack',())]:
@@ -320,6 +323,9 @@ def run(k,label,src,alg,v,port):
     if p.returncode:res['failure']=p.stderr[-900:]
     else:
         res['report']=json.loads(rep.read_text())
+        if 'CPNETFLUX_RECEIVER_PLACEMENT_PROFILE' in opts:
+            res['placement']=[l.split()[1:] for l in p.stderr.splitlines() if l.startswith('CPNETFLUX_PLACEMENT ')]
+            assert sum(int(x[5]) for x in res['placement'])==sum(sizes[k])
         if 'CPNETFLUX_EXPERIMENTAL_RX_COUNTS' in opts:
             res['counts']=[list(map(int,l.split()[1:])) for l in p.stderr.splitlines() if l.startswith('CPNETFLUX_PAGES ')]
             pages=res['counts']

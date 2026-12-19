@@ -22,6 +22,8 @@ def exercise(binary, mode, mismatch=False, lanes=4):
         size = 161 * 2**20 + 137
         args = ["127.0.0.1", "127.0.0.1", str(port), str(lanes), str(size)]
         env = {"PATH": os.defpath, "CPNETFLUX_BENCH_INTERVALS":"1"}
+        if mode in ("stripemap", "stripefolio"):
+            env["CPNETFLUX_RECEIVER_PLACEMENT_PROFILE"] = "1"
         with subprocess.Popen([binary, "send", *args, mode, tx], env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
             try:
@@ -43,7 +45,14 @@ def exercise(binary, mode, mismatch=False, lanes=4):
                 assert row["bytes"] == size == sum(c["bytes"] for c in row["connections"])
                 assert row["transfer_s"] > 0 and row["gbps"] > 0
             assert source["sha256"] == target["sha256"]
-            if mode in ("map", "fresh", "mm", "cold"):
+            if mode in ("stripemap", "stripefolio"):
+                rows = [v.split() for v in client.stderr.splitlines() if v.startswith("CPNETFLUX_PLACEMENT ")]
+                assert sum(int(v[6]) for v in rows) == size
+                assert abs(sum(float(v[7]) for v in rows) - target["read_cpu"]) < 1e-7
+                assert "CPNETFLUX_WARM " in client.stderr
+            else:
+                assert "CPNETFLUX_PLACEMENT " not in client.stderr
+            if mode in ("map", "fresh", "mm", "cold", "stripemap", "stripefolio"):
                 assert all(target[k]>0 for k in ("header_cpu","read_cpu","crc_cpu","state_cpu"))
                 if mode=="map":
                     assert target["prepare_minor"]>target["minor_faults"]
@@ -59,6 +68,6 @@ def exercise(binary, mode, mismatch=False, lanes=4):
 if __name__ == "__main__":
     if shutil.disk_usage("/dev/shm").free < 600 * 2**20:
         raise SystemExit(77)
-    assert len({exercise(sys.argv[1], m) for m in ("mm", "cold", "map", "fresh", "mf", "ff")}) == 1
+    assert len({exercise(sys.argv[1], m) for m in ("mm", "cold", "map", "fresh", "stripemap", "stripefolio", "mf", "ff")}) == 1
     exercise(sys.argv[1], "mm", True)
     exercise(sys.argv[1], "mm", lanes=1)

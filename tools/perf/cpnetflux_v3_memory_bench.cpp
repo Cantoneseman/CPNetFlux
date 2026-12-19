@@ -2,6 +2,8 @@
 // Both sides require a fresh, isolated work directory on the trusted test network.
 #include "cpnetflux/core/io/persistent_tree_transfer.h"
 #include "cpnetflux/core/io/work_executor.h"
+#include "cpnetflux/core/io/detail/receive_placement.h"
+#include "cpnetflux/storage/mapped_file_window.h"
 #include "cpnetflux/storage/posix_file.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -63,14 +65,15 @@ std::uint32_t number(std::string_view in, unsigned limit) {
 }
 struct Arena {
     Bytes bytes;
-    explicit Arena(std::size_t n, bool mapped=false) {
+    explicit Arena(std::size_t n, bool mapped=false, bool aligned=false) {
         if (!n) return;
         io::UniqueFd fd;
         if (mapped) {
             fd.reset(::open("/dev/shm", O_TMPFILE|O_RDWR|O_CLOEXEC,0600));
             check(fd.isValid() && ::ftruncate(fd.get(),n)==0,"tmpfs mapping");
         }
-        void* p = ::mmap(nullptr, n, PROT_READ | PROT_WRITE,
+        void* p = aligned ? cpnetflux::storage::detail::mapFolioWindow(fd.get(), 0, n)
+                          : ::mmap(nullptr, n, PROT_READ | PROT_WRITE,
                          mapped ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS, fd.get(), 0);
         check(p != MAP_FAILED, "anonymous mmap");
         bytes = Bytes(static_cast<std::uint8_t*>(p), n);
@@ -137,6 +140,8 @@ double threadCpu() {
 }
 struct Costs {
     double header=0, payload=0, crcTime=0, state=0;
+    io::receive_locality::ReadPlacement placement;
+    bool trace = false;
 };
 
 void receiveMemory(io::FramedDataSocket& socket, Bytes target, Plan& plan,
@@ -172,9 +177,13 @@ void receiveMemory(io::FramedDataSocket& socket, Bytes target, Plan& plan,
             require(executor.startIo(lease, size));
             auto dest = target.subspan(offset, size);
             std::uint32_t expected = 0;
+            const bool trace = costs && costs->trace;
+            const int first = trace ? io::receive_locality::currentNode() : -1;
             const double reading=costs ? threadCpu() : 0;
             auto read = Session::readDataPayloadInto(&socket, h, dest.data(), size, &expected);
             const double crcStart=costs ? threadCpu() : 0;
+            const int last = trace ? io::receive_locality::currentNode() : -1;
+            const double verifyStart = trace ? threadCpu() : crcStart;
             auto verified = read.isOk()
                 ? Session::verifyDataPayloadChecksum(dest.data(), size, expected)
                 : cpnetflux::common::Result<cpnetflux::checksum::ChecksumValue>(read);
@@ -189,8 +198,10 @@ void receiveMemory(io::FramedDataSocket& socket, Bytes target, Plan& plan,
             if (costs) {
                 costs->header+=headerEnd-start;
                 costs->payload+=crcStart-reading;
-                costs->crcTime+=crcEnd-crcStart;
+                costs->crcTime+=crcEnd-verifyStart;
                 costs->state+=reading-headerEnd+threadCpu()-crcEnd;
+                if (trace) costs->placement.record(first, last,
+                    io::receive_locality::writtenPageNode(dest.data()), size, crcStart-reading);
             }
         }
         require(Session::readNext(&socket, socket.dataPayloadLimit(), &message));
@@ -259,7 +270,7 @@ struct Connections {
 };
 
 int run(int argc, char** argv) {
-    check(argc == 9, "send|receive local-ip peer-ip port lanes bytes mm|cold|map|fresh|mf|ff empty-dir");
+    check(argc == 9, "send|receive local-ip peer-ip port lanes bytes mm|cold|map|fresh|stripemap|stripefolio|mf|ff empty-dir");
     const bool sender = std::string_view(argv[1]) == "send";
     check(sender || std::string_view(argv[1]) == "receive", "invalid role");
     const auto port = number(argv[4], 65535);
@@ -269,7 +280,8 @@ int run(int argc, char** argv) {
     auto [ptr, ec] = std::from_chars(text.begin(), text.end(), n);
     check(ec == std::errc{} && ptr == text.end() && n && n <= 25'000'000'000ULL, "invalid object size");
     const std::string mode(argv[7]);
-    const bool mapped = mode=="map" || mode=="fresh";
+    const bool stripe = mode=="stripemap" || mode=="stripefolio";
+    const bool mapped = mode=="map" || mode=="fresh" || stripe;
     const bool memoryTarget = mode == "mm" || mode == "cold" || mapped;
     const bool measure = std::getenv("CPNETFLUX_BENCH_INTERVALS") != nullptr;
     std::vector<Costs> costs(lanes);
@@ -298,7 +310,9 @@ int run(int argc, char** argv) {
         return result;
     };
     Usage prepUsage;
-    Arena arena(memory ? n : 0, mapped && !sender);
+    Arena arena(memory ? n : 0, mapped && !sender, stripe && !sender);
+    if (measure && !sender && std::getenv("CPNETFLUX_RECEIVER_PLACEMENT_PROFILE"))
+        for (auto& entry : costs) entry.trace = true;
     if (sender) {
         File source;
         if (!memory) source = take(File::openReadWriteExclusive(path));
@@ -313,6 +327,22 @@ int run(int argc, char** argv) {
             timespec stamp[2]{{0, UTIME_OMIT}, {id.mtimeUnixSeconds, 0}};
             check(!::futimens(source.fd(), stamp), "source timestamp");
         }
+    } else if (stripe) {
+        // Diagnostic warm target only. Include all preparation in prepare_s.
+        // Same address alignment and alternating preference for both treatments.
+        using namespace cpnetflux::storage;
+        const auto mask = PagePreference::allowedNodes();
+        std::size_t collapsed = 0, preferences = 0;
+        for (std::size_t pos = 0; pos < n; pos += kFolioBytes) {
+            const auto length = std::min<std::size_t>(kFolioBytes, n - pos);
+            auto* addr = arena.bytes.data() + pos;
+            PagePreference preference(PagePreference::stripeNode(mask, pos));
+            preferences += preference.active();
+            if (mode == "stripefolio" && length == kFolioBytes &&
+                !collapseTmpfsPage(addr, length)) collapsed += length;
+            else std::memset(addr, 0, length);
+        }
+        std::cerr << "CPNETFLUX_WARM " << preferences << " " << collapsed << "\n";
     } else if (mode == "mm" || mode == "map") {
         std::memset(arena.bytes.data(), 0, n);
     }
@@ -394,6 +424,7 @@ int run(int argc, char** argv) {
         retrans += info.tcpi_total_retrans;
         if (size>=offsetof(tcp_info,tcpi_bytes_retrans)+sizeof(info.tcpi_bytes_retrans))
             retransBytes+=info.tcpi_bytes_retrans;
+        if (costs[i].trace) costs[i].placement.report(0, i);
         sum.header+=costs[i].header;
         sum.payload+=costs[i].payload;
         sum.crcTime+=costs[i].crcTime;

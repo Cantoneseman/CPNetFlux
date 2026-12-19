@@ -1,4 +1,5 @@
 #include "cpnetflux/config/tmpfs_receive_mode.h"
+#include "cpnetflux/core/io/detail/receive_placement.h"
 #include "cpnetflux/core/io/receive_handoff.h"
 #include "cpnetflux/core/io/persistent_tree_transfer.h"
 #include "cpnetflux/storage/mapped_file_window.h"
@@ -663,6 +664,23 @@ TEST(TmpfsPagePipeline, InlineOnlyPreparesCurrentPartitionAndClipsTail) {
     EXPECT_EQ(window.stats().pages.inlineBatches, 2U);
     EXPECT_EQ(window.stats().pages.preferredBatches, 0U);
     EXPECT_EQ(window.stats().directReceivedBytes, 0U);
+}
+
+TEST(ReceiveLocality, AttributionKeepsUnknownMovingAndPartialFramesSeparate) {
+    using namespace cpnetflux::core::io::receive_locality;
+    ReadPlacement p;
+    p.record(0, 0, 1, 262144, .25);
+    p.record(0, 0, 1, 137, .125);
+    p.record(0, 1, 1, 17, 1.);
+    p.record(-1, 1, -1, 10, 0.);
+    p.record(3, 3, 8, 9, 0.);
+    EXPECT_EQ(p.get(0, 1).frames, 2u);
+    EXPECT_EQ(p.get(0, 1).bytes, 262144u + 137);
+    EXPECT_DOUBLE_EQ(p.get(0, 1).cpu, .375);
+    EXPECT_EQ(p.get(3, 1).bytes, 17u);
+    EXPECT_EQ(p.get(2, 2).bytes, 19u);
+    EXPECT_EQ(p.get(1, 1).bytes, 0u);
+    EXPECT_EQ(writtenPageNode(nullptr), -1);
 }
 
 TEST(ReceiveLocality, StableMajorityFillsEachLaneAndKeepsUnknownFallback) {

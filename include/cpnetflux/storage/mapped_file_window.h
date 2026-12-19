@@ -9,6 +9,12 @@
 #include "cpnetflux/storage/tmpfs_receive_pipeline.h"
 
 namespace cpnetflux::storage {
+#ifdef __linux__
+namespace detail {
+// Aligned shared mapping for full folios. The caller owns munmap.
+void* mapFolioWindow(int fd, std::int64_t offset, std::size_t length);
+}
+#endif
 using FrameGate = std::counting_semaphore<4>;
 
 struct MappedWriteProfile {

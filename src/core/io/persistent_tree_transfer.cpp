@@ -1,5 +1,6 @@
 #include "cpnetflux/core/io/persistent_tree_transfer.h"
 #include "cpnetflux/core/io/tapered_ranges.h"
+#include "cpnetflux/core/io/detail/receive_placement.h"
 #include "cpnetflux/core/io/receive_handoff.h"
 #include "cpnetflux/core/io/persistent_directory.h"
 #include "cpnetflux/core/io/payload_pipeline.h"
@@ -3625,6 +3626,10 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             rangeEntry && rangeEntry->pageFile && !rangeEntry->pageFile->bypass()
             ? storage::PagePreference::stripeNode(storage::PagePreference::allowedNodes(),
                   ((id.rangeId - 1) % 2) * storage::kFolioBytes) : -1;
+        // Keep the normal receive path free of placement queries.
+        std::optional<receive_locality::ReadPlacement> placement;
+        if (receiverCpu.enabled && std::getenv("CPNETFLUX_RECEIVER_PLACEMENT_PROFILE"))
+            placement.emplace();
         HeaderLookahead pendingHeader;
         int previousFrameNode = -1;
         auto receivePayload = [&]() -> Status {
@@ -3687,6 +3692,8 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                             -> common::Result<checksum::ChecksumValue> {
                             if (detail) spanSeconds = secondsSince(spanStart);
                             std::uint32_t expectedChecksum = 0;
+                            const int firstNode = placement ? receive_locality::currentNode() : -1;
+                            const auto priorCpu = placement ? receiverCpu.directCpuSeconds : 0.;
                             const auto readStarted = Clock::now();
                             {
                                 OptionalThreadCpuTimer directSocketCpu(
@@ -3706,6 +3713,12 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                             }
                             directReadSeconds += secondsSince(readStarted);
                             if (!status.isOk()) return status;
+                            if (placement) {
+                                const int lastNode = receive_locality::currentNode();
+                                placement->record(firstNode, lastNode,
+                                    receive_locality::writtenPageNode(destination.data()),
+                                    destination.size(), receiverCpu.directCpuSeconds - priorCpu);
+                            }
 
                             const auto checksumStarted = Clock::now();
                             OptionalThreadCpuTimer crcCpu(receiverCpu.enabled ? &receiverCpu.crcCpuSeconds : nullptr);
@@ -4122,6 +4135,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             }
             if (preferred || timing.mappedWrite.pages.preferredBatches)
                 timing.mappedWrite.pages.preferredNode = rangeEntry->preferredNode;
+            if (placement) placement->report(id.rangeId, channelIndex);
             // Optional lease-close counts, independent of phase tracing.
             if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_COUNTS")) {
                 const auto& p=timing.mappedWrite.pages;

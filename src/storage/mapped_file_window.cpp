@@ -162,11 +162,12 @@ void MappedFileWindow::observeWindow() const {
 }
 
 #ifdef __linux__
-namespace {
+namespace detail {
 // Replace only pages in our still-live, private reservation. Never use a
 // guessed or previously unmapped address for MAP_FIXED. Ordinary mmap remains
 // available on reservation failure; the worker checks alignment independently.
-void* mapFolioWindow(int fd, off_t offset, std::size_t length) {
+void* mapFolioWindow(int fd, std::int64_t offset, std::size_t length) {
+    if (!length || length > SIZE_MAX - 4095 - kFolioBytes) return MAP_FAILED;
     const auto page = ::sysconf(_SC_PAGESIZE);
     if (page != 4096) return MAP_FAILED;
     const auto rounded = (length + page - 1) / page * page;
@@ -596,7 +597,7 @@ common::Status MappedFileWindow::ensureMapped(std::uint64_t offset) {
             {
                 Phase phase(stats_.profile, stats_.profile.mapWallSeconds, stats_.profile.mapCpuSeconds);
                 mapping = pageFile_ && pageFile_->largeFolio() && !pageFile_->bypass()
-                    ? mapFolioWindow(fd_, static_cast<off_t>(base_), length) : MAP_FAILED;
+                    ? detail::mapFolioWindow(fd_, static_cast<off_t>(base_), length) : MAP_FAILED;
                 if (mapping == MAP_FAILED)
                     mapping = ::mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED,
                                      fd_, static_cast<off_t>(base_));

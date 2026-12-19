@@ -51,7 +51,9 @@ def analyze(root,path,links,flows,ticks,phases):
         assert env.get('CPNETFLUX_EXPERIMENTAL_RX_'+k)==('1' if trial in arms else None)
     assert bool(x.get('delivery'))==(trial=='ack')
     assert ('--phase-timing' in result['argv'])==prof and bool(times)==prof
-    assert (env.get('CPNETFLUX_RECEIVER_CPU_PROFILE')=='1')==(prof and not name.startswith('imc'))
+    grid = name.startswith(('imc-grid','diag-grid'))
+    assert (env.get('CPNETFLUX_RECEIVER_PLACEMENT_PROFILE')=='1')==grid
+    assert (env.get('CPNETFLUX_RECEIVER_CPU_PROFILE')=='1')==(prof and (grid or not name.startswith('imc')))
     assert result['profile']==name.startswith('perf')
     assert abs(x['gbps']-SIZE*8e-9/result['seconds'])<1e-6
     assert abs(x['verified_seconds']-result['seconds']-x['target']['seconds'])<1e-6
@@ -118,7 +120,7 @@ def analyze(root,path,links,flows,ticks,phases):
             for node,mem in hh['nodes'].items():
                 for k,b in mem.items():
                     row[f'r{host}_{node}_{when}_{k}']=b
-    if prof and not name.startswith('imc'):
+    if prof and (grid or not name.startswith('imc')):
         for k in ('header','direct','buffered','crc','state','lease'):
             row[k+'_gib']=sum(t['receiver_cpu_observation'][k+'_cpu_seconds'] for t in times)*G/SIZE
         for k in ('data_scatter_calls','header_recv_calls','data_short'):

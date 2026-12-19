@@ -49,14 +49,15 @@ with tempfile.TemporaryDirectory(prefix='cpnetflux-traffic-',dir='/dev/shm') as 
     sys.exit(subprocess.run(sys.argv[1:]+[d],timeout=160).returncode)
 """,*args])),stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.PIPE,text=True)
 for rep,mode in enumerate(sys.argv[3:]):
-    assert mode in ('mm','map','fresh','cold')
+    assert mode in ('mm','map','fresh','cold','stripemap','stripefolio')
     for dst in ((2,) if os.environ.get('CPNETFLUX_RX_DIRECTION')=='forward' else (2,1)):
         src=3-dst
         port=51080+rep*2+dst
         label=f'{rep}-{mode}-{dst}'
         assert verify()==identity
         before=idle()
-        roles=lambda h,r:['/usr/bin/env','-i','PATH=/usr/bin:/bin','CPNETFLUX_BENCH_INTERVALS=1',binary,r,ip(h),ip(3-h),str(port),'8',str(size),mode]
+        trace=['CPNETFLUX_RECEIVER_PLACEMENT_PROFILE=1'] if tag.startswith('grid') else []
+        roles=lambda h,r:['/usr/bin/env','-i','PATH=/usr/bin:/bin','CPNETFLUX_BENCH_INTERVALS=1',*trace,binary,r,ip(h),ip(3-h),str(port),'8',str(size),mode]
         tx=launch(src,roles(src,'send'))
         try:
             m.wait_ready(tx)
