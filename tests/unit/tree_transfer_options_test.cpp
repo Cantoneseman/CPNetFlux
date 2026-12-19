@@ -1329,3 +1329,24 @@ TEST(TmpfsPagePipeline, DownloadSingleNodeStartsBelowReference) {
     EXPECT_EQ(guard.snapshot().down,1U);
     EXPECT_EQ(guard.snapshot().up,0U);
 }
+
+TEST(TmpfsPagePipeline, DownloadQueuedConsumerRecoversThroughSmallInterfaceDeltas) {
+    using namespace cpnetflux::storage;
+    constexpr auto flags = ReceivePressure::Monitored;
+    for (int queued : {-1, 0, (512 << 10)-1, 512 << 10}) {
+        PreparationGuard guard(true, false);
+        for (unsigned i=0; i<=24; ++i) {
+            guard.observe(flags, {true, i*50, 0, queued});
+            guard.observe(flags, {false, i*50, 0, queued});
+        }
+        const bool backed = queued >= (512 << 10);
+        EXPECT_EQ(guard.snapshot().limit, backed ? 5U : 3U);
+        EXPECT_EQ(guard.leadFrames(), backed ? 8U : 2U);
+        guard.observe(flags,{true, 1328, 0, queued});
+        EXPECT_EQ(guard.snapshot().limit, backed ? 4U : 3U);
+        EXPECT_EQ(guard.leadFrames(), backed ? 6U : 2U);
+        guard.observe(flags,{true, 1328, 12, queued});
+        EXPECT_EQ(guard.leadFrames(),0U);
+        EXPECT_STREQ(guard.snapshot().stop,"rx-physical-drop");
+    }
+}

@@ -1,6 +1,8 @@
 # CPNetFlux 交付进度
 
-## 阶段 3.6.4 / 收尾验证中，先测启动与升档
+## 阶段 3.6.5 / 核验积压时的提前量恢复
+
+3.6.4 两端 365 项通过，8 次分时诊断均无物理丢弃。R1 自动 85.43，R2 58.46 Gbps。R2 发现积压时小幅 OOB 长期压制恢复，下一步只改双节点自动组。
 
 [任务与下一轮](tcp-adaptive.md) · [设计](../DECISIONS/tcp-adaptive-default.md) · [全部结果与复算](../experiments/tcp-adaptive/README.md)。保留高性能条件默认。阶段 4 暂缓，历史交付入口失效。
 

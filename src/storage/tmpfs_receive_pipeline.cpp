@@ -483,10 +483,12 @@ void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading)
     const bool pressure = scarce || costly_ || (burst && (!performance_ || delta >= 4096));
     costly_ = false;
     const bool independent = striped_ && !performance_;
+    const bool queuedWork = independent && reading.queued >= (512 << 10);
     if (independent) {
-        // Permit overlap first. Repeated pressure must not keep scheduling
-        // eight frames early just because the worker count is still high.
-        if (pressure || delta) {
+        // A lane already holding two frames can consume them while the
+        // next extent is being prepared. A small interface delta alone
+        // must not continually reset this pipeline.
+        if (pressure || (delta && !queuedWork)) {
             calm_ = 0;
             frames_ = std::max(2U, frames_ - 2);
         } else if (++calm_ % 2 == 0) {
@@ -501,7 +503,7 @@ void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading)
             ++s.down;
             s.minimum = std::min(s.minimum, s.limit);
         }
-    } else if (delta) {
+    } else if (delta && (!queuedWork || s.limit >= 5)) {
         quiet_ = 0;
     } else if (++quiet_ >= (independent ? (s.limit >= 5 ? 12U : 4U) : 2U)) {
         quiet_ = 0;
