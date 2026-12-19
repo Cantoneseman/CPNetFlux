@@ -1305,7 +1305,8 @@ class RangeFileCoordinator {
                             entry->ordinary = std::make_shared<storage::PageFile>(4);
                         const auto* tailTrial = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TAIL");
                         if (tailTrial) {
-                            entry->ordinary = std::make_shared<storage::PageFile>(storage::PageWorkers::kMaximum);
+                            entry->ordinary = std::make_shared<storage::PageFile>(
+                                std::string_view(tailTrial)=="gate" ? 2U : storage::PageWorkers::kMaximum);
                             if (std::string_view(tailTrial) == "probe") entry->ordinary->enableOrdinaryProbe();
                         }
                         if ((!inlinePages || pipeline || tailTrial) && !context.pageWorkers)
@@ -1420,6 +1421,10 @@ class RangeFileCoordinator {
                         slot.mapped->enableTransition(context.pageWorkers, entry->ordinary, false);
                     const std::string_view strategy(tailTrial);
                     slot.mapped->setOrdinaryTail(cutoff, strategy == "ahead", strategy == "demand");
+                    using Order=storage::MappedFileWindow::Order;
+                    if (strategy=="block") slot.mapped->setPartitionOrder(Order::Block);
+                    if (strategy=="interleave") slot.mapped->setPartitionOrder(Order::Interleave);
+                    if (strategy=="local") slot.mapped->setPartitionOrder(Order::Local);
                 }
             }
         }
@@ -3008,7 +3013,9 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             lookahead || (!inlineTrial && !stripedTrial) ||
             (deviceHint && (std::string_view(deviceHint) != "1" || tail)) ||
             (tail && std::string_view(tail) != "sync" && std::string_view(tail) != "ahead" &&
-             std::string_view(tail) != "demand" && std::string_view(tail) != "probe"))
+             std::string_view(tail) != "demand" && std::string_view(tail) != "probe" &&
+             std::string_view(tail) != "block" && std::string_view(tail) != "interleave" &&
+             std::string_view(tail) != "local" && std::string_view(tail) != "gate"))
             return Status::invalidArgument("isolated RX trial requires fresh inline or overlap6 frame population");
     }
     // One lookup per data connection, only when an eligible pool actually runs.
@@ -4045,6 +4052,19 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             }
             if (preferred || timing.mappedWrite.pages.preferredBatches)
                 timing.mappedWrite.pages.preferredNode = rangeEntry->preferredNode;
+            // Optional lease-close counts, independent of phase tracing.
+            if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_COUNTS")) {
+                const auto& p=timing.mappedWrite.pages;
+                std::fprintf(stderr,"CPNETFLUX_PAGES %llu %llu %llu %llu %llu %llu %llu %llu\n",
+                    static_cast<unsigned long long>(id.rangeId),
+                    static_cast<unsigned long long>(id.rangeLength),
+                    static_cast<unsigned long long>(p.collapseAttempts),
+                    static_cast<unsigned long long>(p.collapsedBytes),
+                    static_cast<unsigned long long>(p.failures),
+                    static_cast<unsigned long long>(p.bypassBytes),
+                    static_cast<unsigned long long>(p.frameBytes),
+                    static_cast<unsigned long long>(p.frameFailures));
+            }
             if (!checkpoint.isOk()) fileStatus = checkpoint;
             rangeExitFlush.armed = false; // do not flush another lane after our result
         }

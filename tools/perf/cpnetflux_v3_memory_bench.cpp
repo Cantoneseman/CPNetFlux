@@ -4,6 +4,7 @@
 #include "cpnetflux/core/io/work_executor.h"
 #include "cpnetflux/storage/posix_file.h"
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <linux/tcp.h>
 #include <openssl/evp.h>
 #include <poll.h>
@@ -61,9 +62,15 @@ std::uint32_t number(std::string_view in, unsigned limit) {
 }
 struct Arena {
     Bytes bytes;
-    explicit Arena(std::size_t n) {
+    explicit Arena(std::size_t n, bool mapped=false) {
         if (!n) return;
-        void* p = ::mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        io::UniqueFd fd;
+        if (mapped) {
+            fd.reset(::open("/dev/shm", O_TMPFILE|O_RDWR|O_CLOEXEC,0600));
+            check(fd.isValid() && ::ftruncate(fd.get(),n)==0,"tmpfs mapping");
+        }
+        void* p = ::mmap(nullptr, n, PROT_READ | PROT_WRITE,
+                         mapped ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS, fd.get(), 0);
         check(p != MAP_FAILED, "anonymous mmap");
         bytes = Bytes(static_cast<std::uint8_t*>(p), n);
     }
@@ -122,8 +129,17 @@ struct Plan {
     }
 };
 
+double threadCpu() {
+    timespec ts{};
+    check(!clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts),"thread cpu");
+    return ts.tv_sec + ts.tv_nsec*1e-9;
+}
+struct Costs {
+    double header=0, payload=0, crcTime=0, state=0;
+};
+
 void receiveMemory(io::FramedDataSocket& socket, Bytes target, Plan& plan,
-                   io::DynamicFileQueue& queue, unsigned lane, io::PersistentTreeStats& stats) {
+                   io::DynamicFileQueue& queue, unsigned lane, io::PersistentTreeStats& stats, Costs* costs) {
     io::WorkExecutor executor(queue, take(queue.worker(lane)));
     Session session(true, socket.dataPayloadLimit());
     io::PersistentFrame message;
@@ -143,6 +159,7 @@ void receiveMemory(io::FramedDataSocket& socket, Bytes target, Plan& plan,
         require(Session::writeResumeResponse(&socket, id, missing));
         require(session.setMissingRanges(missing));
         for (auto offset = id.rangeOffset; offset < end;) {
+            const double start=costs ? threadCpu() : 0;
             proto::FrameHeader h{};
             require(Session::readNextHeader(&socket, socket.dataPayloadLimit(), &h));
             const auto size = std::min<std::uint64_t>(frame, end - offset);
@@ -150,13 +167,17 @@ void receiveMemory(io::FramedDataSocket& socket, Bytes target, Plan& plan,
                   h.offset == offset && h.payloadSize == size + 4 && h.streamId == id.fileId &&
                   h.chunkId == id.generation && h.totalSize == target.size() &&
                   h.rangeId == id.rangeId && h.attempt == id.attempt, "unexpected DATA");
+            const double headerEnd=costs ? threadCpu() : 0;
             require(executor.startIo(lease, size));
             auto dest = target.subspan(offset, size);
             std::uint32_t expected = 0;
+            const double reading=costs ? threadCpu() : 0;
             auto read = Session::readDataPayloadInto(&socket, h, dest.data(), size, &expected);
+            const double crcStart=costs ? threadCpu() : 0;
             auto verified = read.isOk()
                 ? Session::verifyDataPayloadChecksum(dest.data(), size, expected)
                 : cpnetflux::common::Result<cpnetflux::checksum::ChecksumValue>(read);
+            const double crcEnd=costs ? threadCpu() : 0;
             h.flags = 0;
             h.payloadSize = size;
             auto accepted = verified.isOk() ? session.dataWithChecksum(h, size, verified.value()) : verified.status();
@@ -164,6 +185,12 @@ void receiveMemory(io::FramedDataSocket& socket, Bytes target, Plan& plan,
             require(accepted);
             stats.payloadBytes += size;
             offset += size;
+            if (costs) {
+                costs->header+=headerEnd-start;
+                costs->payload+=crcStart-reading;
+                costs->crcTime+=crcEnd-crcStart;
+                costs->state+=reading-headerEnd+threadCpu()-crcEnd;
+            }
         }
         require(Session::readNext(&socket, socket.dataPayloadLimit(), &message));
         take(session.end(message.header, message.payload.data(), message.payload.size()));
@@ -231,7 +258,7 @@ struct Connections {
 };
 
 int run(int argc, char** argv) {
-    check(argc == 9, "send|receive local-ip peer-ip port lanes bytes mm|cold|mf|ff empty-dir");
+    check(argc == 9, "send|receive local-ip peer-ip port lanes bytes mm|cold|map|fresh|mf|ff empty-dir");
     const bool sender = std::string_view(argv[1]) == "send";
     check(sender || std::string_view(argv[1]) == "receive", "invalid role");
     const auto port = number(argv[4], 65535);
@@ -239,9 +266,12 @@ int run(int argc, char** argv) {
     std::uint64_t n = 0;
     std::string_view text(argv[6]);
     auto [ptr, ec] = std::from_chars(text.begin(), text.end(), n);
-    check(ec == std::errc{} && ptr == text.end() && n && n <= (16ULL << 30), "invalid object size");
+    check(ec == std::errc{} && ptr == text.end() && n && n <= 25'000'000'000ULL, "invalid object size");
     const std::string mode(argv[7]);
-    const bool memoryTarget = mode == "mm" || mode == "cold";
+    const bool mapped = mode=="map" || mode=="fresh";
+    const bool memoryTarget = mode == "mm" || mode == "cold" || mapped;
+    const bool measure = std::getenv("CPNETFLUX_BENCH_INTERVALS") != nullptr;
+    std::vector<Costs> costs(lanes);
     check(memoryTarget || mode == "mf" || mode == "ff", "invalid mode");
     const std::string root(argv[8]);
     check(fs::is_directory(root) && fs::is_empty(root), "fresh empty directory required");
@@ -251,7 +281,8 @@ int run(int argc, char** argv) {
     const bool memory = sender ? mode != "ff" : memoryTarget;
     const auto path = (fs::path(root) / id.relativePath).string();
     auto prep = Clock::now();
-    Arena arena(memory ? n : 0);
+    Usage prepUsage;
+    Arena arena(memory ? n : 0, mapped && !sender);
     if (sender) {
         File source;
         if (!memory) source = take(File::openReadWriteExclusive(path));
@@ -266,9 +297,10 @@ int run(int argc, char** argv) {
             timespec stamp[2]{{0, UTIME_OMIT}, {id.mtimeUnixSeconds, 0}};
             check(!::futimens(source.fd(), stamp), "source timestamp");
         }
-    } else if (mode == "mm") {
+    } else if (mode == "mm" || mode == "map") {
         std::memset(arena.bytes.data(), 0, n);
     }
+    Usage prepared;
     const double preparation = elapsed(prep);
     io::PersistentMemorySource source{id, arena.bytes};
     io::DynamicFileQueue queue(sender ? plan.ranges : std::vector<Id>{}, lanes, 2, lanes * 4);
@@ -304,7 +336,7 @@ int run(int argc, char** argv) {
                 require(io::sendPersistentTree(&socket, root, {}, &stats[i], {}, 2, i, lanes,
                     &queue, nullptr, false, 0, {}, nullptr, {}, memory ? &source : nullptr));
             } else if (memoryTarget) {
-                receiveMemory(socket, arena.bytes, plan, queue, i, stats[i]);
+                receiveMemory(socket, arena.bytes, plan, queue, i, stats[i],measure ? &costs[i] : nullptr);
             } else {
                 require(io::receivePersistentTree(&socket, root, true, "source", &stats[i], {}, 2,
                     i, lanes, io::kUnknownPersistentFileCount, true, false, context, &queue, 0));
@@ -323,6 +355,8 @@ int run(int argc, char** argv) {
                   << std::chrono::duration<double>(start-prep).count() << " " << seconds << "\n";
     std::uint64_t bytes = 0, ranges = 0, files = 0, retrans = 0, busy = 0, limited = 0;
     std::ostringstream endpoints;
+    Costs sum;
+    std::uint64_t retransBytes=0;
     for (unsigned i = 0; i < lanes; ++i) {
         if (!errors[i].empty()) throw std::runtime_error(errors[i]);
         bytes += stats[i].payloadBytes;
@@ -335,6 +369,12 @@ int run(int argc, char** argv) {
         busy += info.tcpi_busy_time;
         limited += info.tcpi_rwnd_limited;
         retrans += info.tcpi_total_retrans;
+        if (size>=offsetof(tcp_info,tcpi_bytes_retrans)+sizeof(info.tcpi_bytes_retrans))
+            retransBytes+=info.tcpi_bytes_retrans;
+        sum.header+=costs[i].header;
+        sum.payload+=costs[i].payload;
+        sum.crcTime+=costs[i].crcTime;
+        sum.state+=costs[i].state;
         if (i) endpoints << ',';
         endpoints << "{\"client_port\":" << conn.ports[i] << ",\"bytes\":" << stats[i].payloadBytes
                   << ",\"retrans\":" << info.tcpi_total_retrans
@@ -359,6 +399,12 @@ int run(int argc, char** argv) {
               << ",\"ranges\":" << ranges << ",\"prepare_s\":" << preparation
               << ",\"transfer_s\":" << seconds << ",\"gbps\":" << n * 8e-9 / seconds
               << ",\"cpu_s\":" << after.cpu() - before.cpu()
+              << ",\"prepare_cpu\":" << prepared.cpu()-prepUsage.cpu()
+              << ",\"prepare_minor\":" << prepared.value.ru_minflt-prepUsage.value.ru_minflt
+              << ",\"until_data_s\":" << std::chrono::duration<double>(start-prep).count()
+              << ",\"rebytes\":" << retransBytes << ",\"header_cpu\":" << sum.header
+              << ",\"read_cpu\":" << sum.payload << ",\"crc_cpu\":" << sum.crcTime
+              << ",\"state_cpu\":" << sum.state
               << ",\"minor_faults\":" << after.value.ru_minflt - before.value.ru_minflt
               << ",\"major_faults\":" << after.value.ru_majflt - before.value.ru_majflt
               << ",\"retrans\":" << retrans << ",\"busy_us\":" << busy

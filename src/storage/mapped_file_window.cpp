@@ -292,6 +292,38 @@ void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
             }
             if (!ordinary_) return;
         }
+        if (!folio && !ahead && order_ != Order::Off && !ordinaryAhead_ &&
+            count == (256U << 10) && offset % kFolioBytes == 0 && end-offset >= kFolioBytes) {
+            // The caller holds the attempt pin. Limit synchronous hints to 32 MiB.
+            // Only integral stripes. The existing path owns the short final stripe.
+            constexpr std::uint64_t stripes = 16;
+            const auto n = std::min<std::uint64_t>(stripes, (end-offset)/kFolioBytes);
+            const auto node = order_ == Order::Local ? PagePreference::chooseNode() : -1;
+            const auto mask = node >= 0 ? PagePreference::allowedNodes() : 0UL;
+            const bool odd = node >= 0 && PagePreference::stripeNode(mask,offset+kFolioBytes)==node;
+            const auto evenCount = (n+1)/2;
+            for (std::uint64_t k=0;k<n;++k) {
+                // Eight contiguous two-stripe subranges, or one stripe from
+                // each subrange per pass. Prefer local stripe parity first.
+                auto i = k;
+                if (order_ == Order::Interleave || (order_ == Order::Local && node >= 0)) {
+                    const auto j = odd ? (k+evenCount)%n : k;
+                    i = j<evenCount ? 2*j : 2*(j-evenCount)+1;
+                }
+                for (std::uint64_t d=0;d<kFolioBytes;d+=count) {
+                    const auto pos = offset+i*kFolioBytes+d;
+                    double waited = 0;
+                    const auto job=ordinary_->populateHere(address(pos),count,waited,pos);
+                    consumeExtent(job,waited,false,false);
+                    if (job.error) {
+                        populateFrame_=false;
+                        return;
+                    }
+                }
+            }
+            extentEnd_=offset+n*kFolioBytes;
+            return;
+        }
         const auto length = folio ? kFolioBytes :
             std::min(end - offset, std::max<std::uint64_t>(ordinaryBytes, count));
         double wait = 0;

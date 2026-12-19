@@ -845,6 +845,37 @@ TEST(TmpfsPagePipeline, DemandTailAccountsOnlyCompletedReadsAcrossMappingsAndRej
     }
 }
 
+TEST(TmpfsPagePipeline, PartitionOrderHonorsWindowLeaseAndTailWithoutCertifyingData) {
+    using namespace cpnetflux::storage;
+    using Order=MappedFileWindow::Order;
+    constexpr auto frame=256U<<10;
+    const auto start=MappedFileWindow::kWindowBytes-3*kFolioBytes;
+    const auto end=start+23*kFolioBytes+frame+137;
+    for (auto order:{Order::Block,Order::Interleave,Order::Local}) {
+        WindowFile tmp;
+        ASSERT_TRUE(tmp.file.resize(end+frame).isOk());
+        MappedFileWindow w(tmp.file.fd(),end+frame);
+        w.prepareInline(std::make_shared<PageFile>(8,false,false,collapseTmpfsPage),end);
+        w.enableFramePopulation();
+        w.enableTransition(nullptr,std::make_shared<PageFile>(8),false);
+        w.setOrdinaryTail(start,false);
+        w.setPartitionOrder(order);
+        for (auto i=start;i<end;i+=frame) {
+            auto n=std::min<std::uint64_t>(frame,end-i);
+            auto span=w.writableSpan(i,n);
+            ASSERT_TRUE(span.isOk());
+            ASSERT_EQ(span.value().size(),n);
+            EXPECT_EQ(w.stats().directReceivedBytes,i-start);
+            if (i==start) EXPECT_EQ(w.stats().pages.frameBytes,3*kFolioBytes);
+            w.recordDirectReceive(n);
+        }
+        ASSERT_FALSE(w.writableSpan(end,1).isOk());
+        EXPECT_TRUE(w.close().isOk());
+        EXPECT_EQ(w.stats().pages.frameBytes,end-start);
+        EXPECT_EQ(w.stats().pages.bypassBytes,end-start);
+    }
+}
+
 TEST(TmpfsPagePipeline, DemandBorrowAbandonedBeforeReceiveHasNoPayloadCredit) {
     using namespace cpnetflux::storage;
     WindowFile tmp;

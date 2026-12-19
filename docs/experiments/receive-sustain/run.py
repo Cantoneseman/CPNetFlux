@@ -108,10 +108,12 @@ def stats():
     s['free']=shutil.disk_usage(root).free
     s['swapout']=int(re.search(r'pswpout (\d+)',P('/proc/vmstat').read_text())[1])
     vm=P('/proc/vmstat').read_text()
-    for key in ('oom_kill','compact_stall','thp_collapse_alloc','thp_collapse_alloc_failed','pgmajfault','pswpin'):
+    for key in ('oom_kill','compact_stall','compact_success','compact_fail','thp_collapse_alloc','thp_collapse_alloc_failed','pgmajfault','pswpin'):
         s[key]=int(re.search(r'^'+key+r' (\d+)',vm,re.M)[1])
     s['free_2m_units']={fields[1].strip(','):sum(int(n)*(1<<(i-9)) for i,n in enumerate(fields[4:]) if i>=9)
         for fields in map(str.split,P('/proc/buddyinfo').read_text().splitlines()) if fields[3]=='Normal'}
+    s['nodes']={p.parent.name:dict(re.findall(r'(MemTotal|MemFree|FilePages|Shmem|AnonPages):\s+(\d+)',p.read_text()))
+                for p in P('/sys/devices/system/node').glob('node*/meminfo')}
     s['ns']=time.monotonic_ns()
     return s
 def dataset(k):
@@ -233,11 +235,13 @@ def run(k,label,src,alg,v,port):
         opts['CPNETFLUX_RECEIVER_CPU_PROFILE']='1'
         opts['CPNETFLUX_RECEIVER_PAGE_FAULT_PROFILE']='1'
     # Layout is selected only by the sender, independent of receiver trial.
+    if '-partition' in out.name or '-budget' in out.name or '-blend' in out.name:
+        opts['CPNETFLUX_EXPERIMENTAL_RX_COUNTS']='1'
     if alg.startswith('device'):
         opts['CPNETFLUX_EXPERIMENTAL_RX_DEVICE']='1'
         alg=alg.removeprefix('device')
     else:
-        for prefix in ('sync','ahead','demand','probe'):
+        for prefix in ('sync','ahead','demand','probe','block','interleave','local','gate'):
             if alg.startswith(prefix):
                 opts['CPNETFLUX_EXPERIMENTAL_RX_TAIL']=prefix
                 alg=alg.removeprefix(prefix)
@@ -286,7 +290,7 @@ def run(k,label,src,alg,v,port):
              'minor-faults,major-faults,context-switches,cpu-migrations,cycles,instructions,task-clock,cpu-clock',
              '-o',str(out/(label+'.stat.txt')),'--',*target]
         else:
-            command=['sudo','-n','/usr/bin/perf','record','-q','--no-buildid-cache','-F','499',
+            command=['sudo','-n','/usr/bin/perf','record','-q','--no-buildid-cache','-F',('149' if '-budget' in out.name else '499'),
              '-e','cycles:pp' if out.name.startswith('rx-perfcycles') else 'cpu-clock:k','-g','-o',str(out/(label+'.data')),'--',*target]
     if out.name.startswith('rx-imc'):
         events=','.join('uncore_imc/cas_count_'+d+'_sch'+i+'/' for d in ('read','write')for i in '01')+',unc_upi_rxl_flits.all_data'
@@ -303,7 +307,15 @@ def run(k,label,src,alg,v,port):
          for k in ['ru_utime','ru_stime','ru_minflt','ru_majflt','ru_nvcsw','ru_nivcsw']}}
     if out.name.startswith('rx-imc'):res['imc']=p.stderr
     if p.returncode:res['failure']=p.stderr[-900:]
-    else:res['report']=json.loads(rep.read_text())
+    else:
+        res['report']=json.loads(rep.read_text())
+        if 'CPNETFLUX_EXPERIMENTAL_RX_COUNTS' in opts:
+            res['counts']=[list(map(int,l.split()[1:])) for l in p.stderr.splitlines() if l.startswith('CPNETFLUX_PAGES ')]
+            pages=res['counts']
+            assert sorted(x[0] for x in pages)==list(range(1,1+(32 if alg!='auto' else 16))), pages[:2]
+            assert sum(x[1] for x in pages)==sum(sizes[k])
+            if alg!='auto':
+                assert all(x[2]==x[3]//(2*M)+x[4] and x[1]==x[3]+x[5] and x[6]==x[5] and x[7]==0 for x in pages)
     return res
 def check(k,label,cp):
     return audit(root/label,k,cp)
@@ -436,7 +448,7 @@ def control():
                 for dispatch in ('','smart','forecast')
                 for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
                 for layout in ('','stripe')} | {
-                prefix+path for prefix in ('peek','device','sync','ahead','demand','probe')
+                prefix+path for prefix in ('peek','device','sync','ahead','demand','probe','block','interleave','local','gate')
                 for path in ('packedsmarttaper','packedoverlap6stripetaper')}
             if k=='gb25':
                 assert all(m=='auto' or m.endswith('taper') for m in algorithms)
@@ -556,7 +568,7 @@ def control():
                                     assert all(p['inline_batches']==p['batches'] for p in pages)
                                 if 'flow' in alg:
                                     assert sum(p['feedback_samples'] for p in pages)>0
-                            if alg.startswith(('sync','ahead','demand','probe')):
+                            if alg.startswith(('sync','ahead','demand','probe','block','interleave','local','gate')):
                                 cutoff=total//5*4//(2*M)*(2*M)
                                 assert all(p['planned_base_offset']==cutoff for p in pages)
                                 assert sums['collapsed_bytes']<=cutoff
