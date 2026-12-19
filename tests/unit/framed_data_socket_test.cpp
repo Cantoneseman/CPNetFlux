@@ -1474,6 +1474,7 @@ TEST(FramedDataSocketTest, FrameWriteBackpressureOnlyTouchesEligibleSender) {
     socklen_t bytes = sizeof(installed);
     ASSERT_EQ(::getsockopt(socket.fd(),IPPROTO_TCP,TCP_NOTSENT_LOWAT,&installed,&bytes),0);
     EXPECT_EQ(installed,32768U);
+    EXPECT_EQ(socket.useShortPathSendBudget(),0U);
     EXPECT_EQ(socketPacingLimit(socket.fd()), rate);
     std::uint32_t value = 16384;
     ASSERT_EQ(::setsockopt(socket.fd(),IPPROTO_TCP,TCP_NOTSENT_LOWAT,&value,sizeof(value)),0);
@@ -1501,7 +1502,23 @@ TEST(FramedDataSocketTest, NegotiatedBufferedPayloadPreservesPrefixAndShortWrite
     const timeval timeout{3,0};
     ASSERT_EQ(::setsockopt(rx.get(),SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout)),0);
     ASSERT_TRUE(tx.configureDataFrameBytes(262144).isOk());
+    EXPECT_EQ(tx.useShortPathSendBudget(),0U);
+    const auto originalRate = socketPacingLimit(tx.fd());
     ASSERT_EQ(tx.useFrameWriteBackpressure(),32768U);
+    tcp_info info{};
+    n = sizeof(info);
+    ASSERT_EQ(::getsockopt(tx.fd(),IPPROTO_TCP,TCP_INFO,&info,&n),0);
+    const auto budget = tx.useShortPathSendBudget();
+    if (info.tcpi_min_rtt && info.tcpi_min_rtt <= 150) {
+        EXPECT_EQ(budget,262144U);
+        int actual = 0;
+        n = sizeof(actual);
+        ASSERT_EQ(::getsockopt(tx.fd(),SOL_SOCKET,SO_SNDBUF,&actual,&n),0);
+        EXPECT_EQ(actual,262144);
+    } else {
+        EXPECT_EQ(budget,0U);
+    }
+    EXPECT_EQ(socketPacingLimit(tx.fd()),originalRate);
     auto bytes = testBytes(cpnetflux::core::protocol::kFrameHeaderSize + 4 + 262113);
     constexpr auto h = cpnetflux::core::protocol::kFrameHeaderSize;
     const auto send = [&] {

@@ -1438,6 +1438,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     const auto writeThreshold = !upload && guard.directory &&
         guard.directory->selected != TcpDownloadPlan::Compatible ?
         data.useFrameWriteBackpressure() : 0U;
+    const auto sendBudget = writeThreshold ? data.useShortPathSendBudget() : 0U;
     core::io::PersistentDirectoryTransfer directoryTransfer;
     if (directoryMetadata && upload && options.siteAuthorizePublication) {
         directoryTransfer.callback = [&](const auto&, bool complete) {
@@ -1504,6 +1505,7 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
         extra << std::setprecision(17) << " queue_wait_seconds=" << queueWait
               << " queue_high_watermark=" << (guard.directory->queue ? guard.directory->queue->highWatermark() : 0)
               << " scan_seconds=" << guard.directory->scanSeconds;
+        if (sendBudget) extra << " send_budget=" << sendBudget;
         if (writeThreshold) extra << " notsent_lowat=" << writeThreshold
                                   << " split_data_frames=" << data.splitDataFrames();
         details = extra.str();
