@@ -17,3 +17,5 @@ P0 先让正常单文件下载按真实大小、分块、通道和目标资源�
 范围为首轮代码加 src/main.cpp、src/apps、storage/tmpfs_receive_pipeline、desktop/agent/cpnetflux_agent.py、desktop/tests/test_agent.py、相关头文件、单测、回环和验收脚本。门禁包含首轮 378 项、手工覆盖及旧独立工具兼容、TLS+token 桌面参数、真实磁盘和尾块、双机 25 GB 复验。
 
 入口本机验证通过 212 项定向 CTest、18 项 agent 测试，调整独立命令显式同值选项后再过 59 项。entrypoints.py 回环七组含桌面命令生成器加 TLS 和 token、独立工具、磁盘、双路、四路、强制 full 及 fsync_file_and_dir 等。磁盘与内存文件系统用独立临时目录，SHA 一致。回环 RX 计数不可用时如实记录 rx-counters-unavailable。下一轮先按同版门禁验证多大小和正式 25 GB。
+
+da9d6c01d 远端回读一致。R1 扩大 CTest 后 389/390。新增排空测试错误假设启用尾调度后必须按偏移领取，依法换派的第一个偏移由 11274289152 变为 15032385536。未据此同步或互传。改为逐租约核对冻结身份、去重并按文件顺序核实连续覆盖，独立受控慢通道另断言换派次数和字节。不改运行时代码。R1 定向测试按 until-fail:100 重复通过。

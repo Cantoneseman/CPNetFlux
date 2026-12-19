@@ -1387,7 +1387,11 @@ TEST(DynamicFileQueueTest, TaperedQueueDrainsOddSizesAcrossLaneCounts) {
             auto result = expandPersistentFileRanges(f, lanes, 2, true);
             ASSERT_TRUE(result.isOk());
             const auto count = result.value().size();
-            DynamicFileQueue q(std::move(result.value()), lanes, 2, 4*lanes);
+            // Scheduling may select a shorter unissued lease out of order.
+            // Check identity and exact coverage independently of claim order.
+            const auto& frozen = result.value();
+            DynamicFileQueue q(frozen, lanes, 2, 4*lanes);
+            std::vector<bool> seen(count);
             if (count == 4*lanes && lanes >= 4) ASSERT_TRUE(q.enableServiceAwareTail().isOk());
             std::uint64_t offset = 0;
             for (unsigned i=0; i<count; ++i) {
@@ -1395,12 +1399,20 @@ TEST(DynamicFileQueueTest, TaperedQueueDrainsOddSizesAcrossLaneCounts) {
                 auto next = q.claim(lane);
                 ASSERT_TRUE(next.isOk() && next.value());
                 const auto id = next.value()->file;
-                EXPECT_EQ(id.rangeOffset, offset);
-                ASSERT_GT(id.rangeLength, 0u);
-                offset += id.rangeLength;
+                ASSERT_GE(id.rangeId, 1u);
+                ASSERT_LE(id.rangeId, count);
+                ASSERT_FALSE(seen[id.rangeId-1]);
+                seen[id.rangeId-1] = true;
+                ASSERT_TRUE(samePersistentRangeIdentity(id, frozen[id.rangeId-1]));
                 ASSERT_TRUE(q.markInFlight(lane,id).isOk());
                 ASSERT_TRUE(q.markCommitPending(lane,id).isOk());
                 ASSERT_TRUE(q.complete(lane,id).isOk());
+            }
+            for (unsigned i=0; i<count; ++i) {
+                ASSERT_TRUE(seen[i]);
+                ASSERT_EQ(frozen[i].rangeOffset, offset);
+                ASSERT_GT(frozen[i].rangeLength, 0u);
+                offset += frozen[i].rangeLength;
             }
             EXPECT_EQ(offset, bytes);
             EXPECT_EQ(q.outstanding(), 0U);
@@ -1540,6 +1552,10 @@ TEST(DynamicFileQueueTest, ServiceTimeCanOnlyReorderUnclaimedTaperedWork) {
         auto next = q.claim(4);
         ASSERT_TRUE(next.isOk() && next.value());
         EXPECT_EQ(next.value()->file.rangeId, adaptive ? 17U : 9U);
+        const auto snapshot = q.tailStats();
+        EXPECT_EQ(snapshot.enabled, adaptive);
+        EXPECT_EQ(snapshot.changes, adaptive ? 1U : 0U);
+        EXPECT_EQ(snapshot.bytes, adaptive ? next.value()->file.rangeLength : 0ULL);
         std::vector<bool> seen(33);
         auto finish = [&](const WorkLease& lease) {
             auto id = lease.file.rangeId;
