@@ -388,6 +388,7 @@ void MappedFileWindow::transition(std::uint64_t offset, std::size_t count) {
     // Never cross the 64 MiB mapping or the current V3 lease.
     if (!extentPool_ || extentEnd_ >= end) return;
     extentFolio_ = eligible(extentEnd_);
+    if (extentFolio_ && !pageFile_->allowAhead()) return;
     if (extentFolio_ ? (!overlapFolio_ || (blend_ && !control_.overlap())) : (!ordinary_ || !ordinaryAhead_)) return;
     // A partial last frame uses the regular synchronous path. Do not
     // submit an operation the short-frame branch would only drain.
@@ -677,6 +678,19 @@ common::Result<std::span<std::uint8_t>> MappedFileWindow::writableSpan(
     if (pageFile_ || bypassed_) directOffset_ = offset;
     if (rangeEnd_ && (offset >= rangeEnd_ || count > rangeEnd_ - offset))
         return common::Status::invalidArgument("tmpfs span outside range");
+    // One lane claims a new sample at most every 50 ms. Check only
+    // at aligned boundaries, before deciding whether to submit more work.
+    if (guardSocket_ >= 0 && pageFile_ && offset % kFolioBytes == 0) {
+        pageFile_->checkNetwork(guardSocket_);
+        if (pageFile_->bypass() && pageFile_->feedback().stop) {
+            // Retire the outstanding extent under its lease before disabling
+            // frame hints. It must still contribute to the coverage counters.
+            if (extent_.valid() && offset == extentEnd_) transition(offset, count);
+            populateFrame_ = false;
+            bypassed_ = true;
+            guardSocket_ = -1;
+        }
+    }
     // The experiment assumes canonical frames. Drain before a short,
     // misaligned or noncanonical DATA frame and resume per-frame hints.
     if ((ordinary_ || overlapFolio_) && (count != (256U << 10) || offset % (256U << 10))) {

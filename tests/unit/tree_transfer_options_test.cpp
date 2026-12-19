@@ -1166,15 +1166,96 @@ TEST(TreeTransferOptionsTest, DownloadPlanPreservesOldAutomaticProfile) {
     auto opts = parse();
     ASSERT_TRUE(opts.isOk()) << opts.status().message();
     EXPECT_TRUE(opts.value().automaticTcpDownload);
-    EXPECT_TRUE(opts.value().compatibleTcpDownload);
+    EXPECT_EQ(opts.value().tcpDownloadPolicy, TcpDownloadPolicy::Compatible);
     EXPECT_EQ(opts.value().rangeCheckpointBatchChunks, 256U);
     EXPECT_EQ(opts.value().manifestFlushIntervalChunks, 16U);
     args[10] = "auto";
     opts = parse();
     ASSERT_TRUE(opts.isOk());
-    EXPECT_FALSE(opts.value().compatibleTcpDownload);
+    EXPECT_EQ(opts.value().tcpDownloadPolicy, TcpDownloadPolicy::Auto);
+    args[10] = "performance";
+    opts = parse();
+    ASSERT_TRUE(opts.isOk());
+    EXPECT_TRUE(opts.value().automaticTcpDownload);
+    EXPECT_EQ(opts.value().tcpDownloadPolicy, TcpDownloadPolicy::Performance);
     args[10] = "force";
     EXPECT_FALSE(parse().isOk());
     args[10] = "auto";
     EXPECT_FALSE(parseTreeTransferOptions(std::size(args), args, TreeTransferRole::Upload).isOk());
+}
+
+TEST(TreeTransferOptionsTest, DownloadPlanRejectsShortageAndWrongLeases) {
+    using namespace cpnetflux::core::io;
+    constexpr auto GiB = 1ULL << 30;
+    EXPECT_EQ(chooseDownload(1, 26*GiB, 29*GiB, 9216).plan, TcpDownloadPlan::Inline);
+    EXPECT_EQ(chooseDownload(2, 26*GiB, 29*GiB, 9216).plan, TcpDownloadPlan::Striped);
+    for (auto c : {chooseDownload(0, 26*GiB, 29*GiB, 9216), chooseDownload(3, 26*GiB, 29*GiB, 9216),
+                   chooseDownload(1, 25*GiB, 29*GiB, 9216), chooseDownload(2, 26*GiB, 28*GiB, 9216),
+                   chooseDownload(2, 26*GiB, 29*GiB, 9215)})
+        EXPECT_EQ(c.plan, TcpDownloadPlan::Compatible);
+    for (auto size : {16*GiB, 16*GiB+1, 23*GiB-1, 24*GiB+1})
+        EXPECT_FALSE(supportedDownloadSize(size));
+    for (auto size : {23*GiB, 25000000000ULL, 24*GiB}) {
+        EXPECT_TRUE(supportedDownloadSize(size));
+        const auto end = taperedBoundary(size, 31);
+        EXPECT_TRUE(matchesDownloadLease(size, 32, 32, end, size-end));
+        EXPECT_FALSE(matchesDownloadLease(size, 32, 32, end, size-end-1));
+        EXPECT_FALSE(matchesDownloadLease(size, 32, 32, end+1, size-end-1));
+        EXPECT_FALSE(matchesDownloadLease(size, 16, 16, end, size-end));
+        EXPECT_FALSE(matchesDownloadLease(size, 0, 32, 0, end));
+    }
+}
+
+TEST(TmpfsPagePipeline, DownloadPressureAdaptsOncePerFreshInterval) {
+    using namespace cpnetflux::storage;
+    PreparationGuard guard(false, false);
+    constexpr auto flags = ReceivePressure::Monitored;
+    guard.observe(flags, {true, 100, 2});
+    guard.observe(flags, {true, 5100, 2});
+    for (unsigned i=0; i<64; ++i) guard.observe(flags, {false, 5100, 2});
+    EXPECT_EQ(guard.snapshot().limit, 7U);
+    for (unsigned i=1; i<=8; ++i) guard.observe(flags, {true, 5100+600*i, 2});
+    EXPECT_EQ(guard.snapshot().minimum, 4U);
+    EXPECT_EQ(guard.snapshot().oob, 9800U);
+    EXPECT_EQ(guard.snapshot().down, 4U);
+    for (unsigned i=0; i<8; ++i) guard.observe(flags, {true, 9900, 2});
+    EXPECT_EQ(guard.snapshot().up, 4U);
+    EXPECT_EQ(guard.snapshot().limit, 8U);
+    EXPECT_FALSE(guard.snapshot().stop);
+}
+
+TEST(TmpfsPagePipeline, DownloadGuardOwnsLookaheadAndPhysicalStop) {
+    using namespace cpnetflux::storage;
+    PreparationGuard guard(true, false);
+    constexpr auto flags = ReceivePressure::Monitored;
+    EXPECT_FALSE(guard.allowAhead());
+    for (unsigned i=0; i<3; ++i) guard.observe(flags, {true, 10, 50});
+    EXPECT_TRUE(guard.allowAhead());
+    guard.observe(flags, {true, 410, 50});
+    EXPECT_FALSE(guard.allowAhead());
+    guard.observe(flags, {true, 410, 51});
+    for (unsigned i=0; i<6; ++i) guard.observe(flags, {true, 410, 51});
+    EXPECT_STREQ(guard.snapshot().stop, "rx-physical-drop");
+    EXPECT_FALSE(guard.allowAhead());
+    EXPECT_EQ(guard.snapshot().physical, 1U);
+    PageFile file(8);
+    file.guardPreparation(-1, false, false);
+    ASSERT_TRUE(file.bypass());
+    EXPECT_STREQ(file.feedback().stop, "rx-counters-unavailable");
+}
+
+TEST(TmpfsPagePipeline, DownloadGuardCostsAndCounterReset) {
+    using namespace cpnetflux::storage;
+    constexpr auto flags = ReceivePressure::Monitored;
+    PreparationGuard guard(true, true);
+    guard.observe(flags, {true, 2, 3});
+    EXPECT_EQ(guard.snapshot().limit, 6U);
+    for (unsigned i=0; i<256; ++i) {
+        guard.acquire();
+        guard.release(.004);
+    }
+    guard.observe(flags,{true,2,3});
+    EXPECT_EQ(guard.snapshot().limit,5U);
+    guard.observe(flags,{true,1,3});
+    EXPECT_STREQ(guard.snapshot().stop, "rx-counters-unavailable");
 }

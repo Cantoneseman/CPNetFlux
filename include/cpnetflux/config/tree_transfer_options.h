@@ -23,6 +23,8 @@
 
 namespace cpnetflux::config {
 
+enum class TcpDownloadPolicy { Auto, Performance, Compatible };
+
 enum class TreeTransferRole {
     Upload,
     Download,
@@ -75,7 +77,7 @@ struct TreeTransferOptions {
     storage::PreallocateMode preallocateMode = storage::PreallocateMode::Off;
     storage::FileIoConfig fileIo;
     bool automaticTcpDownload = false;
-    bool compatibleTcpDownload = false;
+    TcpDownloadPolicy tcpDownloadPolicy = TcpDownloadPolicy::Auto;
     bool autoTmpfsHandoff = false; // Only the download CLI opts in by default.
     std::uint64_t receiveHandoffIntervalBytes = 4ULL << 20;
     std::uint64_t receiveHandoffReprobeIntervalBytes = 0;

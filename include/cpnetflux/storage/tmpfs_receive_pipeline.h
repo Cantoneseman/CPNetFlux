@@ -185,8 +185,19 @@ class OrdinaryProbe {
 // receiver uses the last complete sample without waiting for an ioctl.
 class ReceivePressure {
  public:
-    enum : unsigned { Scarce = 1, Loss = 2, Known = 4 };
-    unsigned poll(int socket) noexcept;
+    enum : unsigned { Scarce = 1, Loss = 2, Known = 4, Physical = 8, Monitored = 16 };
+    // Deltas are for the interface, not attributed to an individual socket.
+    static unsigned classify(std::uint64_t initial, std::uint64_t current,
+                             std::uint64_t initialDrops, std::uint64_t drops) {
+        if (current < initial || drops < initialDrops) return 0;
+        if (drops > initialDrops) return Monitored | Physical;
+        return Monitored;
+    }
+    struct Reading {
+        bool fresh = false;
+        std::uint64_t oob = 0, physical = 0;
+    };
+    unsigned poll(int socket, Reading* reading = nullptr) noexcept;
  private:
     void discover(int socket);
     unsigned sample(int socket);
@@ -194,8 +205,9 @@ class ReceivePressure {
     std::chrono::steady_clock::time_point next_{};
     std::atomic<unsigned> last_{0};
     bool tried_ = false, haveCount_ = false;
-    unsigned index_ = 0, count_ = 0;
-    std::uint64_t previous_ = 0;
+    unsigned index_ = 0, count_ = 0, discards_ = UINT32_MAX;
+    std::uint64_t initial_ = 0, initialDrops_ = 0;
+    std::uint64_t previous_ = 0, drops_ = 0;
     char device_[64]{};
     std::vector<std::uint64_t> values_;
 };
@@ -239,6 +251,34 @@ class PlacementBudget {
     std::array<std::uint64_t,2> hints_{};
 };
 
+struct PreparationFeedback {
+    unsigned samples = 0, down = 0, up = 0, minimum = 0, limit = 0, suppressed = 0;
+    std::uint64_t oob = 0, physical = 0;
+    const char* stop = nullptr;
+};
+
+// Per-file admission of 2 MiB page work. Never hold a permit for TCP,
+// checksum or publication. Existing jobs drain even when the limit falls.
+class PreparationGuard {
+ public:
+    PreparationGuard(bool striped, bool performance);
+    void observe(unsigned flags, ReceivePressure::Reading reading);
+    void acquire();
+    void release(double elapsed);
+    bool allowAhead();
+    PreparationFeedback snapshot() const;
+ private:
+    const bool striped_, performance_;
+    const unsigned maximum_;
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    PreparationFeedback state_;
+    unsigned active_ = 0, quiet_ = 0, jobs_ = 0, slow_ = 0;
+    double work_ = 0;
+    bool costly_ = false;
+    std::uint64_t prior_ = 0, priorDrops_ = 0;
+};
+
 class PageFile {
     friend class PageWorkers;
  public:
@@ -257,6 +297,16 @@ class PageFile {
         if (!largeFolio() && control_.limit() == 8 && !ordinaryProbe_)
             ordinaryProbe_ = std::make_unique<OrdinaryProbe>();
     }
+    void guardPreparation(int socket, bool striped, bool performance) {
+        guard_ = std::make_unique<PreparationGuard>(striped, performance);
+        enablePressure();
+        checkNetwork(socket);
+    }
+    void checkNetwork(int socket);
+    bool allowAhead() { return !guard_ || guard_->allowAhead(); }
+    PreparationFeedback feedback() const {
+        return guard_ ? guard_->snapshot() : PreparationFeedback{};
+    }
     bool largeFolio() const noexcept { return collapse_ != nullptr; }
     bool trial() const noexcept { return trial_; }
     bool rangeScopedGuard() const noexcept { return rangeScopedGuard_; }
@@ -270,6 +320,8 @@ class PageFile {
     PageBatch populateHere(void* start, std::size_t length, double& wait, std::uint64_t offset,
                            bool allowRetry = false, bool pressured = false, int consumer = -1);
  private:
+    std::unique_ptr<PreparationGuard> guard_;
+    std::mutex sampling_;
     std::unique_ptr<PlacementBudget> budget_;
     std::unique_ptr<ReceivePressure> hostPressure_;
     std::unique_ptr<OrdinaryProbe> ordinaryProbe_;

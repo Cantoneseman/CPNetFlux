@@ -241,9 +241,9 @@ def run(k,label,src,alg,v,port):
     argv=[str(base/v/'bin/cpnetflux'),'download','--host',ip(src),'--port',str(port),
           '--local-bind-address',ip(target),'--source-dir',k,'--dest-dir',str(root/label),
           '--json-summary',str(rep)]
-    if alg=='compat':
+    if alg in ('compat','performance'):
         assert '-default-' in out.name
-        argv+=['--tcp-download-policy','compatible']
+        argv+=['--tcp-download-policy','compatible' if alg=='compat' else alg]
     if '-default-' in out.name and alg.endswith('taper'):
         opts['CPNETFLUX_EXPERIMENTAL_RX_COUNTS']='1'
     # Keep existing 50 ms frame counts, with deep profiling only for diagnostics.
@@ -376,6 +376,19 @@ def restart_client(fresh):
 
 def check(k,label,cp):
     return audit(root/label,k,cp)
+def supply_control():
+    # Test-process memory only. Retain an ordinary bytearray through the group.
+    global hold
+    assert out.name.startswith('rx-bare-default-supply-')
+    start=stats()
+    amount=(24 if H==1 else 12)*G
+    assert start['avail']>amount+36*G
+    hold=[]
+    for _ in range(amount//(256*M)):
+        if stats()['avail'] < 36*G:break
+        hold.append(bytearray(256*M))
+    return dict(before=start,after=stats(),allocated=len(hold)*256*M)
+
 def reserve_space():
     # One temporary allocation in our own test directory, never a mount change.
     assert out.name.startswith('rx-bare-default-space-') and H==2
@@ -386,6 +399,8 @@ def drop(name):
     assert re.fullmatch('[a-z0-9-]+',name)
     shutil.rmtree(root/name)
 def cleanup():
+    global hold
+    hold=None
     for proc in servers.values():
         if proc.poll()==None:
             proc.terminate()
@@ -401,7 +416,7 @@ def auto_connections():
     cpus=len(os.sched_getaffinity(0))
     return {'allowed_cpus':cpus,'connections':max(1,min(cpus//2,8))}
 def node_worker():
-    api={f.__name__:f for f in [clock,init,makedirs,snapshot,stats,ident,auto_connections,service,decisions,dataset,prep,finish,run,restart_client,check,drop,cleanup,bacs_active,reserve_space]}
+    api={f.__name__:f for f in [clock,init,makedirs,snapshot,stats,ident,auto_connections,service,decisions,dataset,prep,finish,run,restart_client,check,drop,cleanup,bacs_active,reserve_space,supply_control]}
     src=sys.stdin
     try:
         for line in src:
@@ -506,7 +521,7 @@ def control():
             k,repeats,series=group.split(':')
             algorithms=series.split(',')
             assert k in ('double','gb25') and len(set(algorithms))==len(algorithms)
-            assert set(algorithms)<=set('compat auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper packedtaper smarttaper packedsmarttaper packedstripetaper smartstripetaper packedsmartstripetaper'.split()) | {
+            assert set(algorithms)<=set('compat performance auto folio off inline both frame split fine stripe range match wait swait pressure retry flat taper stripeflat stripetaper matchtaper matchflat retrytaper pressuretaper waittaper swaittaper packedtaper smarttaper packedsmarttaper packedstripetaper smartstripetaper packedsmartstripetaper'.split()) | {
                 'packed'+dispatch+trial+layout+'taper'
                 for dispatch in ('','smart','forecast')
                 for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
@@ -514,12 +529,15 @@ def control():
                 prefix+path for prefix in ('group','groupsync','ingressgroup','ingressgroupsync','ingress','ingresssync','reserve','place','drain','blend','joint','ack','peek','device','sync','ahead','demand','probe','block','interleave','local','gate')
                 for path in ('packedsmarttaper','packedoverlap6stripetaper')}
             if k=='gb25':
-                assert all(m in ('auto','compat') or m.endswith('taper') for m in algorithms)
+                assert all(m in ('auto','compat','performance') or m.endswith('taper') for m in algorithms)
             sources=(1,) if direction=='forward' else (2,) if direction=='reverse' else (1,2)
             for src in sources:
                 dst=3-src
                 source=save(k+'-source-'+str(src),call(src,dataset,k))
                 total=sum(sizes[k])
+                if tag.startswith('rx-bare-default-supply-'):
+                    assert len(groups)==1 and direction in ('forward','reverse')
+                    save('supply',call(dst,supply_control))
                 for rep in range(int(repeats)):
                     order=algorithms.copy()
                     if len(order)==4 and int(repeats)%4==0:
@@ -600,14 +618,14 @@ def control():
                         save(label,row)
                         if res['rc']:raise RuntimeError(res.get('failure','client failed'))
                         cp=res['report']
-                        default_run='-default-' in tag and alg in ('auto','compat')
+                        default_run='-default-' in tag and alg in ('auto','compat','performance')
                         if default_run:
                             plan=cp['tcp_download_plan']
                             assert not server['env']
                             if tag.startswith('rx-bare'):assert not res['mode_env']
                             if alg=='compat':assert plan['reason']=='user-compatible'
                             if plan['selected']!='compatible':
-                                assert alg=='auto' and plan['selected']==('service-inline' if dst==1 else 'taper-overlap6')
+                                assert alg in ('auto','performance') and plan['selected']==('service-inline' if dst==1 else 'taper-overlap6')
                                 assert plan['ranges']==plan['packed_ranges']==32
                                 assert plan['collapsed_bytes']+plan['noncollapsed_bytes']==total
                                 assert plan['frame_bytes']<=plan['noncollapsed_bytes']
@@ -656,7 +674,7 @@ def control():
                             assert all(p['collapse_errno'] in (0,11,12) and bool(p['collapse_errno'])==bool(p['failures']) for p in pages)
                             assert all(p['bytes']==p['collapsed_bytes'] and p['bytes']%(2*M)==0 for p in pages)
                             assert sum(t['mapped_write']['direct_received_bytes'] for t in cp['file_timings'])==total
-                            if alg not in ('auto','compat','inline','folio'):
+                            if alg not in ('auto','compat','performance','inline','folio'):
                                 demand=sum(p.get('demand_bytes',0) for p in pages)
                                 if alg.startswith('demand'):
                                     assert demand>0 and not any(p['frame_attempts'] for p in pages)
@@ -666,7 +684,9 @@ def control():
                             if huge and alg!='folio':
                                 if 'overlap' in alg or alg.startswith(('blend','joint')) or (default_run and selected):
                                     assert all(p['inline_batches']+p['ahead_batches']==p['batches'] for p in pages)
-                                    if not alg.startswith(('blend','joint')):assert sum(p['ahead_batches'] for p in pages)>0
+                                    if not alg.startswith(('blend','joint')):
+                                        assert sum(p['ahead_batches'] for p in pages)>0 or (
+                                            default_run and (plan.get('ahead_suppressed') or plan['fallback']))
                                     if 'overlap4' in alg or 'overlap6' in alg:
                                         assert max(p['peak'] for p in pages)<=int(alg.split('overlap')[1][0])
                                 else:

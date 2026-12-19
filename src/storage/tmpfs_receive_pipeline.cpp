@@ -350,6 +350,10 @@ void ReceivePressure::discover(int socket) {
     request.ifr_data = reinterpret_cast<char*>(names);
     if (::ioctl(socket, SIOCETHTOOL, &request) || names->len != info.n_stats) return;
     for (unsigned i=0; i<names->len; ++i) {
+        if (!std::strncmp(reinterpret_cast<char*>(names->data+i*ETH_GSTRING_LEN),
+                          "rx_discards_phy", ETH_GSTRING_LEN)) discards_ = i;
+    }
+    for (unsigned i=0; i<names->len; ++i) {
         if (std::strncmp(reinterpret_cast<char*>(names->data+i*ETH_GSTRING_LEN),
                          "rx_out_of_buffer", ETH_GSTRING_LEN)) continue;
         values_.resize((sizeof(ethtool_stats)+7)/8+16384);
@@ -393,6 +397,15 @@ unsigned ReceivePressure::sample(int socket) {
     if (!::ioctl(socket,SIOCETHTOOL,&request) && stats->n_stats==count_) {
         result |= Known;
         const auto value=stats->data[index_];
+        if (discards_ < count_) {
+            const auto drops = stats->data[discards_];
+            drops_ = drops;
+            if (!haveCount_) {
+                initial_ = value;
+                initialDrops_ = drops;
+            }
+            result |= classify(initial_, value, initialDrops_, drops);
+        }
         if (haveCount_ && value>previous_) result |= Loss;
         previous_=value;
         haveCount_=true;
@@ -401,19 +414,119 @@ unsigned ReceivePressure::sample(int socket) {
 }
 #endif
 
-unsigned ReceivePressure::poll(int socket) noexcept {
+unsigned ReceivePressure::poll(int socket, Reading* reading) noexcept {
+    if (reading) *reading = {};
 #ifdef __linux__
     try {
         std::unique_lock lock(mutex_,std::try_to_lock);
         if (lock.owns_lock() && Clock::now()>=next_) {
             next_=Clock::now()+std::chrono::milliseconds(50);
             last_.store(sample(socket),std::memory_order_relaxed);
+            if (reading) *reading = {true, previous_, drops_};
         }
     } catch (...) {
+        if (reading) reading->fresh = true;
         return 0;
     }
+#else
+    if (reading) reading->fresh = true;
 #endif
     return last_.load(std::memory_order_relaxed);
+}
+
+PreparationGuard::PreparationGuard(bool striped, bool performance)
+    : striped_(striped), performance_(performance), maximum_(striped ? 6U : 8U) {
+    // A striped receiver starts with less simultaneous allocation work.
+    state_.minimum = state_.limit = striped && !performance ? 3U : maximum_;
+}
+
+void PreparationGuard::observe(unsigned flags, ReceivePressure::Reading reading) {
+    if (!reading.fresh) return;
+    std::lock_guard lock(mutex_);
+    auto& s = state_;
+    if (s.stop) return;
+    ++s.samples;
+    if (!(flags & ReceivePressure::Monitored) ||
+        (s.samples > 1 && (reading.oob < prior_ || reading.physical < priorDrops_))) {
+        s.stop = "rx-counters-unavailable";
+        return;
+    }
+    const auto delta = s.samples == 1 ? 0 : reading.oob - prior_;
+    if (s.samples > 1) s.physical += reading.physical - priorDrops_;
+    s.oob += delta;
+    prior_ = reading.oob;
+    priorDrops_ = reading.physical;
+    if (s.physical || (flags & ReceivePressure::Physical)) {
+        s.stop = "rx-physical-drop";
+        return;
+    }
+    if (s.samples == 1) return;
+    // Only fresh observations count. A cached burst must not be multiplied
+    // by the number of lanes. Two quiet intervals permit one recovery step.
+    const bool scarce = flags & ReceivePressure::Scarce;
+    const bool burst = delta >= (striped_ ? 128U : 512U);
+    const bool pressure = scarce || costly_ || (burst && (!performance_ || delta >= 4096));
+    costly_ = false;
+    if (pressure) {
+        quiet_ = 0;
+        const auto floor = striped_ ? 2U : 4U;
+        if (s.limit > floor) {
+            --s.limit;
+            ++s.down;
+            s.minimum = std::min(s.minimum, s.limit);
+        }
+    } else if (delta) {
+        quiet_ = 0;
+    } else if (++quiet_ >= 2) {
+        quiet_ = 0;
+        if (s.limit < maximum_) {
+            ++s.limit;
+            ++s.up;
+            changed_.notify_all();
+        }
+    }
+}
+
+void PreparationGuard::acquire() {
+    std::unique_lock lock(mutex_);
+    changed_.wait(lock, [&] { return active_ < state_.limit; });
+    ++active_;
+}
+
+void PreparationGuard::release(double elapsed) {
+    std::lock_guard lock(mutex_);
+    work_ += elapsed;
+    if (++jobs_ == 128) {
+        slow_ = work_ > 128 * .003 ? slow_ + 1 : 0;
+        costly_ = costly_ || slow_ >= 2;
+        jobs_ = 0;
+        work_ = 0;
+    }
+    --active_;
+    changed_.notify_one();
+}
+
+bool PreparationGuard::allowAhead() {
+    std::lock_guard lock(mutex_);
+    if (!state_.stop && state_.limit >= 4) return true;
+    ++state_.suppressed;
+    return false;
+}
+
+PreparationFeedback PreparationGuard::snapshot() const {
+    std::lock_guard lock(mutex_);
+    return state_;
+}
+
+void PageFile::checkNetwork(int socket) {
+    if (!guard_ || bypass()) return;
+    std::unique_lock lock(sampling_, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    ReceivePressure::Reading reading;
+    auto flags = hostPressure_->poll(socket, &reading);
+    if (!reading.fresh) return;
+    guard_->observe(flags, reading);
+    if (guard_->snapshot().stop) bypass_.store(true, std::memory_order_release);
 }
 
 bool PageFile::samplePressure(int socket, std::uint32_t& prior, PagePreparationStats& stats) {
@@ -588,7 +701,8 @@ PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
                                 std::uint64_t offset, bool allowRetry, bool pressured, int consumer) {
     const auto t = Clock::now();
     if (pressured) pressurePermits_.acquire();
-    permits_.acquire();
+    if (guard_) guard_->acquire();
+    else permits_.acquire();
     wait = std::chrono::duration<double>(Clock::now() - t).count();
     const auto active = ++populating_;
     const auto entered = ordinaryProbe_ ? ordinaryProbe_->stage() : OrdinaryProbe::Done;
@@ -619,7 +733,8 @@ PageBatch PageFile::populateHere(void* start, std::size_t length, double& wait,
         bypass_.store(true, std::memory_order_release);
     batch.peak = active;
     --populating_;
-    permits_.release();
+    if (guard_) guard_->release(batch.seconds);
+    else permits_.release();
     if (pressured) pressurePermits_.release();
     if (entered != OrdinaryProbe::Done) {
         batch.limited = entered == OrdinaryProbe::Six;
