@@ -45,6 +45,12 @@ def analyze(root,path,links,flows,ticks,phases):
     assert report['receive_handoff_interval_bytes']==(4*M if report['handoff_readv_bytes'] else 0)
     env=result['mode_env']
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TRIAL','')==('overlap6' if 'stripe' in path_mode else '')
+    ingress=trial.startswith('ingress')
+    trial=trial.removeprefix('ingress')
+    assert env.get('CPNETFLUX_EXPERIMENTAL_RX_INGRESS')==('1' if ingress else None)
+    if ingress:
+        assert sorted(r[0] for r in result['ingress'])==list(range(1,33))
+        assert all(len(r)==11 and 0<=r[7]<=4 and 0<=r[8]<=2 and r[5]>=r[6]+r[7] for r in result['ingress'])
     assert env.get('CPNETFLUX_EXPERIMENTAL_RX_TAIL')==(trial if trial in ('sync','block','interleave','local','gate') else None)
     assert env.get('CPNETFLUX_EXPERIMENTAL_PACKED_CHECKPOINT')==('1' if mode!='auto' else None)
     for k,arms in [('DRAIN',('joint','drain')),('BLEND',('joint','blend')),('CONSUMER',('joint','place','reserve')),('BUDGET',('reserve',))]:

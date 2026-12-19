@@ -229,6 +229,76 @@ struct HandoffCursor {
     }
 };
 
+// Read-only SO_INCOMING_CPU observation for one socket. A CPU can change
+// during a lease. Unknown CPUs and non-paired topologies are never targeted.
+class SocketIngress {
+    int cpu_ = -1;
+    int node_ = -1;
+ public:
+    int sample(int socket) noexcept;
+};
+
+// A soft scheduling hint for an existing worker pool. Never block or change
+// CPU affinity. Bound the number of successful yields and failed migrations
+// per lease. With no matching idle slot, keep the current reader.
+struct IngressGuide {
+    static constexpr unsigned maxMoves = 4;
+    static constexpr std::uint64_t stride = 16ULL << 20;
+    std::uint64_t remaining = HandoffCursor::defaultInterval;
+    unsigned aligned = 0, remote = 0, busy = 0, moves = 0, failed = 0, changes = 0;
+    int target = -1, original = -1;
+    bool active = false, pending = false;
+
+    void start(int node, int home) noexcept {
+        original = home;
+        target = node;
+        active = node >= 0 && home >= 0;
+    }
+
+    template<class Incoming, class Execution, class Available>
+    bool after(HandoffCursor& cursor, std::uint64_t bytes, bool more,
+               Incoming incoming, Execution execution, Available available) {
+        if (!active || !more) return false;
+        if (bytes < remaining) {
+            remaining -= bytes;
+            return false;
+        }
+        remaining = stride;
+        const int node = incoming();
+        const int here = execution();
+        if (node < 0 || here < 0) {
+            active = false;
+            cursor.startOn(original, -1);
+            return false;
+        }
+        if (target != node) ++changes;
+        if (pending && target == node && here != target) ++failed;
+        target = node;
+        pending = false;
+        if (here == node) {
+            ++aligned;
+            return false;
+        }
+        ++remote;
+        if (moves >= maxMoves || failed >= 2) {
+            active = false;
+            cursor.startOn(original, -1);
+            return false;
+        }
+        if (!available(node)) {
+            ++busy;
+            return false;
+        }
+        ++moves;
+        pending = true;
+        remaining = HandoffCursor::defaultInterval;
+        cursor.startOn(node, -1);
+        ++cursor.yields;
+        cursor.yielded = true;
+        return true;
+    }
+};
+
 // Return the NUMA node of the unique interface owning the local IPv4
 // address. This is a device hint, not a measurement of the RX CPU or DMA.
 int localDeviceNode(int socket) noexcept;
@@ -368,6 +438,15 @@ class HandoffPool {
     int preferred() const noexcept { return preferred_; }
 
     int alternate() const noexcept { return alternate_; }
+
+    // Advisory check only. A different lane may take that slot before
+    // dispatch. chooseIdle then falls back without waiting for the hint.
+    bool hasIdleNode(int node) {
+        std::lock_guard lock(mutex_);
+        for (unsigned i = 0; i < size(); ++i)
+            if (!slots_[i].job && slots_[i].node == node) return true;
+        return false;
+    }
 
     common::Status run(std::function<common::Status()> op, HandoffCursor& cursor,
                        double& wait, std::optional<Clock::time_point> deadline,

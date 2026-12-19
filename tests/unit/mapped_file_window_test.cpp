@@ -1254,6 +1254,71 @@ TEST(ReceiveLocality, ReprobeEventTraceHasAFixedCapacity) {
     EXPECT_EQ(cursor.eventsDropped, 1U);
 }
 
+TEST(ReceiveLocality, SocketIngressIsOpportunisticAndYieldsAtMostFourTimes) {
+    using namespace cpnetflux::core::io::receive_locality;
+    SocketIngress socket;
+    EXPECT_EQ(socket.sample(-1), -1);
+    HandoffCursor cursor;
+    IngressGuide guide;
+    int checks = 0, target = 1, here = 0;
+    bool idle = true;
+    const auto tick = [&](bool more, std::uint64_t bytes = IngressGuide::stride) {
+        cursor.yielded = false;
+        return guide.after(cursor, bytes, more, [&]{ ++checks; return target; },
+                           [&]{ return here; }, [&](int node){ EXPECT_EQ(node, target); return idle; });
+    };
+    guide.start(-1, 0);
+    EXPECT_FALSE(tick(true));
+    guide.start(1, 0);
+    EXPECT_FALSE(tick(false)); // no dispatch for FILE_END
+    EXPECT_FALSE(tick(true, 1));
+    EXPECT_EQ(checks, 0);
+    idle = false;
+    EXPECT_FALSE(tick(true));
+    EXPECT_EQ(guide.busy, 1U);
+    EXPECT_EQ(cursor.yields, 0U);
+    idle = true;
+    for (unsigned i = 0; i < IngressGuide::maxMoves; ++i) {
+        EXPECT_TRUE(tick(true));
+        EXPECT_TRUE(cursor.yielded);
+        EXPECT_EQ(cursor.preferred, target);
+        here = target;
+        EXPECT_FALSE(tick(true));
+        target ^= 1;
+    }
+    EXPECT_FALSE(tick(true));
+    EXPECT_EQ(cursor.yields, IngressGuide::maxMoves);
+    EXPECT_EQ(guide.aligned, IngressGuide::maxMoves);
+    EXPECT_EQ(guide.failed, 0U);
+    EXPECT_FALSE(guide.active);
+    EXPECT_EQ(cursor.preferred, 0);
+}
+
+TEST(ReceiveLocality, SocketIngressReturnsToOriginalPolicyOnUnknownOrRepeatedMiss) {
+    using namespace cpnetflux::core::io::receive_locality;
+    for (bool missing : {false, true}) {
+        HandoffCursor cursor;
+        IngressGuide guide;
+        guide.start(1, 0);
+        const auto tick = [&](int incoming) {
+            cursor.yielded = false;
+            return guide.after(cursor, IngressGuide::stride, true, [=]{ return incoming; },
+                               []{ return 0; }, [](int){ return true; });
+        };
+        EXPECT_TRUE(tick(1));
+        if (missing) EXPECT_FALSE(tick(-1));
+        else {
+            EXPECT_TRUE(tick(1));
+            EXPECT_FALSE(tick(1));
+            EXPECT_EQ(guide.failed, 2U);
+        }
+        EXPECT_FALSE(tick(1));
+        EXPECT_FALSE(guide.active);
+        EXPECT_EQ(cursor.preferred, 0);
+        EXPECT_FALSE(cursor.yielded);
+    }
+}
+
 TEST(ReceiveLocality, HandoffResumesExclusivelyAndHonorsErrorsAndExpiry) {
     using namespace cpnetflux::core::io::receive_locality;
     using cpnetflux::common::Status;

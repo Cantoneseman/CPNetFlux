@@ -45,12 +45,13 @@ class ReadPlacement {
     const Cost& get(unsigned execution, unsigned page) const noexcept {
         return entries_[execution][page];
     }
-    void report(std::uint64_t range, unsigned lane) const noexcept {
+    void report(std::uint64_t range, unsigned lane,
+                const char* name = "CPNETFLUX_PLACEMENT") const noexcept {
         for (unsigned i = 0; i < entries_.size(); ++i) {
             for (unsigned j = 0; j < entries_[i].size(); ++j) {
                 const auto& c = entries_[i][j];
                 if (c.frames)
-                    std::fprintf(stderr, "CPNETFLUX_PLACEMENT %llu %u %u %u %llu %llu %.12f\n",
+                    std::fprintf(stderr, "%s %llu %u %u %u %llu %llu %.12f\n", name,
                         static_cast<unsigned long long>(range), lane, i, j,
                         static_cast<unsigned long long>(c.frames),
                         static_cast<unsigned long long>(c.bytes), c.cpu);

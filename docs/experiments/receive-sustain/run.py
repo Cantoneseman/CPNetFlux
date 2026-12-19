@@ -251,6 +251,9 @@ def run(k,label,src,alg,v,port):
             for field in fields:opts['CPNETFLUX_EXPERIMENTAL_RX_'+field]='1'
             alg=alg.removeprefix(arm)
             break
+    if alg.startswith('ingress'):
+        opts['CPNETFLUX_EXPERIMENTAL_RX_INGRESS']='1'
+        alg=alg.removeprefix('ingress')
     if alg.startswith('device'):
         opts['CPNETFLUX_EXPERIMENTAL_RX_DEVICE']='1'
         alg=alg.removeprefix('device')
@@ -326,7 +329,13 @@ def run(k,label,src,alg,v,port):
         if 'CPNETFLUX_RECEIVER_PLACEMENT_PROFILE' in opts:
             res['placement']=[l.split()[1:] for l in p.stderr.splitlines() if l.startswith('CPNETFLUX_PLACEMENT ')]
             assert sum(int(x[5]) for x in res['placement'])==sum(sizes[k])
+            if 'CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO' in opts and opts['CPNETFLUX_EXPERIMENTAL_TMPFS_LARGE_FOLIO']=='stripe2m':
+                res['ingress_cost']=[l.split()[1:] for l in p.stderr.splitlines() if l.startswith('CPNETFLUX_INGRESS_COST ')]
+                assert sum(int(x[5]) for x in res['ingress_cost'])==sum(sizes[k])
         if 'CPNETFLUX_EXPERIMENTAL_RX_COUNTS' in opts:
+            if 'CPNETFLUX_EXPERIMENTAL_RX_INGRESS' in opts:
+                res['ingress']=[list(map(int,l.split()[1:])) for l in p.stderr.splitlines() if l.startswith('CPNETFLUX_INGRESS ')]
+                assert sorted(x[0] for x in res['ingress'])==list(range(1,33))
             res['counts']=[list(map(int,l.split()[1:])) for l in p.stderr.splitlines() if l.startswith('CPNETFLUX_PAGES ')]
             pages=res['counts']
             assert sorted(x[0] for x in pages)==list(range(1,1+(32 if alg!='auto' else 16))), pages[:2]
@@ -465,7 +474,7 @@ def control():
                 for dispatch in ('','smart','forecast')
                 for trial in ('','batch','bridge','flow','overlap','bridgeflow','overlapflow','overlap4','overlap6','frame4')
                 for layout in ('','stripe')} | {
-                prefix+path for prefix in ('reserve','place','drain','blend','joint','ack','peek','device','sync','ahead','demand','probe','block','interleave','local','gate')
+                prefix+path for prefix in ('ingress','ingresssync','reserve','place','drain','blend','joint','ack','peek','device','sync','ahead','demand','probe','block','interleave','local','gate')
                 for path in ('packedsmarttaper','packedoverlap6stripetaper')}
             if k=='gb25':
                 assert all(m=='auto' or m.endswith('taper') for m in algorithms)
@@ -585,7 +594,7 @@ def control():
                                     assert all(p['inline_batches']==p['batches'] for p in pages)
                                 if 'flow' in alg:
                                     assert sum(p['feedback_samples'] for p in pages)>0
-                            if alg.startswith(('sync','ahead','demand','probe','block','interleave','local','gate')):
+                            if alg.removeprefix('ingress').startswith(('sync','ahead','demand','probe','block','interleave','local','gate')):
                                 cutoff=total//5*4//(2*M)*(2*M)
                                 assert all(p['planned_base_offset']==cutoff for p in pages)
                                 assert sums['collapsed_bytes']<=cutoff

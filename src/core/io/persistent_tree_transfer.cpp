@@ -59,6 +59,34 @@
 #include "cpnetflux/core/protocol/compressed_data.h"
 
 namespace cpnetflux::core::io {
+int receive_locality::SocketIngress::sample(int socket) noexcept {
+#if defined(__linux__) && defined(SO_INCOMING_CPU)
+    int cpu = -1;
+    socklen_t length = sizeof(cpu);
+    if (::getsockopt(socket, SOL_SOCKET, SO_INCOMING_CPU, &cpu, &length) != 0 ||
+        length != sizeof(cpu) || cpu < 0) return -1;
+    if (cpu == cpu_) return node_;
+    cpu_ = cpu;
+    node_ = -1;
+    const auto allowed = storage::PagePreference::allowedNodes();
+    for (unsigned i = 0; i < 2; ++i) {
+        const int node = storage::PagePreference::stripeNode(allowed, i * storage::kFolioBytes);
+        if (node < 0) break;
+        char path[96];
+        const int n = std::snprintf(path, sizeof(path),
+                                    "/sys/devices/system/cpu/cpu%d/node%d", cpu, node);
+        if (n > 0 && static_cast<std::size_t>(n) < sizeof(path) && !::access(path, F_OK)) {
+            node_ = node;
+            break;
+        }
+    }
+    return node_;
+#else
+    (void)socket;
+    return -1;
+#endif
+}
+
 int receive_locality::localDeviceNode(int socket) noexcept {
 #ifdef __linux__
     sockaddr_in local{};
@@ -3059,6 +3087,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
     if (lookahead && (std::string_view(lookahead) != "1" || !frameHint || !automaticHandoff ||
                       waitFrame || feedback || socket->tcpExactReadStats().enabled))
         return Status::invalidArgument("header lookahead requires fresh frame population without WAITALL");
+    const auto* ingress = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_INGRESS");
     const auto* deviceHint = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_DEVICE");
     const auto* tail = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_TAIL");
     const auto* blend = std::getenv("CPNETFLUX_EXPERIMENTAL_RX_BLEND");
@@ -3071,9 +3100,12 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         if (setting && (std::string_view(setting)!="1" || deviceHint || tail))
             return Status::invalidArgument("incompatible TCP receive controls");
     }
-    if (deviceHint || tail || blend || consumer || drain) {
+    if (deviceHint || tail || blend || consumer || drain || ingress) {
         const bool inlineTrial = !experiment && large && std::string_view(large) == "inline2m";
         const bool stripedTrial = trial == "overlap6" && large && std::string_view(large) == "stripe2m";
+        if (ingress && (std::string_view(ingress) != "1" || !stripedTrial || deviceHint ||
+                        blend || consumer || drain || (tail && std::string_view(tail) != "sync")))
+            return Status::invalidArgument("socket ingress requires isolated overlap6 stripe preparation");
         if (!frameHint || !automaticHandoff || context->policy.receiveHandoffReprobeIntervalBytes ||
             lookahead || (!inlineTrial && !stripedTrial) ||
             (deviceHint && (std::string_view(deviceHint) != "1" || tail)) ||
@@ -3084,6 +3116,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             return Status::invalidArgument("isolated RX trial requires fresh inline or overlap6 frame population");
     }
     // One lookup per data connection, only when an eligible pool actually runs.
+    receive_locality::SocketIngress socketIngress;
     std::optional<int> deviceNode;
     bool deviceStopped = false;
     const bool splitPages = large && std::string_view(large) == "split2m";
@@ -3630,6 +3663,10 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
         std::optional<receive_locality::ReadPlacement> placement;
         if (receiverCpu.enabled && std::getenv("CPNETFLUX_RECEIVER_PLACEMENT_PROFILE"))
             placement.emplace();
+        std::optional<receive_locality::ReadPlacement> ingressCost;
+        if (placement && stripePages) ingressCost.emplace();
+        receive_locality::IngressGuide guide;
+        receive_locality::HandoffPool* ingressPool = nullptr;
         HeaderLookahead pendingHeader;
         int previousFrameNode = -1;
         auto receivePayload = [&]() -> Status {
@@ -3715,9 +3752,12 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                             if (!status.isOk()) return status;
                             if (placement) {
                                 const int lastNode = receive_locality::currentNode();
-                                placement->record(firstNode, lastNode,
-                                    receive_locality::writtenPageNode(destination.data()),
-                                    destination.size(), receiverCpu.directCpuSeconds - priorCpu);
+                                const auto cpu = receiverCpu.directCpuSeconds - priorCpu;
+                                const int page = receive_locality::writtenPageNode(destination.data());
+                                placement->record(firstNode, lastNode, page, destination.size(), cpu);
+                                if (ingressCost)
+                                    ingressCost->record(firstNode, lastNode,
+                                        socketIngress.sample(socket->fd()), destination.size(), cpu);
                             }
 
                             const auto checksumStarted = Clock::now();
@@ -3856,10 +3896,20 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                     if (rangePreference && rangeEntry->pageFile->bypass()) rangePreference.reset();
                     // Yield only between certified frames. The next owner resumes
                     // at readNextHeader with the same live V3 lease and mapping.
-                    if (timing.tmpfsMode == TmpfsMode::HandoffReadv &&
-                        ((cursor.returnNode >= 0 && rangeEntry->pageFile->bypass() && cursor.rejoin()) ||
-                         cursor.afterFrame(directLogicalBytes, receive_locality::currentNode)))
-                        return Status::ok();
+                    if (timing.tmpfsMode == TmpfsMode::HandoffReadv) {
+                        if (guide.active) {
+                            const bool more = directLogicalBytes <
+                                id.rangeOffset + id.rangeLength - receivedHeader.offset;
+                            if (guide.after(cursor, directLogicalBytes, more,
+                                    [&] { return socketIngress.sample(socket->fd()); },
+                                    receive_locality::currentNode,
+                                    [&](int node) { return ingressPool->hasIdleNode(node); }))
+                                return Status::ok();
+                        } else if ((cursor.returnNode >= 0 && rangeEntry->pageFile->bypass() && cursor.rejoin()) ||
+                                   cursor.afterFrame(directLogicalBytes, receive_locality::currentNode)) {
+                            return Status::ok();
+                        }
+                    }
                     continue;
                 }
                 const double bufferedReadSeconds = secondsSince(payloadStarted);
@@ -4059,6 +4109,11 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                         (alternate ? pool->alternate() : pool->preferred());
                     timing.receivePoolNode = pool->preferred();
                     receive_locality::WorkerHint hint;
+                    if (ingress && id.rangeId && timing.tmpfsMode == TmpfsMode::HandoffReadv) {
+                        ingressPool = pool.get(); // owned through pool->run(), including any yields
+                        guide.start(socketIngress.sample(socket->fd()), pool->preferred());
+                        if (guide.active) hint.node = guide.target;
+                    }
                     if (deviceHint && timing.tmpfsMode == TmpfsMode::HandoffReadv) {
                         if (!deviceNode) deviceNode = receive_locality::localDeviceNode(socket->fd());
                         timing.receiveDeviceNode = *deviceNode;
@@ -4069,6 +4124,13 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
                                             context->policy.limits.taskDeadline, alternate,
                                             matchRange ? rangeTarget : -1, hint.node >= 0 ? &hint : nullptr,
                                             stats->phaseTiming ? &timing.idleNodes : nullptr);
+                    if (ingress && std::getenv("CPNETFLUX_EXPERIMENTAL_RX_COUNTS"))
+                        std::fprintf(stderr, "CPNETFLUX_INGRESS %llu %u %d %u %u %u %u %u %u %u %u\n",
+                            static_cast<unsigned long long>(id.rangeId), channelIndex, hint.node,
+                            unsigned(hint.used), guide.aligned, guide.remote, guide.busy, guide.moves,
+                            guide.failed, guide.changes, unsigned(guide.active));
+                    if (ingress && hint.used) timing.receivePreferredNode = hint.node;
+                    if (ingress) hint = {};
                     timing.receiveDeviceUsed = hint.used;
                     timing.receiveDeviceBusy = hint.exhausted;
                     if (hint.used) {
@@ -4136,6 +4198,7 @@ common::Status receivePersistentTree(FramedDataSocket* socket, const std::string
             if (preferred || timing.mappedWrite.pages.preferredBatches)
                 timing.mappedWrite.pages.preferredNode = rangeEntry->preferredNode;
             if (placement) placement->report(id.rangeId, channelIndex);
+            if (ingressCost) ingressCost->report(id.rangeId, channelIndex, "CPNETFLUX_INGRESS_COST");
             // Optional lease-close counts, independent of phase tracing.
             if (std::getenv("CPNETFLUX_EXPERIMENTAL_RX_COUNTS")) {
                 const auto& p=timing.mappedWrite.pages;
