@@ -1438,7 +1438,8 @@ common::Status runPersistentDirectory(core::io::TlsConnection* control, ControlS
     const auto writeThreshold = !upload && guard.directory &&
         guard.directory->selected != TcpDownloadPlan::Compatible ?
         data.useFrameWriteBackpressure() : 0U;
-    const auto sendBudget = writeThreshold ? data.useShortPathSendBudget() : 0U;
+    const auto sendBudget = writeThreshold
+        ? data.useShortPathSendBudget(guard.directory->selected == TcpDownloadPlan::Striped) : 0U;
     core::io::PersistentDirectoryTransfer directoryTransfer;
     if (directoryMetadata && upload && options.siteAuthorizePublication) {
         directoryTransfer.callback = [&](const auto&, bool complete) {

@@ -106,7 +106,7 @@ std::uint32_t FramedDataSocket::useFrameWriteBackpressure() noexcept {
     return 0;
 }
 
-std::uint32_t FramedDataSocket::useShortPathSendBudget() noexcept {
+std::uint32_t FramedDataSocket::useShortPathSendBudget(bool striped) noexcept {
 #if defined(__linux__) && defined(TCP_NOTSENT_LOWAT)
     if (!splitPayload_ || !valid() || tlsEnabled() || transport() != DataTransport::Tcp) return 0;
     tcp_info sample{};
@@ -116,9 +116,9 @@ std::uint32_t FramedDataSocket::useShortPathSendBudget() noexcept {
         sample.tcpi_state != TCP_ESTABLISHED || !sample.tcpi_min_rtt ||
         sample.tcpi_min_rtt > 150) return 0;
     // Linux accounts twice the requested size, including skb overhead.
-    // Keep the whole socket budget near a single V3 frame. ACKs release
-    // memory through normal blocking writes. No timer or throughput cap.
-    constexpr int request = 4 * kWriteSliceBytes;
+    // Inline first-touch stalls need more in-flight data than striped
+    // preparation. Normal ACKs release socket memory as the write proceeds.
+    const int request = (striped ? 6 : 8) * kWriteSliceBytes;
     int maximum = 0;
     auto* file = std::fopen("/proc/sys/net/core/wmem_max", "re");
     if (!file) return 0;
@@ -131,6 +131,8 @@ std::uint32_t FramedDataSocket::useShortPathSendBudget() noexcept {
     if (!::getsockopt(fd(), SOL_SOCKET, SO_SNDBUF, &actual, &n) &&
         n == sizeof(actual) && actual > 0)
         return static_cast<std::uint32_t>(actual);
+#else
+    (void)striped;
 #endif
     return 0;
 }

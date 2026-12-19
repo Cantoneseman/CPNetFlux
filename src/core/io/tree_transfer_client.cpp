@@ -1185,7 +1185,7 @@ struct TreeRunStats {
     DownloadChoice choice;
     DownloadPlanStats planStats;
     unsigned frameBackpressureLanes = 0, boundedSendLanes = 0;
-    std::uint32_t maxNotSentLowat = 0;
+    std::uint32_t maxNotSentLowat = 0, maxSendBudget = 0;
     std::uint64_t splitDataFrames = 0;
     bool memberWorkProfileEnabled = false;
     std::vector<MemberWorkProfile> memberWorkProfiles;
@@ -1821,6 +1821,7 @@ common::Status writeTreeJsonSummary(const char* direction, const char* result,
                << ",\"last_permits\":" << fb.limit << ",\"ahead_suppressed\":" << fb.suppressed
                << ",\"frame_backpressure_lanes\":" << stats.frameBackpressureLanes
                << ",\"bounded_send_lanes\":" << stats.boundedSendLanes
+               << ",\"max_send_budget\":" << stats.maxSendBudget
                << ",\"max_notsent_lowat\":" << stats.maxNotSentLowat
                << ",\"split_data_frames\":" << stats.splitDataFrames
                << ",\"ahead_deferred\":" << fb.late
@@ -2632,7 +2633,7 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
         std::string linkId;
         std::size_t remoteQueueHigh = 0;
         std::uint32_t notSentLowat = 0;
-        bool boundedSend = false;
+        std::uint32_t sendBudget = 0;
         std::uint64_t splitDataFrames = 0;
         common::Status status = common::Status::ok();
         bool capable = false;
@@ -3186,7 +3187,8 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
                     const auto name = field.substr(0,separator);
                     const auto value = field.substr(separator+1);
                     if (name == "send_budget") {
-                        channel.boundedSend = value == "262144";
+                        if (value == "524288") channel.sendBudget = 524288;
+                        if (value == "393216") channel.sendBudget = 393216;
                     } else if (name == "notsent_lowat") {
                         std::uint32_t lowat = 0;
                         const auto end = value.data() + value.size();
@@ -3419,7 +3421,8 @@ common::Status tryPersistentDirectory(const config::TreeTransferOptions& options
             stats->scanSeconds = std::max(stats->scanSeconds.value_or(0),channel->remoteScan);
         stats->queueHighWatermark = std::max(stats->queueHighWatermark,channel->remoteQueueHigh);
         stats->frameBackpressureLanes += channel->notSentLowat != 0;
-        stats->boundedSendLanes += channel->boundedSend;
+        stats->boundedSendLanes += channel->sendBudget != 0;
+        stats->maxSendBudget = std::max(stats->maxSendBudget, channel->sendBudget);
         stats->maxNotSentLowat = std::max(stats->maxNotSentLowat, channel->notSentLowat);
         stats->splitDataFrames += channel->splitDataFrames;
         stats->fileTimings.insert(stats->fileTimings.end(),channel->observed.fileTimings.begin(),channel->observed.fileTimings.end());

@@ -64,7 +64,7 @@ class FramedDataSocket {
     [[nodiscard]] std::uint32_t useFrameWriteBackpressure() noexcept;
     // Only dedicated short-RTT download sockets opt in. The kernel charges
     // memory for both unsent data and transmissions awaiting ACKs.
-    [[nodiscard]] std::uint32_t useShortPathSendBudget() noexcept;
+    [[nodiscard]] std::uint32_t useShortPathSendBudget(bool striped) noexcept;
     [[nodiscard]] std::uint64_t splitDataFrames() const noexcept { return splitDataFrames_; }
     [[nodiscard]] common::Status configureTcpReceiveBuffer(std::uint32_t requestedBytes);
     [[nodiscard]] std::uint32_t tcpReceiveBufferBytes() const noexcept { return tcpReceiveBufferBytes_; }
